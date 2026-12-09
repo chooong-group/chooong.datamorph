@@ -160,7 +160,7 @@ def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
                 "source": {"format": format, "path": "s3://bucket/input.parquet"},
                 "steps": [],
                 "sink": {"format": "parquet", "path": tmp_path / "x.parquet", "glob": True},
-                "error_handling": {"action": "reject_row"},
+                "error_handling": {"action": "ignore"},
             }
         )
     assert {item["loc"] for item in error.value.errors()} == {

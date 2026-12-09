@@ -26,6 +26,12 @@ class _Format(StrEnum):
 
 class _Action(StrEnum):
     ABORT = "abort"
+    REJECT_ROW = "reject_row"
+
+
+class _ErrorFormat(StrEnum):
+    NDJSON = "ndjson"
+    PARQUET = "parquet"
 
 
 class _Config(BaseModel):
@@ -47,8 +53,22 @@ class ParquetSink(ParquetSource):
     overwrite: bool = False
 
 
+class _ErrorSink(_Config):
+    format: Annotated[_ErrorFormat, Field(strict=False)]
+    path: _LocalPath
+    overwrite: bool = False
+
+
 class _ErrorHandling(_Config):
     action: Annotated[_Action, Field(strict=False)] = _Action.ABORT
+    include_raw_value: bool = False
+    sink: _ErrorSink | None = None
+
+    @model_validator(mode="after")
+    def _reject_options(self) -> Self:
+        if self.action is _Action.ABORT and (self.include_raw_value or self.sink is not None):
+            raise ValueError("the error sink and raw values require action 'reject_row'")
+        return self
 
 
 class PipelineConfig(_Config):

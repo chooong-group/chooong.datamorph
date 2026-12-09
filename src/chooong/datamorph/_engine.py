@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import stat
+import unicodedata
 from collections.abc import Iterator, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from itertools import count
 from pathlib import Path
@@ -18,19 +21,24 @@ import polars.selectors as cs
 from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
-from chooong.datamorph._config import PipelineConfig
+from chooong.datamorph._config import PipelineConfig, _Action, _ErrorFormat
+from chooong.datamorph._reject import (
+    ROW_GROUP_SIZE,
+    _BoundIssue,
+    _Checkpoint,
+    _CompiledStep,
+    _Diagnostics,
+    _RejectPlan,
+    _scan,
+)
 from chooong.datamorph.plugins import (
-    ExpressionResult,
-    IssueRule,
     PluginBackend,
-    PluginExecutionError,
     PluginRegistry,
     ResolvedExpression,
     Step,
     StepValidationError,
 )
 
-_ROW_GROUP_SIZE: Final = 8_192
 _DEFAULT_REGISTRY: Final = PluginRegistry.with_core()
 
 
@@ -60,16 +68,14 @@ class ExecutionReport:
     error_file: Path | None
 
 
-@dataclass(frozen=True, slots=True)
-class _BoundIssue:
-    alias: str
-    step_id: str
-    plugin_id: str
-    rule: IssueRule
+class PartialPublicationError(RuntimeError):
+    """The output was published before publishing diagnostics failed."""
 
-    def abort(self) -> PipelineAbort:
-        return PipelineAbort(
-            self.rule.code, self.step_id, self.plugin_id, self.rule.field, self.rule.message
+    def __init__(self, output_file: Path, error_file: Path) -> None:
+        self.output_file = output_file
+        self.error_file = error_file
+        super().__init__(
+            f"published output {output_file}; failed to publish error file {error_file}"
         )
 
 
@@ -86,22 +92,78 @@ class _SourceVersion:
         return cls(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _check_paths(source: Path, target: Path, *, require_absent: bool = False) -> _SourceVersion:
+def _stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result | None:
+    try:
+        return path.stat(follow_symlinks=follow_symlinks)
+    except FileNotFoundError:
+        return None
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    if first.resolve() == second.resolve():
+        return True
+    before, after = _stat(first), _stat(second)
+    return before is not None and after is not None and os.path.samestat(before, after)
+
+
+def _occupied(path: Path) -> FileExistsError:
+    return FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+
+
+@dataclass(frozen=True, slots=True)
+class _Destination:
+    path: Path
+    overwrite: bool
+
+    def check(self, *, require_absent: bool = False) -> None:
+        if require_absent and not self.overwrite and _stat(self.path, follow_symlinks=False):
+            raise _occupied(self.path)
+        info = _stat(self.path)
+        if info is not None and not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"sink must be a regular file: {self.path}")
+
+    def snapshot(self) -> _SourceVersion | None:
+        info = _stat(self.path, follow_symlinks=False)
+        return _SourceVersion.from_stat(info) if info is not None else None
+
+    def publish(self, staged: Path, expected: _SourceVersion | None) -> None:
+        if not self.overwrite or expected is None:
+            # A free name always uses no-clobber, even if overwrite was enabled.
+            os.link(staged, self.path)
+            return
+        name = unicodedata.normalize("NFC", self.path.name).casefold()
+        token = hashlib.sha256(os.fsencode(name)).hexdigest()
+        lock = self.path.with_name(f".datamorph-publish-{token}")
+        try:
+            lock.mkdir()
+        except FileExistsError:
+            raise _occupied(self.path) from None
+        try:
+            if self.snapshot() != expected:
+                raise _occupied(self.path)
+            staged.replace(self.path)
+        finally:
+            lock.rmdir()
+
+
+@dataclass(frozen=True, slots=True)
+class _ErrorTarget:
+    destination: _Destination
+    format: _ErrorFormat
+
+
+def _check_paths(source: Path, output: _Destination, error: _ErrorTarget | None) -> _SourceVersion:
     source_stat = source.stat()
     if not stat.S_ISREG(source_stat.st_mode):
         raise ValueError(f"source must be a regular Parquet file: {source}")
-    if source.resolve() == target.resolve():
+    if _same_file(source, output.path):
         raise ValueError("source and sink must designate different files")
-    try:
-        target_stat = target.stat()
-    except FileNotFoundError:
-        target_stat = None
-    if target_stat is not None and os.path.samestat(source_stat, target_stat):
-        raise ValueError("source and sink must designate different files")
-    if require_absent and (target_stat is not None or target.is_symlink()):
-        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
-    if target_stat is not None and not stat.S_ISREG(target_stat.st_mode):
-        raise ValueError(f"sink must be a regular Parquet file: {target}")
+    output.check()
+    if error is not None:
+        path = error.destination.path
+        if _same_file(source, path) or _same_file(output.path, path):
+            raise ValueError("source, result and error sink must designate different files")
+        error.destination.check()
     return _SourceVersion.from_stat(source_stat)
 
 
@@ -118,31 +180,70 @@ class ExecutionPlan:
     _schema: pl.Schema = field(repr=False)
     _issues: tuple[_BoundIssue, ...] = field(repr=False)
     _validation_key: str | None = field(repr=False)
+    _reject: _RejectPlan | None = field(repr=False)
+    _error: _ErrorTarget | None = field(repr=False)
 
     def explain(self) -> str:
         """Describe the optimized plan without running a sink."""
         steps = "\n".join(f"  {step.id}: {step.plugin} -> {step.output}" for step in self._steps)
+        mode = "abort on issue" if self._reject is None else "reject rows at issue checkpoints"
+        error = ""
+        if self._error is not None:
+            error = f"Error sink ({self._error.format}): {self._error.destination.path}\n"
         return (
             f"Parquet scan: {self.source_file}\n"
             f"Steps:\n{steps or '  (none)'}\n"
-            "Mode: Polars streaming, abort on issue\n"
+            f"Mode: Polars streaming, {mode}\n"
             f"Parquet sink: {self.output_file} (overwrite={self.overwrite})\n"
+            f"{error}"
             f"{self._checked.explain(engine='streaming')}"
         )
 
     def run(self) -> ExecutionReport:
         """Stream to a private file and publish only after validation succeeds."""
-        self._check_source(require_absent=not self.overwrite)
-        with TemporaryDirectory(prefix=".datamorph-", dir=self.output_file.parent) as directory:
-            staged = Path(directory) / "output.parquet"
-            rows = self._write_checked(staged)
+        output = _Destination(self.output_file, self.overwrite)
+        self._check_source()
+        output.check(require_absent=True)
+        output_version = output.snapshot() if output.overwrite else None
+        error = self._error.destination if self._error is not None else None
+        if error is not None:
+            error.check(require_absent=True)
+        error_version = error.snapshot() if error is not None and error.overwrite else None
+        with ExitStack() as stack:
+            staged = self._stage(stack, self.output_file.parent) / "output.parquet"
+            diagnostics = None
+            if self._error is not None:
+                directory = self._stage(stack, self._error.destination.path.parent)
+                diagnostics = _Diagnostics(
+                    directory / f"errors.{self._error.format}", self._error.format
+                )
+            report = self._write(staged, diagnostics)
             self._check_source()
-            if self.overwrite:
-                staged.replace(self.output_file)
-            else:
-                # An atomic link fails if another run has already published the name.
-                os.link(staged, self.output_file)
+            output.publish(staged, output_version)
+            if error is not None and diagnostics is not None:
+                try:
+                    error.publish(diagnostics.path, error_version)
+                except OSError as exc:
+                    raise PartialPublicationError(self.output_file, error.path) from exc
+        return report
 
+    @staticmethod
+    def _stage(stack: ExitStack, parent: Path) -> Path:
+        return Path(stack.enter_context(TemporaryDirectory(prefix=".datamorph-", dir=parent)))
+
+    def _write(self, staged: Path, diagnostics: _Diagnostics | None) -> ExecutionReport:
+        if self._reject is not None:
+            counts = self._reject.write(staged, diagnostics)
+            return ExecutionReport(
+                input_rows=counts.output_rows + counts.rejected_rows,
+                output_rows=counts.output_rows,
+                rejected_rows=counts.rejected_rows,
+                error_count=counts.by_code.total(),
+                error_counts_by_code=MappingProxyType(counts.by_code),
+                output_file=self.output_file,
+                error_file=self._error.destination.path if self._error is not None else None,
+            )
+        rows = self._write_checked(staged)
         return ExecutionReport(
             input_rows=rows,
             output_rows=rows,
@@ -153,9 +254,11 @@ class ExecutionPlan:
             error_file=None,
         )
 
-    def _check_source(self, *, require_absent: bool = False) -> None:
+    def _check_source(self) -> None:
         # Polars caches the Parquet metadata read during schema collection.
-        version = _check_paths(self.source_file, self.output_file, require_absent=require_absent)
+        version = _check_paths(
+            self.source_file, _Destination(self.output_file, self.overwrite), self._error
+        )
         if version != self._source_version:
             raise RuntimeError(f"source changed after compile; recompile: {self.source_file}")
 
@@ -181,7 +284,7 @@ class ExecutionPlan:
             )
         self._checked.sink_parquet(
             target,
-            row_group_size=_ROW_GROUP_SIZE,
+            row_group_size=ROW_GROUP_SIZE,
             engine="streaming",
             sinked_paths_callback=finished,
         )
@@ -197,12 +300,16 @@ class ExecutionPlan:
         code: int = args.partition_keys.item()
         if code > len(self._issues):
             issue = self._issues[code - len(self._issues) - 1]
-            raise PluginExecutionError(
-                f"step {issue.step_id!r}, plugin {issue.plugin_id!r}: "
-                f"issue {issue.rule.code!r} produced a null mask value"
-            )
+            raise issue.null_mask()
         if code:
-            raise self._issues[code - 1].abort()
+            issue = self._issues[code - 1]
+            raise PipelineAbort(
+                issue.rule.code,
+                issue.step_id,
+                issue.plugin_id,
+                issue.rule.field,
+                issue.rule.message,
+            )
         if args.index_in_partition != 0:
             raise RuntimeError("Parquet sink attempted to split the output")
         return filename
@@ -260,20 +367,16 @@ def _check_step(step: Step, resolved: ResolvedExpression, schema: pl.Schema) -> 
 def _compile_step(
     frame: pl.LazyFrame,
     step: ResolvedExpression,
-    result: ExpressionResult,
-    issues: tuple[_BoundIssue, ...],
+    compiled: _CompiledStep,
 ) -> tuple[pl.LazyFrame, pl.Schema]:
-    checked = frame.with_columns(
-        result.value.alias(step.output),
-        *(issue.rule.invalid.alias(issue.alias) for issue in issues),
-    )
+    checked = compiled.apply(frame)
     try:
         schema = checked.collect_schema()
     except PolarsError as exc:
         raise StepValidationError(
             f"step {step.id!r}, plugin {step.plugin!r}: invalid expression schema: {exc}"
         ) from exc
-    for issue in issues:
+    for issue in compiled.issues:
         if schema.get(issue.alias) != pl.Boolean:
             raise StepValidationError(
                 f"step {step.id!r}, plugin {step.plugin!r}: issue {issue.rule.code!r} "
@@ -291,59 +394,105 @@ class Pipeline:
         """Resolve the steps and check the schema using Parquet metadata."""
         source = self.config.source.path.resolve()
         sink = self.config.sink.path
-        target = sink.parent.resolve() / sink.name
-        source_version = _check_paths(source, target)
-        frame = pl.scan_parquet(
-            source, glob=False, hive_partitioning=False, low_memory=True, parallel="none"
-        )
+        target = _Destination(sink.parent.resolve() / sink.name, self.config.sink.overwrite)
+        settings = self.config.error_handling
+        error = None
+        if settings.sink is not None:
+            path = settings.sink.path
+            error = _ErrorTarget(
+                _Destination(path.parent.resolve() / path.name, settings.sink.overwrite),
+                settings.sink.format,
+            )
+        source_version = _check_paths(source, target, error)
+        frame = _scan(source)
         schema = frame.collect_schema()
         columns = list(schema)
         if not columns:
             raise ValueError("source Parquet must have at least one column")
         reserved = set(columns) | {step.output for step in self.config.steps if step.output}
         names = _internal_names(reserved)
+        reject_index = next(names) if settings.action is _Action.REJECT_ROW else None
+        indexed_source = frame
+        if reject_index is not None:
+            indexed_source = frame.with_row_index(reject_index).with_columns(
+                pl.col(reject_index).cast(pl.UInt64)
+            )
+            frame = indexed_source
         resolved_steps: list[ResolvedExpression] = []
-        issues: list[_BoundIssue] = []
+        compiled_steps: list[_CompiledStep] = []
 
         for step in self.config.steps:
-            resolved = self.registry.resolve(step)
-            manifest = resolved.manifest
-            if (
-                not isinstance(resolved, ResolvedExpression)
-                or manifest.backend is not PluginBackend.POLARS
-                or not manifest.row_preserving
-                or not manifest.streamable
-            ):
-                raise StepValidationError(
-                    f"step {step.id!r}, plugin {step.plugin!r}: the engine requires "
-                    f"a row-preserving, streamable Polars expression (got "
-                    f"{manifest.kind}/{manifest.backend}, "
-                    f"row_preserving={manifest.row_preserving}, "
-                    f"streamable={manifest.streamable})"
-                )
-            _check_step(step, resolved, schema)
+            resolved = self._resolve(step, schema)
             result = resolved.build()
-            step_issues = tuple(
-                _BoundIssue(next(names), step.id, step.plugin, rule) for rule in result.issues
+            compiled = _CompiledStep(
+                result.value.alias(resolved.output),
+                tuple(
+                    _BoundIssue(
+                        next(names),
+                        step.id,
+                        step.plugin,
+                        rule,
+                        next(names)
+                        if error is not None
+                        and settings.include_raw_value
+                        and rule.raw_value is not None
+                        else None,
+                    )
+                    for rule in result.issues
+                ),
             )
-            frame, checked_schema = _compile_step(frame, resolved, result, step_issues)
+            frame, checked_schema = _compile_step(frame, resolved, compiled)
+            if reject_index is not None and compiled.issues:
+                frame = _Checkpoint(frame, compiled.issues).valid()
             if resolved.output not in columns:
                 columns.append(resolved.output)
             schema = pl.Schema({name: checked_schema[name] for name in columns})
-            issues.extend(step_issues)
             resolved_steps.append(resolved)
+            compiled_steps.append(compiled)
 
-        key = next(names) if issues else None
+        issues = [issue for step_plan in compiled_steps for issue in step_plan.issues]
+        reject = None
+        if reject_index is not None:
+            reject = _RejectPlan(
+                indexed_source, tuple(compiled_steps), reject_index, tuple(columns)
+            )
+        key = next(names) if issues and reject is None else None
         plan = ExecutionPlan(
             source,
-            target,
-            self.config.sink.overwrite,
+            target.path,
+            target.overwrite,
             source_version,
             tuple(resolved_steps),
             _project_output(frame, columns, issues, key),
             schema,
             tuple(issues),
             key,
+            reject,
+            error,
         )
         plan._check_source()
         return plan
+
+    def _resolve(self, step: Step, schema: pl.Schema) -> ResolvedExpression:
+        resolved = self.registry.resolve(step)
+        manifest = resolved.manifest
+        if (
+            not isinstance(resolved, ResolvedExpression)
+            or manifest.backend is not PluginBackend.POLARS
+            or not manifest.row_preserving
+            or not manifest.streamable
+        ):
+            raise StepValidationError(
+                f"step {step.id!r}, plugin {step.plugin!r}: the engine requires "
+                f"a row-preserving, streamable Polars expression (got "
+                f"{manifest.kind}/{manifest.backend}, "
+                f"row_preserving={manifest.row_preserving}, "
+                f"streamable={manifest.streamable})"
+            )
+        _check_step(step, resolved, schema)
+        if self.config.error_handling.action is _Action.REJECT_ROW and not manifest.deterministic:
+            raise StepValidationError(
+                f"step {step.id!r}, plugin {step.plugin!r}: "
+                "reject_row requires a deterministic expression"
+            )
+        return resolved
