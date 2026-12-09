@@ -25,6 +25,10 @@
   replacement, column selection and simultaneous renaming, required values,
   and inclusive numeric ranges. Column operations preserve row identity and
   pending diagnostics in both error modes.
+- Bundled native Polars expression `reference.rust.increment` for checked
+  `Int64 + 1` on Polars 1.44.2.
+- Bounded external Python batch expressions with host-approved entry points,
+  explicit execution opt-in and validation of row IDs, values and issue masks.
 
 ### Fixed
 

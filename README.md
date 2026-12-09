@@ -6,7 +6,8 @@ are configured independently. Core plugins transform text, fill nulls, select
 and rename columns, and validate required values and numeric ranges. A pipeline
 can reject individual rows, count their issues and write diagnostics to a
 separate NDJSON or Parquet file.
-The package includes the PyO3 module `chooong.datamorph.rust`.
+The wheel includes a native Rust expression. The registry also supports
+separately installed Python batch plugins with host approval and execution opt-in.
 
 See the [pipeline guide](docs/pipelines.md) for examples and the
 [plugin API](docs/plugins.md) for expression contracts and entry points.
@@ -28,6 +29,8 @@ uv run --frozen --no-sync python -c "import chooong.datamorph; import chooong.da
 See [Contributing](CONTRIBUTING.md) for quality checks and isolated artifact
 validation. CI builds native ABI3 wheels for Linux and macOS (x86_64/ARM64) and
 Windows (x86_64), tests imports on Python 3.12–3.14 and rebuilds the sdist.
+The installed-wheel checks exercise both plugin backends with Polars
+`UInt32` and `UInt64`.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) ·
 [Third-party notices](THIRD_PARTY_NOTICES.txt)

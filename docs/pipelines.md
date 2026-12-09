@@ -68,12 +68,13 @@ If a strict cast fails, `run()` raises `PipelineAbort` with attributes
 schema and plugin failures surface as technical exceptions. The staged file is
 removed on failure, and an existing destination remains intact.
 
-The default registry contains all Core plugins. To use them alongside
+The default registry contains all Core plugins and the bundled Rust reference
+expression. To use them alongside
 approved extensions, build a registry with
 `PluginRegistry.with_core(allowed_external_ids={"example.quantity"})` and pass
 it to `Pipeline(config, registry=registry)`. An explicitly supplied registry
 defines the whole plugin set. See the [plugin API](plugins.md) for entry point
-discovery and issue mask behavior.
+discovery, Python batch opt-in and issue mask behavior.
 
 ## Core transformations and validation
 
