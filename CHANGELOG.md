@@ -21,6 +21,10 @@
   and publishing the configured diagnostics fails.
 - CSV and NDJSON sources and result sinks with explicit text schemas, strict
   record validation and lossless mappings for supported scalar types.
+- Core plugins for uppercase text, ordered concatenation, exact typed null
+  replacement, column selection and simultaneous renaming, required values,
+  and inclusive numeric ranges. Column operations preserve row identity and
+  pending diagnostics in both error modes.
 
 ### Fixed
 
