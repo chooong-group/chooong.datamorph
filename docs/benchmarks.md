@@ -155,6 +155,7 @@ DOCKERFILE
 
 scratch=/mnt/benchmark/datamorph
 mkdir -p "$scratch"/{small,large,late}
+export DATAMORPH_BENCHMARK_REVISION=$(git rev-parse HEAD)
 
 bench() {
     local memory=$1
@@ -163,6 +164,7 @@ bench() {
       -e POLARS_FORCE_PKG=64 -e POLARS_MAX_THREADS=1 \
       -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
       -e POLARS_MEMORY_PREFETCH=no_prefetch \
+      -e POLARS_VERBOSE="${POLARS_VERBOSE:-0}" -e DATAMORPH_BENCHMARK_REVISION \
       --mount "type=bind,source=$scratch,target=/data" datamorph-bench:local "$@"
 }
 
@@ -186,22 +188,73 @@ bench 1g measure engine /data/late/input.parquet /data/late/out.parquet \
   --require-limit --expect-abort
 ```
 
-### 1 TB qualification
+## Reject-row qualification
 
-**Open.** The largest verified physical input on the available runner is
-2,955,557,591 bytes. Its SSD cannot hold a 1 TB input plus a result. Use a
-runner with at least 2.1 TB free on the test filesystem and record the
-revision, hardware, volume and cgroup settings. Keep the final output and
-any old destination in the space budget.
+The benchmark fixture gives every row a 512-byte deterministic binary payload
+and sends every fourth row through its Cast rule successfully. Three rows
+per four produce a single `CAST_INVALID` event each. The verifier checks the
+driver's report against the source footer, reads the result and compares every
+valid row and payload. Diagnostic verification uses a bitmap to require every
+rejected index exactly once regardless of file order.
+
+Use the `bench` function above. Start with a 2.4-million-row probe and a
+1 GiB cgroup with swap disabled. Run the workers sequentially on the same
+input, in a directory created for the benchmark.
 
 ```bash
-mkdir -p "$scratch/terabyte"
-bench 8g generate /data/terabyte/input.parquet --rows 1956000000 \
-  --row-group-size 16384 --payload-bytes 512
-test "$(wc -c < "$scratch/terabyte/input.parquet")" -ge 1000000000000
-bench 8g describe /data/terabyte/input.parquet
-bench 8g measure engine /data/terabyte/input.parquet /data/terabyte/out.parquet --require-limit
-bench 8g describe /data/terabyte/out.parquet
-bench 8g verify /data/terabyte/input.parquet /data/terabyte/out.parquet \
-  --min-input-bytes 1000000000000
+set -e
+probe=$(mktemp -d "$scratch/reject-probe.XXXXXX")
+p="/data/${probe##*/}"
+bench 1g generate "$p/input.parquet" --rows 2400000 \
+  --row-group-size 16384 --payload-bytes 512 --reject
+POLARS_VERBOSE=1 bench 1g measure reject-counts "$p/input.parquet" "$p/counts.parquet" \
+  --require-limit > "$probe/counts.json" 2> "$probe/counts.trace"
+bench 1g verify-reject reject-counts "$p/input.parquet" "$p/counts.parquet"
+POLARS_VERBOSE=1 bench 1g measure reject-parquet "$p/input.parquet" "$p/out.parquet" \
+  --errors "$p/errors.parquet" --require-limit > "$probe/parquet.json" 2> "$probe/parquet.trace"
+bench 1g verify-reject reject-parquet "$p/input.parquet" "$p/out.parquet" \
+  --errors "$p/errors.parquet"
+POLARS_VERBOSE=1 bench 1g measure reject-ndjson "$p/input.parquet" "$p/json-out.parquet" \
+  --errors "$p/errors.ndjson" --require-limit > "$probe/ndjson.json" 2> "$probe/ndjson.trace"
+bench 1g verify-reject reject-ndjson "$p/input.parquet" "$p/json-out.parquet" \
+  --errors "$p/errors.ndjson"
+rg -c '^\[MultiScanTaskInit\]: 1 sources, reader name: parquet' "$probe"/*.trace
 ```
+
+### Single-file 120 GB run
+
+Run this separately from CI. The qualification requires one Parquet input
+with at least 120,000,000,000 bytes of file length and allocated data on the
+benchmark filesystem. The `capacity` command scales the measured probe input,
+result, error file and extra checkpoint space with 5% headroom. It rejects
+insufficient capacity on the target filesystem. When the target lives in a
+VM disk image, also check the physical space available to that image. Budget
+separately for any files being kept from other runs.
+
+The timed run uses a 3 GiB cgroup with swap disabled, and reports total bytes
+for private files and extra checkpoint bytes sampled every 10 ms. Hard-link
+publication shares the staged file's data blocks. Device I/O comes from
+`io.stat`. The timer ends before flushing the two published files for write
+accounting. Files removed during execution can release dirty pages before
+they reach the device. Process RSS includes resident memory-mapped pages and
+may exceed the cgroup's accounted peak.
+
+```bash
+bench 1g capacity "$p/parquet.json" /data
+df -k "$scratch"
+big=$(mktemp -d "$scratch/reject-120gb.XXXXXX")
+q="/data/${big##*/}"
+bench 3g generate "$q/input.parquet" --rows 235000000 \
+  --row-group-size 16384 --payload-bytes 512 --reject
+bench 3g describe "$q/input.parquet" | tee "$big/input.json"
+python -c 'import json, sys; d = json.load(sys.stdin); assert min(d["physical_bytes"], d["allocated_bytes"]) >= 120_000_000_000' < "$big/input.json"
+POLARS_VERBOSE=1 bench 3g measure reject-parquet "$q/input.parquet" "$q/out.parquet" \
+  --errors "$q/errors.parquet" --require-limit > "$big/parquet.json" 2> "$big/parquet.trace"
+bench 3g verify-reject reject-parquet "$q/input.parquet" "$q/out.parquet" \
+  --errors "$q/errors.parquet" --min-input-bytes 120000000000
+rm "$big/out.parquet" "$big/errors.parquet"
+```
+
+For comparison with counts alone, reuse `"$q/input.parquet"`. Run
+`measure reject-counts` and `verify-reject reject-counts` with the same
+memory and minimum-input-size arguments. Remove their result after verification.

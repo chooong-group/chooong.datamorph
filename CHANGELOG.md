@@ -14,6 +14,11 @@
   `core.cast`, strict-cast errors, atomic publication and execution reports.
 - Optional `big-index` extra for the 64-bit Polars runtime.
 - `PluginRegistry.with_core()` combines built-in plugins and host-approved entry points.
+- Opt-in `reject_row` action with per-code counts and optional NDJSON or Parquet
+  diagnostics. Each event identifies its source row and step. Raw values
+  require explicit opt-in and are length-limited.
+- `PartialPublicationError` reports both paths when the result is published
+  and publishing the configured diagnostics fails.
 
 ### Fixed
 

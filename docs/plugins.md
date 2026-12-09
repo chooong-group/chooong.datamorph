@@ -117,11 +117,16 @@ skip comparisons with missing operands. The second row triggers both rules.
 Results and rules are immutable records with tuples of rules. A plugin that
 declares `emits_issues=True` may return an empty tuple.
 
-In the Parquet engine, a mask value of `false` passes the rule and `true`
-raises `PipelineAbort`. An unresolved `null` raises `PluginExecutionError`
-with the step ID, plugin ID and rule code. A null takes priority over a
-`true` mask on the same row. Use `fill_null(False)` on a rule when missing
-operands should pass.
+In the Parquet engine, a mask value of `false` passes the rule. A `true`
+mask raises `PipelineAbort` in the default mode. In `reject_row` mode each
+true mask counts as a separate event and the row leaves the pipeline after
+the step. The engine evaluates `raw_value` only for a configured error sink
+with raw values enabled. It must be castable to String. See the [diagnostic
+schema and raw-value limit](pipelines.md#diagnostic-schema-v1).
+
+An unresolved `null` raises `PluginExecutionError` with the step ID, plugin
+ID and rule code. A null takes priority over a `true` mask on the same row.
+Use `fill_null(False)` on a rule when missing operands should pass.
 
 For pipelines, register a `PipelinePlugin(manifest=..., apply=...)` with a
 callable shaped like `apply(frame: pl.LazyFrame, params: YourModel) -> PipelineResult`.
@@ -143,6 +148,7 @@ using `InputDType` from `chooong.datamorph.plugins`, for example
 constraints against the input schema of each step. It accepts row-preserving,
 streamable Polars expressions and evaluates their Boolean issue masks on the
 same step input as the value, including when a step replaces a column.
+`reject_row` also requires the manifest to declare `deterministic=True`.
 
 ## Installed plugins
 
