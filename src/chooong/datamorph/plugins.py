@@ -164,6 +164,32 @@ class PipelineResult:
     issues: tuple[IssueRule, ...] = ()
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class BatchInput:
+    """Role-named columns and the positional row IDs for one callback."""
+
+    frame: pl.DataFrame
+    row_ids: pl.Series
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class BatchResult:
+    """Values and masks in the input row order, with the corresponding row IDs."""
+
+    row_ids: pl.Series
+    value: pl.Series
+    masks: tuple[pl.Series, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class BatchIssue:
+    """Metadata for one returned mask, with an optional input role for diagnostics."""
+
+    code: str
+    message: str
+    input_role: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedExpression:
     id: str
@@ -194,7 +220,28 @@ class ResolvedPipeline:
         return self._apply(frame)
 
 
-type ResolvedStep = ResolvedExpression | ResolvedPipeline
+@dataclass(frozen=True, slots=True)
+class ResolvedPythonBatch:
+    id: str
+    plugin: str
+    output: str
+    manifest: PluginManifest[BaseModel]
+    inputs: Mapping[str, str]
+    output_dtype: pl.DataType
+    issues: tuple[BatchIssue, ...]
+    _apply: Callable[[BatchInput], BatchResult]
+
+    def apply(self, batch: BatchInput) -> BatchResult:
+        """Call the bound plugin. The engine adapter validates its results."""
+        try:
+            return self._apply(batch)
+        except Exception as exc:
+            raise PluginExecutionError(
+                f"{_context(self.id, self.plugin)}: Python batch callback failed"
+            ) from exc
+
+
+type ResolvedStep = ResolvedExpression | ResolvedPipeline | ResolvedPythonBatch
 
 
 def _has_text(value: object) -> bool:
@@ -302,6 +349,19 @@ def _check_input_schema(
             )
 
 
+def _bind_expression_fields(step: Step, roles: tuple[str, ...]) -> tuple[Mapping[str, str], str]:
+    context = _context(step.id, step.plugin)
+    missing = sorted(set(roles) - step.inputs.keys())
+    extra = sorted(step.inputs.keys() - set(roles))
+    if missing or extra:
+        raise StepValidationError(
+            f"{context}: inputs: missing roles {missing}; extra roles {extra}"
+        )
+    if step.output is None:
+        raise StepValidationError(f"{context}: output is required for expression plugins")
+    return MappingProxyType({role: step.inputs[role] for role in roles}), step.output
+
+
 class _Plugin(ABC):
     __slots__ = ()
 
@@ -332,18 +392,10 @@ class _ExpressionPlugin[Model: BaseModel](_Plugin):
 
     def _resolve(self, step: Step) -> ResolvedExpression:
         context = _context(step.id, step.plugin)
-        roles = self.manifest.input_roles
-        missing = sorted(set(roles) - step.inputs.keys())
-        extra = sorted(step.inputs.keys() - set(roles))
-        if missing or extra:
-            raise StepValidationError(
-                f"{context}: inputs: missing roles {missing}; extra roles {extra}"
-            )
-        if step.output is None:
-            raise StepValidationError(f"{context}: output is required for expression plugins")
-
-        inputs = MappingProxyType({role: cs.by_name(step.inputs[role]).as_expr() for role in roles})
-        input_names = MappingProxyType(dict(step.inputs))
+        input_names, output = _bind_expression_fields(step, self.manifest.input_roles)
+        inputs = MappingProxyType(
+            {role: cs.by_name(name).as_expr() for role, name in input_names.items()}
+        )
         params = _bind_params(self.manifest.params_model, step)
 
         def build(schema: pl.Schema | None) -> ExpressionResult:
@@ -363,7 +415,7 @@ class _ExpressionPlugin[Model: BaseModel](_Plugin):
                 raise PluginExecutionError(f"{context}: build failed: {exc}") from exc
 
         return ResolvedExpression(
-            step.id, step.plugin, step.output, self.manifest, partial(build, None), build
+            step.id, step.plugin, output, self.manifest, partial(build, None), build
         )
 
 
@@ -392,6 +444,55 @@ class _SchemaExpressionPlugin[Model: BaseModel](_ExpressionPlugin[Model]):
         if schema is None:
             raise _PluginBindingError("build requires the input schema")
         return self.build(inputs, params, schema)
+
+
+@dataclass(frozen=True, slots=True)
+class PythonBatchPlugin[Model: BaseModel](_Plugin):
+    """An elementwise expression implemented by a bounded Python batch callback."""
+
+    manifest: PluginManifest[Model]
+    output_dtype: pl.DataType
+    apply: Callable[[BatchInput, Model], BatchResult]
+    issues: tuple[BatchIssue, ...] = ()
+
+    def _manifest(self) -> PluginManifest[BaseModel]:
+        return self.manifest
+
+    def _check(self) -> None:
+        _check_manifest(self.manifest, PluginKind.EXPRESSION)
+        if self.manifest.backend is not PluginBackend.PYTHON_BATCH:
+            raise ValueError("PythonBatchPlugin requires backend 'python_batch'")
+        if not self.manifest.input_roles:
+            raise ValueError("PythonBatchPlugin requires at least one input role")
+        if not isinstance(self.output_dtype, pl.DataType) or not callable(self.apply):
+            raise TypeError("PythonBatchPlugin requires an output dtype and callable apply")
+        if not isinstance(self.issues, tuple) or (self.issues and not self.manifest.emits_issues):
+            raise ValueError("issues must be a tuple consistent with manifest.emits_issues")
+        for issue in self.issues:
+            if (
+                not isinstance(issue, BatchIssue)
+                or not _has_text(issue.code)
+                or not _has_text(issue.message)
+                or (
+                    issue.input_role is not None
+                    and issue.input_role not in self.manifest.input_roles
+                )
+            ):
+                raise ValueError("each BatchIssue requires a code, message and optional input role")
+
+    def _resolve(self, step: Step) -> ResolvedPythonBatch:
+        inputs, output = _bind_expression_fields(step, self.manifest.input_roles)
+        params = _bind_params(self.manifest.params_model, step)
+        return ResolvedPythonBatch(
+            step.id,
+            step.plugin,
+            output,
+            self.manifest,
+            inputs,
+            self.output_dtype,
+            self.issues,
+            lambda batch: self.apply(batch, params),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -445,9 +546,10 @@ class PipelinePlugin[Model: BaseModel](_PipelinePlugin[Model]):
 
 
 def _register(candidate: object, announced: str | None = None) -> _Plugin:
-    if not isinstance(candidate, (_ExpressionPlugin, _PipelinePlugin)):
+    if not isinstance(candidate, (_ExpressionPlugin, _PipelinePlugin, PythonBatchPlugin)):
         raise PluginRegistrationError(
-            f"plugin {announced!r}: expected an ExpressionPlugin or PipelinePlugin instance"
+            f"plugin {announced!r}: expected an ExpressionPlugin, PipelinePlugin "
+            "or PythonBatchPlugin instance"
         )
     plugin: _Plugin = candidate
     manifest = plugin._manifest()
@@ -513,10 +615,11 @@ class PluginRegistry:
 
     @classmethod
     def with_core(cls, *, allowed_external_ids: Iterable[str] = ()) -> Self:
-        """Build a snapshot of Core plugins and explicitly approved entry points."""
+        """Build a snapshot of bundled plugins and explicitly approved entry points."""
         from chooong.datamorph._builtins import CORE_PLUGINS
+        from chooong.datamorph._rust_expression import _INCREMENT
 
-        return cls(CORE_PLUGINS, allowed_external_ids=allowed_external_ids)
+        return cls((*CORE_PLUGINS, _INCREMENT), allowed_external_ids=allowed_external_ids)
 
     @property
     def plugin_ids(self) -> tuple[str, ...]:

@@ -20,6 +20,10 @@ jobs:
       - uses: ./.github/actions/tooling
       - run: uv lock --check
       - run: uv sync --frozen
+      - name: Install the external batch test package
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
+          uv pip install --no-deps "$RUNNER_TEMP"/plugin-wheel/*.whl
       - run: uv run --frozen --no-sync ruff check src tests
       - run: uv run --frozen --no-sync ruff format --check src tests
       - run: uv run --frozen --no-sync mypy src tests
@@ -83,6 +87,23 @@ jobs:
             uv pip install --python "$test_python" dist/*.whl
             uv pip check --python "$test_python"
             (cd "$RUNNER_TEMP" && "$test_python" -I -c "from chooong.datamorph import Pipeline, PipelineConfig; from chooong.datamorph.plugins import PluginRegistry, Step; import chooong.datamorph.rust")
+          done
+      - name: Run plugin backends from installed wheels with UInt32 and UInt64
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
+          test_file="$PWD/tests/test_plugin_backends.py"
+          for index in 32 64; do
+            test_env="$RUNNER_TEMP/plugins-$index"
+            uv venv --python 3.13 "$test_env"
+            test_python="$test_env/bin/python"
+            if [ "$RUNNER_OS" = Windows ]; then test_python="$test_env/Scripts/python.exe"; fi
+            polars="polars==1.44.2"
+            if [ "$index" = 64 ]; then polars="polars[rt64]==1.44.2"; fi
+            uv pip install --python "$test_python" dist/*.whl \
+              "$RUNNER_TEMP"/plugin-wheel/*.whl "$polars" 'pytest>=8.2,<10'
+            uv pip check --python "$test_python"
+            (cd "$RUNNER_TEMP" && POLARS_FORCE_PKG="$index" POLARS_MAX_THREADS=4 \
+              "$test_python" -I -m pytest -q "$test_file")
           done
       - name: Test Windows publication and path handling
         if: runner.os == 'Windows'

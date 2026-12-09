@@ -3,7 +3,7 @@ name = "datamorph-core"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Native Python module for the DataMorph package scaffold"
+description = "Native Parquet helpers and Polars expressions for DataMorph"
 license = "Apache-2.0"
 repository = "https://github.com/chooong-group/chooong.datamorph"
 
@@ -12,5 +12,8 @@ name = "rust"
 crate-type = ["cdylib"]
 
 [dependencies]
+polars-arrow = { version = "=0.55.1", default-features = false }
+polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"] }
+polars-ffi = { version = "=0.55.1", default-features = false }
 polars-parquet-format = "=0.1.0"
 pyo3 = { version = "=0.30.1", features = ["abi3-py312"] }

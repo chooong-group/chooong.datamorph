@@ -2,8 +2,9 @@
 
 Import `Step`, `PluginRegistry`, `PluginManifest`, `PluginKind`, `PluginBackend`,
 `ExpressionPlugin`, `ExpressionResult`, `PipelinePlugin`, `PipelineResult` and
-`IssueRule` from `chooong.datamorph.plugins`. Both plugin wrappers pair a
-Pydantic model class with a callable typed to receive that model.
+`IssueRule` from `chooong.datamorph.plugins`. The plugin wrappers pair a
+Pydantic model class with a callable typed to receive that model. Python batch
+plugins use `PythonBatchPlugin`, `BatchInput`, `BatchResult` and `BatchIssue`.
 
 A step accepts `id`, `plugin` and optional `params` (defaults to an empty object).
 Expression steps also require a non-empty `output` and one column name per
@@ -137,9 +138,10 @@ resolved types expose the validated, read-only `manifest`, including for
 plugins loaded through entry points.
 
 Build once per step during plan construction. Keep output evaluation free of
-side effects and use native Polars expressions. `streamable`, `deterministic`
-and `row_preserving` describe plugin behavior. Backends are `polars`, `rust` and
-`python_batch`. The backend value is metadata. There is no batch adapter.
+side effects. `streamable`, `deterministic` and `row_preserving` describe
+plugin behavior. `ExpressionPlugin` builds Polars expressions, including
+registered native expressions with `backend=PluginBackend.RUST`.
+Use `PythonBatchPlugin` for `backend=PluginBackend.PYTHON_BATCH`.
 Technical build or apply failures raise `PluginExecutionError` with step and
 plugin context and the original exception as their cause.
 
@@ -147,8 +149,8 @@ Expressions can declare exact input types in `PluginManifest.input_dtypes`
 using `InputDType` from `chooong.datamorph.plugins`, for example
 `(InputDType("actual", pl.Int64()),)`. The Parquet compiler checks these
 constraints against the input schema of each step. It accepts row-preserving,
-streamable Polars expressions and evaluates their Boolean issue masks on the
-same step input as the value, including when a step replaces a column.
+streamable expressions and evaluates their Boolean issue masks on the same
+step input as the value, including when a step replaces a column.
 `reject_row` also requires the manifest to declare `deterministic=True`.
 When building a schema-aware Core expression directly, pass the visible
 input schema to `ResolvedExpression.build(schema)`. The engine supplies
@@ -180,9 +182,9 @@ registry = PluginRegistry(allowed_external_ids={"example.quantity"})
 
 For a snapshot that also contains the Core plugins, use
 `PluginRegistry.with_core(allowed_external_ids={"example.quantity"})`.
-All Core IDs are reserved before loading any approved entry point. An
-approved entry point that announces a Core ID causes `PluginRegistrationError`
-during collision checking.
+All bundled IDs are reserved before loading any approved entry point. An
+approved entry point that announces a bundled ID causes
+`PluginRegistrationError` during collision checking.
 
 The default allowlist is empty. The registry checks approved entry point names
 and explicit registrations for collisions before loading any approved entry
@@ -191,3 +193,113 @@ Only configure IDs supplied by trusted packages in a controlled environment.
 Loading runs third-party Python code with host privileges. The snapshot can be
 shared by concurrent readers. External plugin authors are responsible for
 keeping their callables thread-safe.
+
+## Checked Int64 increment
+
+The bundled `reference.rust.increment` and external
+`reference.python_batch.increment` both accept a single `Int64` column in
+the `value` role. They produce `Int64`, preserve nulls and emit
+`INT64_OVERFLOW` for `9223372036854775807`. The minimum `Int64` value
+increments normally. Both use the standard [error actions](pipelines.md#reject-individual-rows).
+
+```json
+{
+  "schema_version": 1,
+  "source": {"format": "parquet", "path": "input.parquet"},
+  "steps": [
+    {"id": "increment", "plugin": "reference.rust.increment",
+     "inputs": {"value": "quantity"}, "output": "quantity"}
+  ],
+  "sink": {"format": "parquet", "path": "output.parquet"}
+}
+```
+
+Save this as `increment.json`. With a Parquet input containing an `Int64`
+`quantity` column, run the bundled plugin through the default registry.
+
+```python
+from pathlib import Path
+
+from chooong.datamorph import Pipeline, PipelineConfig
+
+config = PipelineConfig.model_validate_json(Path("increment.json").read_text())
+report = Pipeline(config).compile().run()
+```
+
+### Rust runtime and wheel checks
+
+Polars loads the expression and its Boolean overflow mask from
+`chooong.datamorph.rust` through the native expression-plugin interface.
+Both functions are elementwise and preserve row count. The wheel uses
+Polars Rust crates 0.55.1 and the Polars expression-plugin ABI 0.1. The
+bundled reference requires both the Python package and the active Polars
+runtime to report 1.44.2. Compilation rejects a mismatch before asking Polars
+to load the expression. Existing Polars-only pipelines retain the package's
+declared Polars version range. An external Rust expression author is
+responsible for binding and checking the ABI of their library.
+
+Install `polars==1.44.2` for the standard runtime or
+`polars[rt64]==1.44.2` for Big Index. `POLARS_FORCE_PKG=32` or
+`POLARS_FORCE_PKG=64` selects the corresponding installed runtime explicitly.
+
+| Wheel platform | CPython | Polars 1.44.2 `UInt32` | Polars 1.44.2 `UInt64` |
+| --- | --- | --- | --- |
+| macOS ARM64 | 3.13 | Passed from installed wheels | Passed from installed wheels |
+| macOS x86_64, Linux x86_64/ARM64, Windows x86_64 | 3.13 | Configured in wheel CI | Configured in wheel CI |
+
+### External Python batches
+
+Build the example from the checkout and install the resulting wheel
+alongside DataMorph.
+
+```bash
+uv build --wheel --out-dir dist/plugin-example tests/fixtures/batch_plugin
+uv pip install dist/plugin-example/datamorph_batch_example-0.1.0-py3-none-any.whl
+```
+
+In `increment.json`, change the plugin ID to
+`reference.python_batch.increment` and add the following top-level setting.
+
+```json
+"execution": {"allow_python_batch": true, "python_batch_size": 16384}
+```
+
+The host must also allow the installed entry point before importing it.
+
+```python
+from pathlib import Path
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+config = PipelineConfig.model_validate_json(Path("increment.json").read_text())
+registry = PluginRegistry.with_core(
+    allowed_external_ids={"reference.python_batch.increment"}
+)
+report = Pipeline(config, registry=registry).compile().run()
+```
+
+The example package under `tests/fixtures/batch_plugin` implements
+`apply(batch: BatchInput, params: IncrementParams) -> BatchResult`.
+Declare one or more input roles, the output dtype and the ordered tuple of
+`BatchIssue` definitions at registration. Each issue's optional input role
+maps to the original input field and supplies its raw value when requested.
+
+The adapter passes a role-named DataFrame and batch-local `UInt64` row IDs.
+It checks the input schema, the returned ID sequence and the output dtype and
+length. There must be one non-null Boolean mask of the input length per
+declared issue, in declaration order. The callback returns the IDs next to
+the corresponding values and masks. Returning unchanged IDs alongside
+permuted values would violate the contract and cannot be detected from the
+IDs alone. The engine retains the original source index for diagnostics.
+Callback exceptions and contract violations raise `PluginExecutionError`.
+
+The callback must produce the same result for a row regardless of batch
+size, position, surrounding rows or other calls. It must preserve alignment
+and support concurrent calls without side effects. Polars passes streaming
+chunks to the adapter, which further slices them into at most
+`python_batch_size` rows per callback, allowing values from 1 through 65,536.
+The default cap is 16,384. Actual batch sizes can be smaller. Empty input
+produces typed empty output without calling the plugin. The cap bounds
+callback row counts. Overall memory also depends on row width, Polars
+buffering, concurrency and the callback implementation.

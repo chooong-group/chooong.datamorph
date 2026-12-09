@@ -1,5 +1,48 @@
 # Pipeline performance and qualification
 
+## Checked increment plugin backends
+
+On macOS 27.2.1 ARM64 with an Apple M5 Pro, CPython 3.13.14 and Polars 1.44.2
+`UInt32` (four threads), each backend processed the same 5,000,000-row Parquet
+input with nulls and 50 `Int64` overflows (10,453,577 input bytes). All three
+used `reject_row`, the same Parquet checkpoint and result sinks, and an NDJSON
+diagnostic sink. The baseline uses direct Polars expressions for the value
+and issue mask under the same compiler and sinks.
+
+Each measurement used a new process and reused the generated input. The
+timer covers compilation, execution and publication. Verification of every
+output value, row order and diagnostic followed the measurement. Throughput
+and time are medians of three runs. Peak RSS is the range of the three
+process high-water marks before verification.
+
+| Backend | Seconds | Rows/s | Peak RSS MiB | Python callback row cap |
+| --- | ---: | ---: | ---: | ---: |
+| Direct Polars expression | 0.245 | 20,374,950 | 233.8–253.9 | — |
+| Rust expression | 0.244 | 20,462,144 | 216.3–228.9 | — |
+| Python batch | 0.468 | 10,680,087 | 210.5–231.1 | 16,384 |
+
+Separate runs with `POLARS_VERBOSE=1` showed streaming Parquet scans,
+`with-columns` nodes and file sinks for each backend. The observed plans
+included checkpoint reads for counts, diagnostics and valid rows. Python
+callbacks operate on slices within streaming chunks. The table covers
+one narrow input on one machine.
+
+Run with the DataMorph and external example wheels installed as described
+in the [plugin guide](plugins.md#external-python-batches).
+
+```bash
+bench_dir=$(mktemp -d)
+export POLARS_MAX_THREADS=4 POLARS_FORCE_PKG=32
+python -I benchmarks/plugin_backends.py generate "$bench_dir/input.parquet"
+for run in 1 2 3; do
+  for backend in benchmark.polars.increment reference.rust.increment reference.python_batch.increment; do
+    python -I benchmarks/plugin_backends.py measure "$bench_dir/input.parquet" "$backend"
+  done
+done
+```
+
+## Earlier engine benchmarks
+
 Engine revision `b81fc4eab08409835c0e2296d66731ad0c497a9a`. The host was an
 Apple M5 Pro (18 cores, 64 GiB RAM) with an APPLE SSD AP1024Z. The comparison
 ran on macOS ARM64 with CPython 3.13.14. The limited runs used an ARM64 Debian

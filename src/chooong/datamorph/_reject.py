@@ -68,15 +68,22 @@ class _CompiledExpression:
     id: str
     value: pl.Expr
     issues: tuple[_BoundIssue, ...]
+    packed: pl.Expr | None = None
 
     def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
+        if self.packed is not None:
+            frame = frame.with_columns(self.packed)
         masks = tuple(issue.rule.invalid.alias(issue.alias) for issue in self.issues)
         raw = tuple(expr for issue in self.issues for expr in issue.raw_expression())
         # Materialize each mask once before using it to redact non-matching raw values.
         # The value and raw expressions still see the step's original columns.
         if raw:
-            return frame.with_columns(masks).with_columns(self.value, *raw)
-        return frame.with_columns(self.value, *masks)
+            frame = frame.with_columns(masks).with_columns(self.value, *raw)
+        else:
+            frame = frame.with_columns(self.value, *masks)
+        if self.packed is not None:
+            frame = frame.drop(self.packed.meta.output_name())
+        return frame
 
 
 @dataclass(frozen=True, slots=True)

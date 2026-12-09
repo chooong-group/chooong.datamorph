@@ -382,7 +382,7 @@ def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None
             name="test.quantity",
             api_version=PLUGIN_API_VERSION,
             kind=PluginKind.EXPRESSION,
-            backend=PluginBackend.RUST if mode == "backend" else PluginBackend.POLARS,
+            backend=PluginBackend.PYTHON_BATCH if mode == "backend" else PluginBackend.POLARS,
             params_model=Params,
             input_roles=("amount",),
             streamable=True,
