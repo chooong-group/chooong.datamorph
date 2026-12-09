@@ -426,7 +426,18 @@ def test_pipeline_combines_core_and_approved_plugin(
     entries.extend([entry(name), entry("blocked", "missing:plugin")])
     registry = PluginRegistry.with_core(allowed_external_ids={name})
     assert calls == [name]
-    assert registry.plugin_ids == ("core.cast", "core.text.strip", name)
+    assert registry.plugin_ids == (
+        "core.cast",
+        "core.columns.rename",
+        "core.columns.select",
+        "core.fill_null",
+        "core.text.concat",
+        "core.text.strip",
+        "core.text.upper",
+        "core.validate.range",
+        "core.validate.required",
+        name,
+    )
 
     source, target = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"qty": [" qty:42 "]}).write_parquet(source)
@@ -463,6 +474,137 @@ def test_pipeline_combines_core_and_approved_plugin(
     actual = pl.read_parquet(target)
     assert actual.schema == pl.Schema({"qty": pl.Int64})
     assert actual["qty"].to_list() == [42]
+
+
+def test_core_operations_across_reject_checkpoints(
+    tmp_path: Path, entry_points_fixture: tuple[list[EntryPoint], list[str]]
+) -> None:
+    entries, _ = entry_points_fixture
+    entries.append(entry(QUANTITY_ID))
+    registry = PluginRegistry.with_core(allowed_external_ids={QUANTITY_ID})
+    source, target, errors = (
+        tmp_path / f"{name}.parquet" for name in ("input", "output", "errors")
+    )
+    pl.DataFrame(
+        {
+            "id": [90, 10, 20, 30, 40, 50],
+            "qty": [5, -1, None, 10, 0, 2],
+            "limit": [10, -2, 10, 11, 0, 10],
+            "label": ["alpha", "beta", None, "delta", "", "straße"],
+            "__datamorph_issue_2": [3] * 6,
+        }
+    ).write_parquet(source)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": str(source)},
+            "steps": [
+                {
+                    "id": "quantity",
+                    "plugin": QUANTITY_ID,
+                    "inputs": {"actual": "qty", "limit": "limit"},
+                    "output": "adjusted",
+                    "params": {"minimum": 0},
+                },
+                {
+                    "id": "uppercase",
+                    "plugin": "core.text.upper",
+                    "inputs": {"value": "label"},
+                    "output": "label",
+                },
+                {
+                    "id": "rename",
+                    "plugin": "core.columns.rename",
+                    "params": {
+                        "mapping": {
+                            "adjusted": "__datamorph_issue_0",
+                            "label": "__datamorph_issue_1",
+                        }
+                    },
+                },
+                {
+                    "id": "select",
+                    "plugin": "core.columns.select",
+                    "params": {"columns": ["__datamorph_issue_1", "id", "__datamorph_issue_0"]},
+                },
+                {
+                    "id": "required",
+                    "plugin": "core.validate.required",
+                    "inputs": {"value": "__datamorph_issue_1"},
+                    "output": "__datamorph_issue_1",
+                },
+                {
+                    "id": "range",
+                    "plugin": "core.validate.range",
+                    "inputs": {"value": "__datamorph_issue_0"},
+                    "output": "__datamorph_issue_0",
+                    "params": {"minimum": 1, "maximum": 6},
+                },
+            ],
+            "sink": {"format": "parquet", "path": str(target)},
+            "error_handling": {
+                "action": "reject_row",
+                "include_raw_value": True,
+                "sink": {"format": "parquet", "path": str(errors)},
+            },
+        }
+    )
+    plan = Pipeline(config, registry=registry).compile()
+    assert plan.explain().count("Write Parquet checkpoint") == 3
+    report = plan.run()
+    result = pl.read_parquet(target)
+    assert result.columns == ["__datamorph_issue_1", "id", "__datamorph_issue_0"]
+    assert result.rows() == [("ALPHA", 90, 6), ("", 40, 1), ("STRASSE", 50, 3)]
+    assert (report.input_rows, report.output_rows, report.rejected_rows, report.error_count) == (
+        6,
+        3,
+        3,
+        4,
+    )
+    assert report.error_counts_by_code == {
+        "BELOW_MIN": 1,
+        "ABOVE_LIMIT": 1,
+        "REQUIRED_VALUE_MISSING": 1,
+        "VALUE_OUT_OF_RANGE": 1,
+    }
+    events = pl.read_parquet(errors).sort("record_index", "code")
+    assert events.schema["record_index"] == pl.UInt64
+    assert events.select("record_index", "step_id", "code", "field", "raw_value").rows() == [
+        (1, "quantity", "ABOVE_LIMIT", None, None),
+        (1, "quantity", "BELOW_MIN", "qty", "-1"),
+        (2, "required", "REQUIRED_VALUE_MISSING", "__datamorph_issue_1", None),
+        (3, "range", "VALUE_OUT_OF_RANGE", "__datamorph_issue_0", "11"),
+    ]
+
+
+@pytest.mark.parametrize("action", ["abort", "reject_row"])
+def test_engine_rejects_unverified_pipeline_even_with_core_id(tmp_path: Path, action: str) -> None:
+    source, target = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"value": [1, 2]}).write_parquet(source)
+    applied = False
+
+    def drop_rows(frame: pl.LazyFrame, params: ProjectionParams) -> PipelineResult:
+        nonlocal applied
+        applied = True
+        return PipelineResult(frame.slice(0, 1).select(params.columns))
+
+    plugin_id = "core.columns.select"
+    plugin = replace(
+        PROJECTION, manifest=replace(PROJECTION.manifest, name=plugin_id), apply=drop_rows
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": str(source)},
+            "steps": [{"id": "drop_rows", "plugin": plugin_id, "params": {"columns": ["value"]}}],
+            "sink": {"format": "parquet", "path": str(target)},
+            "error_handling": {"action": action},
+        }
+    )
+    with pytest.raises(StepValidationError, match=r"drop_rows.*requires.*Core column operation"):
+        Pipeline(config, registry=PluginRegistry([plugin])).compile()
+    assert not applied
+    assert not target.exists()
 
 
 def test_core_id_collision_rejected_before_any_load(

@@ -68,10 +68,12 @@ def _text_dtype(name: str) -> pl.DataType | type[pl.DataType]:
     raise ValueError(f"unsupported text type {name!r}")
 
 
-def _decimal(value: object, dtype: pl.Decimal) -> Decimal:
+def _decimal(value: object, dtype: pl.Decimal, *, trim_trailing_zeros: bool = False) -> Decimal:
     if isinstance(value, str) and (match := _DECIMAL_VALUE.fullmatch(value)):
         whole = match[1].lstrip("0")
         fraction = match[2] or ""
+        if trim_trailing_zeros:
+            fraction = fraction.rstrip("0")
         precision = dtype.precision if dtype.precision is not None else _MAX_DECIMAL_PRECISION
         if len(whole) <= precision - dtype.scale and len(fraction) <= dtype.scale:
             # Remove leading zeros before constructing large coefficients.

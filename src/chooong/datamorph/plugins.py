@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from importlib.metadata import EntryPoint, entry_points
 from types import MappingProxyType
 from typing import Annotated, Final, Self
@@ -54,6 +55,10 @@ class PluginRegistrationError(ValueError):
 
 class PluginExecutionError(RuntimeError):
     """Plugin code failed or violated its result contract."""
+
+
+class _PluginBindingError(ValueError):
+    """A Core operation cannot bind its parameters to the input schema."""
 
 
 def _context(step_id: object, plugin: object) -> str:
@@ -166,9 +171,12 @@ class ResolvedExpression:
     output: str
     manifest: PluginManifest[BaseModel]
     _build: Callable[[], ExpressionResult]
+    _build_with_schema: Callable[[pl.Schema], ExpressionResult] | None = None
 
-    def build(self) -> ExpressionResult:
+    def build(self, schema: pl.Schema | None = None) -> ExpressionResult:
         """Build the value and masks once when adding this step to a plan."""
+        if schema is not None and self._build_with_schema is not None:
+            return self._build_with_schema(schema)
         return self._build()
 
 
@@ -181,6 +189,8 @@ class ResolvedPipeline:
 
     def apply(self, frame: pl.LazyFrame) -> PipelineResult:
         """Build the new lazy plan and its input-relative masks."""
+        if not isinstance(frame, pl.LazyFrame):
+            raise TypeError(f"{_context(self.id, self.plugin)}: frame must be a Polars LazyFrame")
         return self._apply(frame)
 
 
@@ -278,6 +288,20 @@ def _bind_params[Model: BaseModel](model: type[Model], step: Step) -> Model:
         ) from exc
 
 
+def _check_input_schema(
+    inputs: Mapping[str, str], constraints: tuple[InputDType, ...], schema: pl.Schema
+) -> None:
+    for role, name in inputs.items():
+        if name not in schema:
+            raise _PluginBindingError(f"missing input column {name!r} for role {role!r}")
+    for constraint in constraints:
+        name = inputs[constraint.role]
+        if schema[name] != constraint.dtype:
+            raise _PluginBindingError(
+                f"input column {name!r} requires {constraint.dtype}, got {schema[name]}"
+            )
+
+
 class _Plugin(ABC):
     __slots__ = ()
 
@@ -292,17 +316,19 @@ class _Plugin(ABC):
 
 
 @dataclass(frozen=True, slots=True)
-class ExpressionPlugin[Model: BaseModel](_Plugin):
+class _ExpressionPlugin[Model: BaseModel](_Plugin):
     manifest: PluginManifest[Model]
-    build: Callable[[Mapping[str, pl.Expr], Model], ExpressionResult]
 
     def _manifest(self) -> PluginManifest[BaseModel]:
         return self.manifest
 
     def _check(self) -> None:
         _check_manifest(self.manifest, PluginKind.EXPRESSION)
-        if not callable(self.build):
-            raise TypeError("expression plugin requires callable build")
+
+    @abstractmethod
+    def _expression(
+        self, inputs: Mapping[str, pl.Expr], params: Model, schema: pl.Schema | None
+    ) -> ExpressionResult: ...
 
     def _resolve(self, step: Step) -> ResolvedExpression:
         context = _context(step.id, step.plugin)
@@ -317,37 +343,68 @@ class ExpressionPlugin[Model: BaseModel](_Plugin):
             raise StepValidationError(f"{context}: output is required for expression plugins")
 
         inputs = MappingProxyType({role: cs.by_name(step.inputs[role]).as_expr() for role in roles})
+        input_names = MappingProxyType(dict(step.inputs))
         params = _bind_params(self.manifest.params_model, step)
 
-        def build() -> ExpressionResult:
+        def build(schema: pl.Schema | None) -> ExpressionResult:
             try:
-                result = self.build(inputs, params)
+                if schema is not None:
+                    _check_input_schema(input_names, self.manifest.input_dtypes, schema)
+                result = self._expression(inputs, params, schema)
                 if not isinstance(result, ExpressionResult) or not isinstance(
                     result.value, pl.Expr
                 ):
                     raise TypeError("build must return ExpressionResult with a Polars Expr value")
                 _check_issues(result.issues, emits_issues=self.manifest.emits_issues)
                 return result
+            except _PluginBindingError as exc:
+                raise StepValidationError(f"{context}: {exc}") from exc
             except Exception as exc:
                 raise PluginExecutionError(f"{context}: build failed: {exc}") from exc
 
-        return ResolvedExpression(step.id, step.plugin, step.output, self.manifest, build)
+        return ResolvedExpression(
+            step.id, step.plugin, step.output, self.manifest, partial(build, None), build
+        )
 
 
 @dataclass(frozen=True, slots=True)
-class PipelinePlugin[Model: BaseModel](_Plugin):
+class ExpressionPlugin[Model: BaseModel](_ExpressionPlugin[Model]):
+    build: Callable[[Mapping[str, pl.Expr], Model], ExpressionResult]
+
+    def _check(self) -> None:
+        _check_manifest(self.manifest, PluginKind.EXPRESSION)
+        if not callable(self.build):
+            raise TypeError("expression plugin requires callable build")
+
+    def _expression(
+        self, inputs: Mapping[str, pl.Expr], params: Model, schema: pl.Schema | None
+    ) -> ExpressionResult:
+        return self.build(inputs, params)
+
+
+@dataclass(frozen=True, slots=True)
+class _SchemaExpressionPlugin[Model: BaseModel](_ExpressionPlugin[Model]):
+    build: Callable[[Mapping[str, pl.Expr], Model, pl.Schema], ExpressionResult]
+
+    def _expression(
+        self, inputs: Mapping[str, pl.Expr], params: Model, schema: pl.Schema | None
+    ) -> ExpressionResult:
+        if schema is None:
+            raise _PluginBindingError("build requires the input schema")
+        return self.build(inputs, params, schema)
+
+
+@dataclass(frozen=True, slots=True)
+class _PipelinePlugin[Model: BaseModel](_Plugin):
     manifest: PluginManifest[Model]
-    apply: Callable[[pl.LazyFrame, Model], PipelineResult]
 
     def _manifest(self) -> PluginManifest[BaseModel]:
         return self.manifest
 
     def _check(self) -> None:
         _check_manifest(self.manifest, PluginKind.PIPELINE)
-        if not callable(self.apply):
-            raise TypeError("pipeline plugin requires callable apply")
 
-    def _resolve(self, step: Step) -> ResolvedPipeline:
+    def _bind(self, step: Step) -> Model:
         context = _context(step.id, step.plugin)
         forbidden = step.model_fields_set & {"inputs", "output"}
         if step.inputs:
@@ -356,11 +413,23 @@ class PipelinePlugin[Model: BaseModel](_Plugin):
             raise StepValidationError(
                 f"{context}: pipeline plugins forbid fields {sorted(forbidden)}"
             )
-        params = _bind_params(self.manifest.params_model, step)
+        return _bind_params(self.manifest.params_model, step)
+
+
+@dataclass(frozen=True, slots=True)
+class PipelinePlugin[Model: BaseModel](_PipelinePlugin[Model]):
+    apply: Callable[[pl.LazyFrame, Model], PipelineResult]
+
+    def _check(self) -> None:
+        _check_manifest(self.manifest, PluginKind.PIPELINE)
+        if not callable(self.apply):
+            raise TypeError("pipeline plugin requires callable apply")
+
+    def _resolve(self, step: Step) -> ResolvedPipeline:
+        context = _context(step.id, step.plugin)
+        params = self._bind(step)
 
         def apply(frame: pl.LazyFrame) -> PipelineResult:
-            if not isinstance(frame, pl.LazyFrame):
-                raise TypeError(f"{context}: frame must be a Polars LazyFrame")
             try:
                 result = self.apply(frame, params)
                 if not isinstance(result, PipelineResult) or not isinstance(
@@ -376,7 +445,7 @@ class PipelinePlugin[Model: BaseModel](_Plugin):
 
 
 def _register(candidate: object, announced: str | None = None) -> _Plugin:
-    if not isinstance(candidate, (ExpressionPlugin, PipelinePlugin)):
+    if not isinstance(candidate, (_ExpressionPlugin, _PipelinePlugin)):
         raise PluginRegistrationError(
             f"plugin {announced!r}: expected an ExpressionPlugin or PipelinePlugin instance"
         )
