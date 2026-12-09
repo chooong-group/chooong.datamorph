@@ -1,0 +1,176 @@
+# Parquet engine baseline and qualification
+
+Engine revision `b81fc4eab08409835c0e2296d66731ad0c497a9a`. The host was an
+Apple M5 Pro (18 cores, 64 GiB RAM) with an APPLE SSD AP1024Z. The comparison
+ran on macOS ARM64 with CPython 3.13.14. The limited runs used an ARM64 Debian
+12 Docker Desktop VM with CPython 3.13.18 and an ext4 Docker volume on the same
+SSD. Both used locked Polars 1.44.2.
+
+## Comparison with direct Polars
+
+The source contained 1,000,000 rows, 16 row groups (16,960–65,536 rows,
+327,415–1,339,874 uncompressed bytes per group), 3,672,789 physical bytes and
+19,866,378 uncompressed Parquet bytes. Inputs include padded and unpadded
+signed numbers and genuine nulls. Both variants used two threads, the UInt32
+runtime, Zstandard and 8,192-row sink groups.
+
+Each worker process timed configuration/plan construction through Parquet
+publication. Data generation, imports and output verification ran outside the
+timer. Each variant had one warm-up and five measured runs in alternating
+order. Process peak RSS is `getrusage(RUSAGE_SELF).ru_maxrss`, in bytes on
+macOS and reported here in MiB. It includes imports.
+
+| Variant | Median | Rows/s | Median peak RSS | Highest peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| DataMorph | 43.691 ms | 22,887,878 | 109.67 MiB | 110.39 MiB |
+| Direct Polars | 38.896 ms | 25,709,446 | 100.41 MiB | 101.72 MiB |
+| DataMorph relative to Polars | +12.3% | −11.0% | +9.2% | +8.5% |
+
+All 12 output files passed independent Arrow checks against the same ordered
+expected values, row count and schema. Every output was 2,076,110 bytes.
+Both plans use one scan and one native keyed sink. DataMorph also does
+Pydantic validation, registry binding, per-step schema checks, source and
+destination checks and generic issue-key construction. The comparison includes
+those costs and does not isolate their individual contributions.
+
+```bash
+uv sync --frozen
+run_dir=$(mktemp -d)
+POLARS_FORCE_PKG=32 POLARS_MAX_THREADS=2 uv run --frozen --no-sync \
+  --with pyarrow==24.0.0 python benchmarks/parquet_engine.py \
+  baseline "$run_dir/rows" --repeats 5
+```
+
+## Out-of-core runs
+
+Each worker ran in a fresh cgroup v2 with `memory.max=1073741824` (1 GiB),
+`memory.swap.max=0`, one Polars thread, UInt64 indices, one prefetched row
+group and one in-flight sink batch. For these runs the harness requested
+eviction of the input file's cached pages before timing. Device I/O is the
+difference in cgroup `io.stat`; a result-only `fsync` occurs outside the timer
+to account for its dirty pages. The process RSS includes mapped input pages
+and can exceed the cgroup's accounted peak. The verifier ran separately under
+the same memory and swap limits and checked every row in Arrow batches of up
+to 8,192 rows, including the 256-byte binary payload.
+
+| File | Rows | Physical bytes | Uncompressed bytes | Row groups | Rows/group | Uncompressed bytes/group |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Smaller source | 5,600,000 | 1,477,780,590 | 1,566,919,717 | 342 | 13,056–16,384 | 3,648,854–4,593,791 |
+| Smaller output | 5,600,000 | 1,468,542,907 | 1,544,693,002 | 684 | 4,864–8,192 | 1,341,751–2,259,672 |
+| Larger source | 11,200,000 | 2,955,557,591 | 3,133,838,902 | 684 | 9,728–16,384 | 2,718,813–4,593,791 |
+| Larger output | 11,200,000 | 2,937,078,798 | 3,089,390,152 | 1,368 | 1,536–8,192 | 427,985–2,259,672 |
+| Late-invalid source | 5,600,000 | 1,477,780,599 | 1,566,919,713 | 342 | 13,056–16,384 | 3,648,850–4,593,791 |
+
+| Run | Time | Rows/s | Input MB/s | cgroup peak / process peak (MiB) | Device read bytes | Device written bytes | Peak staging bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Smaller | 8.684 s | 644,837 | 170.2 | 1,024 / 1,000 | 1,482,047,488 | 1,475,764,224 | 1,468,542,907 |
+| Larger | 9.791 s | 1,143,877 | 301.9 | 1,024 / 1,046 | 2,959,822,848 | 2,943,696,896 | 2,937,078,798 |
+| Invalid final row | 5.242 s | — | 281.9 | 1,024 / 1,011 | 1,482,047,488 | 1,421,352,960 | ≥1,464,482,171 sampled |
+
+The final invalid value returned `CAST_INVALID` and left neither a destination
+nor a staging directory. Aborted staging was sampled every 10 ms. For a
+successful run the final file size gives the staging peak directly. The
+hard link publishes the same blocks. If a target is being replaced, budget
+for the old target as well.
+
+The initial multiplexer implementation hit the cgroup limit with wide inputs.
+Its writer branch could buffer behind the reduction branch. The final physical
+trace shows one `multi-scan[parquet]`, native projection and expression nodes,
+and one `io-sink[partition-keyed[parquet]]`. The successful larger run reported
+one partition, one opened output and zero forced closes. A UInt64 key selects
+the first failing rule on a row or the valid partition. The file-path callback
+receives one key per partition and aborts before opening a file for an invalid
+key. The completion callback gets sink metadata, including the row count.
+The file data stays in native code. The device totals match one input pass
+and one staged output, plus filesystem overhead.
+[Locked Polars multiplexer source](https://github.com/pola-rs/polars/blob/py-1.44.2/crates/polars-stream/src/nodes/multiplexer.rs)
+
+## Index-width boundary
+
+A 9,829,436-byte Parquet with 4,294,967,297 nullable String rows and 4,097
+row groups exercised both locked runtimes. UInt32 rejected the input with a
+Polars `ComputeError` before publication. UInt64 ran the full strip/cast
+pipeline in 55.266 s with two Polars threads, 5 GiB of cgroup RAM and no swap.
+The cgroup peaked at 3,671,838,720 bytes and process RSS at 3,357,400 KiB.
+A 2 GiB pilot hit the cgroup limit.
+
+Both report counts were 4,294,967,297. The independent Parquet footer check
+confirmed that count, an Int64 column and 4,294,967,297 nulls across 524,289
+row groups. The output was 115,921,107 bytes. This highly compressible fixture
+tests row counters. The physical-size runs are measured separately above.
+
+## Reproduce the limited runs
+
+From a clean checkout, build a Linux worker with the locked runtime and PyArrow
+for dataset creation and verification. Use a scratch volume on the drive under
+test.
+
+```bash
+context=$(mktemp -d)
+git archive HEAD | tar -x -C "$context"
+docker build -t datamorph-bench:local -f - "$context" <<'DOCKERFILE'
+FROM rust:1.95.0-bookworm AS rust
+FROM python:3.13-bookworm
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=ghcr.io/astral-sh/uv:0.11.21 /uv /usr/local/bin/uv
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup PATH="/usr/local/cargo/bin:$PATH"
+WORKDIR /app
+COPY . .
+RUN uv sync --frozen --no-dev --extra big-index && \
+    uv pip install --python .venv/bin/python pyarrow==24.0.0
+ENTRYPOINT ["/app/.venv/bin/python", "/app/benchmarks/parquet_engine.py"]
+DOCKERFILE
+
+scratch=/mnt/benchmark/datamorph
+mkdir -p "$scratch"/{small,large,late}
+
+bench() {
+    local memory=$1
+    shift
+    docker run --rm --network none --memory "$memory" --memory-swap "$memory" \
+      -e POLARS_FORCE_PKG=64 -e POLARS_MAX_THREADS=1 \
+      -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
+      -e POLARS_MEMORY_PREFETCH=no_prefetch \
+      --mount "type=bind,source=$scratch,target=/data" datamorph-bench:local "$@"
+}
+
+bench 1g generate /data/small/input.parquet --rows 5600000 \
+  --row-group-size 16384 --payload-bytes 256
+bench 1g generate /data/large/input.parquet --rows 11200000 \
+  --row-group-size 16384 --payload-bytes 256
+bench 1g generate /data/late/input.parquet --rows 5600000 \
+  --row-group-size 16384 --payload-bytes 256 --invalid-last
+
+for size in small large late; do
+    bench 1g describe "/data/$size/input.parquet"
+done
+for size in small large; do
+    bench 1g measure engine "/data/$size/input.parquet" "/data/$size/out.parquet" --require-limit
+    bench 1g describe "/data/$size/out.parquet"
+    bench 1g verify "/data/$size/input.parquet" "/data/$size/out.parquet" \
+      --min-input-bytes 1073741825
+done
+bench 1g measure engine /data/late/input.parquet /data/late/out.parquet \
+  --require-limit --expect-abort
+```
+
+### 1 TB qualification
+
+**Open.** The largest verified physical input on the available runner is
+2,955,557,591 bytes. Its SSD cannot hold a 1 TB input plus a result. Use a
+runner with at least 2.1 TB free on the test filesystem and record the
+revision, hardware, volume and cgroup settings. Keep the final output and
+any old destination in the space budget.
+
+```bash
+mkdir -p "$scratch/terabyte"
+bench 8g generate /data/terabyte/input.parquet --rows 1956000000 \
+  --row-group-size 16384 --payload-bytes 512
+test "$(wc -c < "$scratch/terabyte/input.parquet")" -ge 1000000000000
+bench 8g describe /data/terabyte/input.parquet
+bench 8g measure engine /data/terabyte/input.parquet /data/terabyte/out.parquet --require-limit
+bench 8g describe /data/terabyte/out.parquet
+bench 8g verify /data/terabyte/input.parquet /data/terabyte/out.parquet \
+  --min-input-bytes 1000000000000
+```

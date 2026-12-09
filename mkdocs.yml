@@ -19,3 +19,4 @@ nav:
   - Development: index.md
   - Parquet pipelines: pipelines.md
   - Plugin API: plugins.md
+  - Parquet benchmarks: benchmarks.md

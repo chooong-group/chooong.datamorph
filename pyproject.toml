@@ -46,6 +46,7 @@ python-source = "src"
 features = ["pyo3/extension-module"]
 locked = true
 include = [
+    {path = "benchmarks/**/*.py", format = "sdist"},
     {path = "tests/**/*.py", format = "sdist"},
     {path = "docs/**/*.md", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},

@@ -92,3 +92,6 @@ scan. The 32-bit reader rejects files beyond its index range.
 uv sync --frozen --extra big-index
 uv run --frozen --no-sync python -c "import polars; assert polars.get_index_type() == polars.UInt64"
 ```
+
+See the [performance and qualification record](benchmarks.md) for the measured
+limits, run settings and reproducible commands.
