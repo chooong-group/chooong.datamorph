@@ -1,0 +1,413 @@
+"""Version 1 of the public plugin contract and registry."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from importlib.metadata import EntryPoint, entry_points
+from types import MappingProxyType
+from typing import Annotated, Final, Self
+
+import polars as pl
+import polars.selectors as cs
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    ModelWrapValidatorHandler,
+    RootModel,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
+
+PLUGIN_API_VERSION: Final = 1
+ENTRY_POINT_GROUP: Final = "chooong.datamorph.plugins"
+
+_Identifier = Annotated[str, StringConstraints(pattern=r"\S")]
+type _JsonValue = str | bool | int | FiniteFloat | list[_JsonValue] | dict[str, _JsonValue] | None
+
+
+class PluginKind(StrEnum):
+    EXPRESSION = "expression"
+    PIPELINE = "pipeline"
+
+
+class PluginBackend(StrEnum):
+    POLARS = "polars"
+    RUST = "rust"
+    PYTHON_BATCH = "python_batch"
+
+
+class StepValidationError(ValueError):
+    """The step's plugin, fields or parameters are invalid."""
+
+
+class PluginRegistrationError(ValueError):
+    """An approved plugin cannot be registered."""
+
+
+class PluginExecutionError(RuntimeError):
+    """Plugin code failed or violated its result contract while building the plan."""
+
+
+def _context(step_id: object, plugin: object) -> str:
+    return f"step {step_id!r}, plugin {plugin!r}"
+
+
+def _validation_details(exc: ValidationError) -> str:
+    return "; ".join(
+        f"{'.'.join(map(str, error['loc'])) or '<root>'}: {error['msg']}"
+        for error in exc.errors(include_url=False, include_context=False, include_input=False)
+    )
+
+
+class Step(BaseModel):
+    """JSON-compatible step configuration, before plugin-specific validation."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        frozen=True,
+        revalidate_instances="always",
+        hide_input_in_errors=True,
+    )
+
+    id: _Identifier
+    plugin: _Identifier
+    inputs: dict[_Identifier, _Identifier] = Field(default_factory=dict)
+    output: _Identifier | None = None
+    params: dict[str, _JsonValue] = Field(default_factory=dict)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _with_context(cls, data: object, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        try:
+            return handler(data)
+        except ValidationError as exc:
+            step_id: object
+            plugin: object
+            if isinstance(data, Step):
+                step_id, plugin = data.id, data.plugin
+            elif isinstance(data, Mapping):
+                step_id, plugin = data.get("id"), data.get("plugin")
+            else:
+                step_id = plugin = None
+            raise ValueError(f"{_context(step_id, plugin)}: {_validation_details(exc)}") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class PluginManifest[Model: BaseModel]:
+    name: str
+    api_version: int
+    kind: PluginKind
+    backend: PluginBackend
+    params_model: type[Model]
+    input_roles: tuple[str, ...]
+    streamable: bool
+    deterministic: bool
+    row_preserving: bool
+    emits_issues: bool
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class IssueRule:
+    """A mask and optional raw value evaluated against the current step input."""
+
+    invalid: pl.Expr
+    code: str
+    message: str
+    field: str | None = None
+    raw_value: pl.Expr | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ExpressionResult:
+    value: pl.Expr
+    issues: tuple[IssueRule, ...] = ()
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PipelineResult:
+    frame: pl.LazyFrame
+    issues: tuple[IssueRule, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedExpression:
+    id: str
+    plugin: str
+    output: str
+    _build: Callable[[], ExpressionResult]
+
+    def build(self) -> ExpressionResult:
+        """Build the value and masks once when adding this step to a plan."""
+        return self._build()
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedPipeline:
+    id: str
+    plugin: str
+    _apply: Callable[[pl.LazyFrame], PipelineResult]
+
+    def apply(self, frame: pl.LazyFrame) -> PipelineResult:
+        """Build the new lazy plan and its input-relative masks."""
+        return self._apply(frame)
+
+
+type ResolvedStep = ResolvedExpression | ResolvedPipeline
+
+
+def _has_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _check_manifest(manifest: PluginManifest[BaseModel], kind: PluginKind) -> None:
+    if not _has_text(manifest.name):
+        raise ValueError("manifest.name must be a non-empty ID")
+    if type(manifest.api_version) is not int or manifest.api_version != PLUGIN_API_VERSION:
+        raise ValueError(f"manifest.api_version must be {PLUGIN_API_VERSION}")
+    if manifest.kind is not kind:
+        raise ValueError(f"manifest.kind must be {kind.value!r}")
+    if not isinstance(manifest.backend, PluginBackend):
+        raise ValueError("manifest.backend must be a PluginBackend")
+    model = manifest.params_model
+    if (
+        not isinstance(model, type)
+        or not issubclass(model, BaseModel)
+        or issubclass(model, RootModel)
+    ):
+        raise ValueError("manifest.params_model must be a Pydantic model with named fields")
+    _check_roles(manifest.input_roles, kind)
+    for field, value in (
+        ("streamable", manifest.streamable),
+        ("deterministic", manifest.deterministic),
+        ("row_preserving", manifest.row_preserving),
+        ("emits_issues", manifest.emits_issues),
+    ):
+        if not isinstance(value, bool):
+            raise ValueError(f"manifest.{field} must be a boolean")
+
+
+def _check_roles(roles: tuple[str, ...], kind: PluginKind) -> None:
+    if not isinstance(roles, tuple) or not all(_has_text(role) for role in roles):
+        raise ValueError("manifest.input_roles must be a tuple of non-empty role names")
+    if len(set(roles)) != len(roles):
+        raise ValueError("manifest.input_roles contains duplicate names")
+    if kind is PluginKind.PIPELINE and roles:
+        raise ValueError("manifest.input_roles must be empty for pipeline plugins")
+
+
+def _check_issues(value: object, *, emits_issues: bool) -> None:
+    if not isinstance(value, tuple):
+        raise TypeError("result.issues must be a tuple")
+    if value and not emits_issues:
+        raise ValueError("result.issues contradicts manifest.emits_issues=False")
+    for index, rule in enumerate(value):
+        if not _is_issue_rule(rule):
+            raise TypeError(f"result.issues.{index} must be a valid IssueRule")
+
+
+def _is_issue_rule(rule: object) -> bool:
+    return (
+        isinstance(rule, IssueRule)
+        and isinstance(rule.invalid, pl.Expr)
+        and _has_text(rule.code)
+        and _has_text(rule.message)
+        and (rule.field is None or _has_text(rule.field))
+        and (rule.raw_value is None or isinstance(rule.raw_value, pl.Expr))
+    )
+
+
+def _bind_params[Model: BaseModel](model: type[Model], step: Step) -> Model:
+    try:
+        return model.model_validate(step.params, extra="forbid")
+    except ValidationError as exc:
+        raise StepValidationError(
+            f"{_context(step.id, step.plugin)}: params: {_validation_details(exc)}"
+        ) from exc
+    except Exception as exc:
+        raise PluginExecutionError(
+            f"{_context(step.id, step.plugin)}: params validation failed"
+        ) from exc
+
+
+class _Plugin(ABC):
+    __slots__ = ()
+
+    @abstractmethod
+    def _manifest(self) -> PluginManifest[BaseModel]: ...
+
+    @abstractmethod
+    def _check(self) -> None: ...
+
+    @abstractmethod
+    def _resolve(self, step: Step) -> ResolvedStep: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ExpressionPlugin[Model: BaseModel](_Plugin):
+    manifest: PluginManifest[Model]
+    build: Callable[[Mapping[str, pl.Expr], Model], ExpressionResult]
+
+    def _manifest(self) -> PluginManifest[BaseModel]:
+        return self.manifest
+
+    def _check(self) -> None:
+        _check_manifest(self.manifest, PluginKind.EXPRESSION)
+        if not callable(self.build):
+            raise TypeError("expression plugin requires callable build")
+
+    def _resolve(self, step: Step) -> ResolvedExpression:
+        context = _context(step.id, step.plugin)
+        roles = self.manifest.input_roles
+        missing = sorted(set(roles) - step.inputs.keys())
+        extra = sorted(step.inputs.keys() - set(roles))
+        if missing or extra:
+            raise StepValidationError(
+                f"{context}: inputs: missing roles {missing}; extra roles {extra}"
+            )
+        if step.output is None:
+            raise StepValidationError(f"{context}: output is required for expression plugins")
+
+        inputs = MappingProxyType({role: cs.by_name(step.inputs[role]).as_expr() for role in roles})
+        params = _bind_params(self.manifest.params_model, step)
+
+        def build() -> ExpressionResult:
+            try:
+                result = self.build(inputs, params)
+                if not isinstance(result, ExpressionResult) or not isinstance(
+                    result.value, pl.Expr
+                ):
+                    raise TypeError("build must return ExpressionResult with a Polars Expr value")
+                _check_issues(result.issues, emits_issues=self.manifest.emits_issues)
+                return result
+            except Exception as exc:
+                raise PluginExecutionError(f"{context}: build failed: {exc}") from exc
+
+        return ResolvedExpression(step.id, step.plugin, step.output, build)
+
+
+@dataclass(frozen=True, slots=True)
+class PipelinePlugin[Model: BaseModel](_Plugin):
+    manifest: PluginManifest[Model]
+    apply: Callable[[pl.LazyFrame, Model], PipelineResult]
+
+    def _manifest(self) -> PluginManifest[BaseModel]:
+        return self.manifest
+
+    def _check(self) -> None:
+        _check_manifest(self.manifest, PluginKind.PIPELINE)
+        if not callable(self.apply):
+            raise TypeError("pipeline plugin requires callable apply")
+
+    def _resolve(self, step: Step) -> ResolvedPipeline:
+        context = _context(step.id, step.plugin)
+        forbidden = step.model_fields_set & {"inputs", "output"}
+        if step.inputs:
+            forbidden.add("inputs")
+        if forbidden:
+            raise StepValidationError(
+                f"{context}: pipeline plugins forbid fields {sorted(forbidden)}"
+            )
+        params = _bind_params(self.manifest.params_model, step)
+
+        def apply(frame: pl.LazyFrame) -> PipelineResult:
+            if not isinstance(frame, pl.LazyFrame):
+                raise TypeError(f"{context}: frame must be a Polars LazyFrame")
+            try:
+                result = self.apply(frame, params)
+                if not isinstance(result, PipelineResult) or not isinstance(
+                    result.frame, pl.LazyFrame
+                ):
+                    raise TypeError("apply must return PipelineResult with a Polars LazyFrame")
+                _check_issues(result.issues, emits_issues=self.manifest.emits_issues)
+                return result
+            except Exception as exc:
+                raise PluginExecutionError(f"{context}: apply failed: {exc}") from exc
+
+        return ResolvedPipeline(step.id, step.plugin, apply)
+
+
+def _register(candidate: object, announced: str | None = None) -> _Plugin:
+    if not isinstance(candidate, (ExpressionPlugin, PipelinePlugin)):
+        raise PluginRegistrationError(
+            f"plugin {announced!r}: expected an ExpressionPlugin or PipelinePlugin instance"
+        )
+    plugin: _Plugin = candidate
+    manifest = plugin._manifest()
+    if not isinstance(manifest, PluginManifest):
+        raise PluginRegistrationError(f"plugin {announced!r}: expected a PluginManifest")
+    try:
+        plugin._check()
+        if announced is not None and manifest.name != announced:
+            raise ValueError(f"manifest.name {manifest.name!r} does not match the entry point ID")
+    except (ValueError, TypeError) as exc:
+        raise PluginRegistrationError(f"plugin {announced or manifest.name!r}: {exc}") from exc
+    return plugin
+
+
+def _approved_entries(occupied: set[str], allowed: frozenset[str]) -> tuple[EntryPoint, ...]:
+    if not allowed:
+        return ()
+    approved = tuple(
+        entry for entry in entry_points(group=ENTRY_POINT_GROUP) if entry.name in allowed
+    )
+    for entry in approved:
+        if entry.name in occupied:
+            raise PluginRegistrationError(f"plugin {entry.name!r}: duplicate registered ID")
+        occupied.add(entry.name)
+    return approved
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class PluginRegistry:
+    """Immutable registry snapshot. Approved plugins execute as trusted host code."""
+
+    _plugins: Mapping[str, _Plugin]
+
+    def __init__(
+        self,
+        plugins: Iterable[_Plugin] = (),
+        *,
+        allowed_external_ids: Iterable[str] = (),
+    ) -> None:
+        if isinstance(allowed_external_ids, str):
+            raise PluginRegistrationError("allowed_external_ids must be a collection of IDs")
+        allowed = frozenset(allowed_external_ids)
+        if not all(_has_text(name) for name in allowed):
+            raise PluginRegistrationError("allowed_external_ids must contain non-empty IDs")
+        registered: dict[str, _Plugin] = {}
+        for candidate in tuple(plugins):
+            plugin = _register(candidate)
+            name = plugin._manifest().name
+            if name in registered:
+                raise PluginRegistrationError(f"plugin {name!r}: duplicate registered ID")
+            registered[name] = plugin
+
+        for entry in _approved_entries(set(registered), allowed):
+            try:
+                candidate_object: object = entry.load()
+            except Exception as exc:
+                raise PluginRegistrationError(
+                    f"plugin {entry.name!r}: entry point load failed"
+                ) from exc
+            registered[entry.name] = _register(candidate_object, entry.name)
+
+        object.__setattr__(self, "_plugins", MappingProxyType(registered))
+
+    @property
+    def plugin_ids(self) -> tuple[str, ...]:
+        return tuple(sorted(self._plugins))
+
+    def resolve(self, step: Step) -> ResolvedStep:
+        """Validate plugin-specific fields and bind a step without executing data."""
+        step = Step.model_validate(step)
+        plugin = self._plugins.get(step.plugin)
+        if plugin is None:
+            raise StepValidationError(f"{_context(step.id, step.plugin)}: unknown plugin")
+        return plugin._resolve(step)
