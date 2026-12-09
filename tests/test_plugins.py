@@ -460,7 +460,9 @@ def test_pipeline_combines_core_and_approved_plugin(
         }
     )
     assert Pipeline(config, registry=registry).compile().run().output_rows == 1
-    assert pl.read_parquet(target).equals(pl.DataFrame({"qty": [42]}, schema={"qty": pl.Int64}))
+    actual = pl.read_parquet(target)
+    assert actual.schema == pl.Schema({"qty": pl.Int64})
+    assert actual["qty"].to_list() == [42]
 
 
 def test_core_id_collision_rejected_before_any_load(
