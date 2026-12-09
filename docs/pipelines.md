@@ -68,13 +68,112 @@ If a strict cast fails, `run()` raises `PipelineAbort` with attributes
 schema and plugin failures surface as technical exceptions. The staged file is
 removed on failure, and an existing destination remains intact.
 
-The default registry contains the two built-in expressions. To use Core
-expressions alongside approved extensions, build a registry with
+The default registry contains all Core plugins. To use them alongside
+approved extensions, build a registry with
 `PluginRegistry.with_core(allowed_external_ids={"example.quantity"})` and pass
 it to `Pipeline(config, registry=registry)`. An explicitly supplied registry
-defines the whole plugin set. The engine executes row-preserving, streamable
-Polars expressions. See the [plugin API](plugins.md) for entry point discovery
-and issue mask behavior.
+defines the whole plugin set. See the [plugin API](plugins.md) for entry point
+discovery and issue mask behavior.
+
+## Core transformations and validation
+
+Create this input and save the JSON below as `customers.json`.
+
+```python
+import polars as pl
+
+pl.DataFrame(
+    {
+        "customer": ["straße", None, "iıİ", ""],
+        "region": ["North", "West", "South", ""],
+        "quantity": [7, 3, 11, None],
+    }
+).write_parquet("customers.parquet")
+```
+
+```json
+{
+  "schema_version": 1,
+  "source": {"format": "parquet", "path": "customers.parquet"},
+  "steps": [
+    {"id": "uppercase", "plugin": "core.text.upper",
+     "inputs": {"value": "customer"}, "output": "customer"},
+    {"id": "label", "plugin": "core.text.concat", "output": "label",
+     "params": {"columns": ["customer", "region"], "separator": " / "}},
+    {"id": "default_quantity", "plugin": "core.fill_null",
+     "inputs": {"value": "quantity"}, "output": "quantity", "params": {"value": 0}},
+    {"id": "required_label", "plugin": "core.validate.required",
+     "inputs": {"value": "label"}, "output": "label"},
+    {"id": "rename", "plugin": "core.columns.rename",
+     "params": {"mapping": {"label": "customer_label", "quantity": "units"}}},
+    {"id": "select", "plugin": "core.columns.select",
+     "params": {"columns": ["customer_label", "units"]}},
+    {"id": "check_units", "plugin": "core.validate.range",
+     "inputs": {"value": "units"}, "output": "units",
+     "params": {"minimum": 0, "maximum": 10}}
+  ],
+  "sink": {"format": "parquet", "path": "clean-customers.parquet"},
+  "error_handling": {
+    "action": "reject_row",
+    "sink": {"format": "ndjson", "path": "customer-errors.ndjson"}
+  }
+}
+```
+
+```python
+from pathlib import Path
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+
+config = PipelineConfig.model_validate_json(
+    Path("customers.json").read_text(encoding="utf-8")
+)
+report = Pipeline(config).compile().run()
+result = pl.read_parquet(report.output_file)
+assert result.columns == ["customer_label", "units"]
+assert result.rows() == [("STRASSE / North", 7), (" / ", 0)]
+assert report.input_rows == 4 and report.output_rows == report.rejected_rows == 2
+assert report.error_counts_by_code == {
+    "REQUIRED_VALUE_MISSING": 1,
+    "VALUE_OUT_OF_RANGE": 1,
+}
+```
+
+| Plugin | Configuration and behavior |
+| --- | --- |
+| `core.text.upper` | Accepts a String input. Unicode uppercase maps `straße` to `STRASSE`, `iıİ` to `IIİ`, and `e\u0301` to `E\u0301` without normalizing the combining mark. Null and empty strings are preserved. |
+| `core.text.concat` | Reads the String columns in the nonempty `params.columns` list. Set `output` and omit `inputs`. The separator defaults to the empty string. Any null operand yields null. Empty strings participate, so joining `"A"` and `""` with `"-"` yields `"A-"`. |
+| `core.fill_null` | Replaces nulls with `params.value`, preserving the bound input dtype and every non-null value. The compiler checks the replacement before reading records. |
+| `core.columns.select` | Keeps the nonempty `params.columns` list in the configured order. Every name must exist and appear once. |
+| `core.columns.rename` | Applies `params.mapping` from existing names to new names simultaneously in source-column order. Swaps such as `{"a": "b", "b": "a"}` work. Duplicate targets and targets occupied by an untouched column fail at compile time. |
+| `core.validate.required` | Reports `REQUIRED_VALUE_MISSING` for null. Empty strings pass and valid values retain their original dtype and value. |
+| `core.validate.range` | Reports `VALUE_OUT_OF_RANGE` outside the inclusive limits. Set at least one of `minimum` and `maximum`. Bounds must fit the input dtype and be in ascending order. Null passes and floating-point NaN fails. |
+
+Use the `value` input role and an explicit `output` for `upper`, `fill_null`,
+`required` and `range`. Diagnostic fields name the actual input column,
+including any earlier rename.
+
+For `fill_null`, use JSON strings or Booleans for those dtypes. Integer columns
+take JSON integers within the exact signed or unsigned width. Float columns
+take finite numbers that fit the dtype exactly after JSON decoding. For
+example, `0.125` fits Float32 and `0.1` is rounded by Float32 and rejected.
+Decimal columns take JSON integers or fixed-point strings such as
+`"12.30"`, within the column's precision and scale. Additional trailing
+fractional zeros are allowed. A timezone-aware Datetime replacement uses an
+ISO 8601 string with an explicit UTC offset and must fit the column's time
+unit exactly. Other replacement dtypes, including nested types and Null,
+are unsupported. The numeric forms apply to `range` on Integer, Float and
+Decimal columns as well. Choose a decoder that preserves wide JSON integers
+and use strings for fractional Decimal literals.
+
+Select and rename omit `inputs` and `output`. They preserve row count and row
+order. Later steps bind to the visible columns after each operation. The
+engine retains internal indices and pending issue masks through projections,
+and omits them from the result. The compiler accepts these two Core column
+operations and rejects other `PipelinePlugin` steps, including plugins that
+declare `row_preserving=True`.
 
 ## CSV and NDJSON example
 
@@ -246,7 +345,8 @@ row once at the end of the step and passes the remaining rows to the next step
 in source order. A null mask raises `PluginExecutionError`, including on a row
 where another rule returns true. Invalid files, plugin failures and write
 errors abort the run. The compiler requires deterministic, row-preserving,
-streamable Polars expressions in this mode.
+streamable Polars expressions in this mode. Core select and rename also run
+in this mode.
 
 On success, `report.input_rows == report.output_rows + report.rejected_rows`.
 `error_count` counts events, and `error_counts_by_code` adds occurrences of
@@ -276,7 +376,8 @@ the engine reads the plugin's `raw_value` expression on the input to that step,
 casts it to String and keeps its first 256 Unicode code points (at most
 1,024 UTF-8 bytes before serialization). A rule without a raw expression or
 with a null raw expression result produces `null`. The built-in strict cast
-supplies its input value. The error file is created with mode `0600` on POSIX.
+and validators supply their input value. The error file is created with mode
+`0600` on POSIX.
 
 ### Target publication
 

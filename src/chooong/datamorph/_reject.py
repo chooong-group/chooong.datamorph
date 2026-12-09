@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
-from typing import Final
+from typing import ClassVar, Final
 
 import polars as pl
 import polars.selectors as cs
@@ -64,7 +64,7 @@ class _BoundIssue:
 
 
 @dataclass(frozen=True, slots=True)
-class _CompiledStep:
+class _CompiledExpression:
     id: str
     value: pl.Expr
     issues: tuple[_BoundIssue, ...]
@@ -77,6 +77,19 @@ class _CompiledStep:
         if raw:
             return frame.with_columns(masks).with_columns(self.value, *raw)
         return frame.with_columns(self.value, *masks)
+
+
+@dataclass(frozen=True, slots=True)
+class _CompiledColumns:
+    id: str
+    columns: tuple[pl.Expr, ...]
+    issues: ClassVar[tuple[_BoundIssue, ...]] = ()
+
+    def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
+        return frame.select(self.columns)
+
+
+type _CompiledStep = _CompiledExpression | _CompiledColumns
 
 
 def _scan(path: Path) -> pl.LazyFrame:

@@ -7,10 +7,11 @@ Pydantic model class with a callable typed to receive that model.
 
 A step accepts `id`, `plugin` and optional `params` (defaults to an empty object).
 Expression steps also require a non-empty `output` and one column name per
-declared `input_roles` entry. All roles are required. JSON key order does not
-matter, and roles may share a source column. Pipeline steps omit `inputs` and
-`output` entirely. They declare an empty `input_roles` tuple and receive the
-whole LazyFrame. `Step` validates the JSON shape first. `registry.resolve(step)`
+declared `input_roles` entry. All declared roles are required. JSON key order
+does not matter, and roles may share a source column. Core concatenation has
+an empty role list and binds its columns in `params.columns`. Pipeline steps
+omit `inputs` and `output` entirely. They declare an empty `input_roles` tuple
+and receive the whole LazyFrame. `Step` validates the JSON shape first. `registry.resolve(step)`
 checks the kind, binds roles and validates parameters, rejecting unknown keys.
 Parameter models control conversion and field constraints. The default
 `model_dump()` and `model_dump_json()` preserve omitted fields, so a saved
@@ -149,6 +150,15 @@ constraints against the input schema of each step. It accepts row-preserving,
 streamable Polars expressions and evaluates their Boolean issue masks on the
 same step input as the value, including when a step replaces a column.
 `reject_row` also requires the manifest to declare `deterministic=True`.
+When building a schema-aware Core expression directly, pass the visible
+input schema to `ResolvedExpression.build(schema)`. The engine supplies
+this schema during compilation. Third-party expression builders keep their
+two-argument callable signature.
+
+The engine also runs Core select and rename through projections over named
+columns. Arbitrary `PipelinePlugin` callbacks cannot run in compiled pipelines
+because the manifest does not establish row identity. See the [Core
+configuration examples](pipelines.md#core-transformations-and-validation).
 
 ## Installed plugins
 

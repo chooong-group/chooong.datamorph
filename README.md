@@ -2,8 +2,10 @@
 
 DataMorph compiles JSON pipeline configurations and streams local CSV, NDJSON
 and Parquet files through Polars expressions. The source and result formats
-are configured independently. A pipeline can reject individual rows, count
-their issues and write diagnostics to a separate NDJSON or Parquet file.
+are configured independently. Core plugins transform text, fill nulls, select
+and rename columns, and validate required values and numeric ranges. A pipeline
+can reject individual rows, count their issues and write diagnostics to a
+separate NDJSON or Parquet file.
 The package includes the PyO3 module `chooong.datamorph.rust`.
 
 See the [pipeline guide](docs/pipelines.md) for examples and the

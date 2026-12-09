@@ -19,6 +19,7 @@ import polars.selectors as cs
 from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
+from chooong.datamorph._columns import _ResolvedColumns
 from chooong.datamorph._config import (
     ParquetSink,
     ParquetSource,
@@ -33,6 +34,8 @@ from chooong.datamorph._publication import _missing_names_alias, _publication_lo
 from chooong.datamorph._reject import (
     _BoundIssue,
     _Checkpoint,
+    _CompiledColumns,
+    _CompiledExpression,
     _CompiledStep,
     _Diagnostics,
     _RejectPlan,
@@ -45,6 +48,7 @@ from chooong.datamorph.plugins import (
     PluginBackend,
     PluginRegistry,
     ResolvedExpression,
+    ResolvedStep,
     Step,
     StepValidationError,
 )
@@ -176,7 +180,7 @@ class ExecutionPlan:
     output_file: Path
     overwrite: bool
     _source_version: _SourceVersion = field(repr=False)
-    _steps: tuple[ResolvedExpression, ...] = field(repr=False)
+    _steps: tuple[ResolvedStep, ...] = field(repr=False)
     _checked: pl.LazyFrame = field(repr=False)
     _schema: pl.Schema = field(repr=False)
     _issues: tuple[_BoundIssue, ...] = field(repr=False)
@@ -188,7 +192,11 @@ class ExecutionPlan:
 
     def explain(self) -> str:
         """Describe the planned execution without running a sink."""
-        steps = "\n".join(f"  {step.id}: {step.plugin} -> {step.output}" for step in self._steps)
+        steps = "\n".join(
+            f"  {step.id}: {step.plugin}"
+            + (f" -> {step.output}" if isinstance(step, ResolvedExpression) else "")
+            for step in self._steps
+        )
         header = (
             f"{self._source_format.label} scan: {self.source_file}\nSteps:\n{steps or '  (none)'}\n"
         )
@@ -409,42 +417,101 @@ def _project_output(
     return frame.select(output, code.alias(key))
 
 
-def _check_step(step: Step, resolved: ResolvedExpression, schema: pl.Schema) -> None:
-    for role, name in step.inputs.items():
-        if name not in schema:
-            raise StepValidationError(
-                f"step {step.id!r}, plugin {step.plugin!r}: missing input column {name!r} "
-                f"for role {role!r}"
-            )
-    for constraint in resolved.manifest.input_dtypes:
-        name = step.inputs[constraint.role]
-        if schema[name] != constraint.dtype:
-            raise StepValidationError(
-                f"step {step.id!r}, plugin {step.plugin!r}: input column {name!r} "
-                f"requires {constraint.dtype}, got {schema[name]}"
-            )
-
-
-def _compile_step(
+def _compile_expression(
     frame: pl.LazyFrame,
     step: ResolvedExpression,
-    compiled: _CompiledStep,
-) -> tuple[pl.LazyFrame, pl.Schema]:
+    schema: pl.Schema,
+    names: Iterator[str],
+    *,
+    include_raw: bool,
+) -> tuple[_CompiledExpression, pl.LazyFrame, pl.Schema]:
+    result = step.build(schema)
+    compiled = _CompiledExpression(
+        step.id,
+        result.value.alias(step.output),
+        tuple(
+            _BoundIssue(
+                next(names),
+                step.id,
+                step.plugin,
+                rule,
+                next(names) if include_raw and rule.raw_value is not None else None,
+            )
+            for rule in result.issues
+        ),
+    )
     checked = compiled.apply(frame)
     try:
-        schema = checked.collect_schema()
+        checked_schema = checked.collect_schema()
     except PolarsError as exc:
         raise StepValidationError(
             f"step {step.id!r}, plugin {step.plugin!r}: invalid expression schema: {exc}"
         ) from exc
     for issue in compiled.issues:
-        if schema.get(issue.alias) != pl.Boolean:
+        if checked_schema.get(issue.alias) != pl.Boolean:
             raise StepValidationError(
                 f"step {step.id!r}, plugin {step.plugin!r}: issue {issue.rule.code!r} "
                 "must have a Boolean mask"
             )
-    _check_parquet_type(step.output, schema[step.output])
-    return checked, schema
+    dtype = checked_schema[step.output]
+    _check_parquet_type(step.output, dtype)
+    return compiled, checked, pl.Schema({**schema, step.output: dtype})
+
+
+def _compile_columns(
+    frame: pl.LazyFrame, step: _ResolvedColumns, schema: pl.Schema
+) -> tuple[_CompiledColumns, pl.LazyFrame, pl.Schema]:
+    columns = step.bind(schema)
+    # Keep the original row index and any pending masks through the projection.
+    private = tuple(name for name in frame.collect_schema() if name not in schema)
+    compiled = _CompiledColumns(
+        step.id,
+        (
+            *(column.expression() for column in columns),
+            *(pl.col(name) for name in private),
+        ),
+    )
+    return (
+        compiled,
+        compiled.apply(frame),
+        pl.Schema({column.target: schema[column.source] for column in columns}),
+    )
+
+
+def _reserve_names(
+    schema: pl.Schema, steps: tuple[ResolvedExpression | _ResolvedColumns, ...]
+) -> Iterator[str]:
+    reserved = set(schema)
+    for step in steps:
+        if isinstance(step, ResolvedExpression):
+            reserved.add(step.output)
+        else:
+            reserved.update(step.operation.targets)
+    return _internal_names(reserved)
+
+
+def _compile_steps(
+    frame: pl.LazyFrame,
+    schema: pl.Schema,
+    steps: tuple[ResolvedExpression | _ResolvedColumns, ...],
+    names: Iterator[str],
+    *,
+    reject_rows: bool,
+    include_raw: bool,
+) -> tuple[tuple[_CompiledStep, ...], pl.LazyFrame, pl.Schema]:
+    compiled_steps: list[_CompiledStep] = []
+    for step in steps:
+        if isinstance(step, _ResolvedColumns):
+            projection, frame, schema = _compile_columns(frame, step, schema)
+            compiled_steps.append(projection)
+        else:
+            expression, frame, schema = _compile_expression(
+                frame, step, schema, names, include_raw=include_raw
+            )
+            if reject_rows and expression.issues:
+                frame = _Checkpoint(frame, expression.issues).valid()
+            compiled_steps.append(expression)
+    return tuple(compiled_steps), frame, schema
 
 
 @dataclass(frozen=True, slots=True)
@@ -474,59 +541,30 @@ class Pipeline:
             else _scan_text(source, source_config)
         )
         schema = frame.collect_schema()
-        columns = list(schema)
-        if not columns:
+        if not schema:
             raise ValueError("source must have at least one column")
         for name, dtype in schema.items():
             _check_parquet_type(name, dtype)
-        reserved = set(columns) | {step.output for step in self.config.steps if step.output}
-        names = _internal_names(reserved)
+        resolved_steps = tuple(self._resolve(step) for step in self.config.steps)
+        names = _reserve_names(schema, resolved_steps)
         reject_index = next(names) if settings.action is _Action.REJECT_ROW else None
         indexed_source = frame
         if reject_index is not None:
             indexed_source = frame.with_row_index(reject_index).with_columns(
                 pl.col(reject_index).cast(pl.UInt64)
             )
-            frame = indexed_source
-        resolved_steps: list[ResolvedExpression] = []
-        compiled_steps: list[_CompiledStep] = []
-
-        for step in self.config.steps:
-            resolved = self._resolve(step, schema)
-            result = resolved.build()
-            compiled = _CompiledStep(
-                step.id,
-                result.value.alias(resolved.output),
-                tuple(
-                    _BoundIssue(
-                        next(names),
-                        step.id,
-                        step.plugin,
-                        rule,
-                        next(names)
-                        if error is not None
-                        and settings.include_raw_value
-                        and rule.raw_value is not None
-                        else None,
-                    )
-                    for rule in result.issues
-                ),
-            )
-            frame, checked_schema = _compile_step(frame, resolved, compiled)
-            if reject_index is not None and compiled.issues:
-                frame = _Checkpoint(frame, compiled.issues).valid()
-            if resolved.output not in columns:
-                columns.append(resolved.output)
-            schema = pl.Schema({name: checked_schema[name] for name in columns})
-            resolved_steps.append(resolved)
-            compiled_steps.append(compiled)
-
+        compiled_steps, frame, schema = _compile_steps(
+            indexed_source,
+            schema,
+            resolved_steps,
+            names,
+            reject_rows=reject_index is not None,
+            include_raw=error is not None and settings.include_raw_value,
+        )
         issues = [issue for step_plan in compiled_steps for issue in step_plan.issues]
         reject = None
         if reject_index is not None:
-            reject = _RejectPlan(
-                indexed_source, tuple(compiled_steps), reject_index, tuple(columns)
-            )
+            reject = _RejectPlan(indexed_source, compiled_steps, reject_index, tuple(schema))
         key = next(names) if issues and reject is None else None
         if not isinstance(sink_config, ParquetSink):
             _check_text_schema(schema, sink_config)
@@ -535,8 +573,8 @@ class Pipeline:
             target.path,
             target.overwrite,
             source_version,
-            tuple(resolved_steps),
-            _project_output(frame, columns, issues, key),
+            resolved_steps,
+            _project_output(frame, list(schema), issues, key),
             schema,
             tuple(issues),
             key,
@@ -548,8 +586,10 @@ class Pipeline:
         plan._check_source()
         return plan
 
-    def _resolve(self, step: Step, schema: pl.Schema) -> ResolvedExpression:
+    def _resolve(self, step: Step) -> ResolvedExpression | _ResolvedColumns:
         resolved = self.registry.resolve(step)
+        if isinstance(resolved, _ResolvedColumns):
+            return resolved
         manifest = resolved.manifest
         if (
             not isinstance(resolved, ResolvedExpression)
@@ -559,12 +599,11 @@ class Pipeline:
         ):
             raise StepValidationError(
                 f"step {step.id!r}, plugin {step.plugin!r}: the engine requires "
-                f"a row-preserving, streamable Polars expression (got "
+                f"a row-preserving, streamable Polars expression or a Core column operation (got "
                 f"{manifest.kind}/{manifest.backend}, "
                 f"row_preserving={manifest.row_preserving}, "
                 f"streamable={manifest.streamable})"
             )
-        _check_step(step, resolved, schema)
         if self.config.error_handling.action is _Action.REJECT_ROW and not manifest.deterministic:
             raise StepValidationError(
                 f"step {step.id!r}, plugin {step.plugin!r}: "
