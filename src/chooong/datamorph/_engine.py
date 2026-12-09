@@ -19,6 +19,7 @@ import polars.selectors as cs
 from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
+from chooong.datamorph._batch import _build_batch
 from chooong.datamorph._columns import _ResolvedColumns
 from chooong.datamorph._config import (
     ParquetSink,
@@ -48,12 +49,14 @@ from chooong.datamorph.plugins import (
     PluginBackend,
     PluginRegistry,
     ResolvedExpression,
+    ResolvedPythonBatch,
     ResolvedStep,
     Step,
     StepValidationError,
 )
 
 _DEFAULT_REGISTRY: Final = PluginRegistry.with_core()
+type _EngineStep = ResolvedExpression | ResolvedPythonBatch | _ResolvedColumns
 
 
 class PipelineAbort(RuntimeError):
@@ -194,7 +197,11 @@ class ExecutionPlan:
         """Describe the planned execution without running a sink."""
         steps = "\n".join(
             f"  {step.id}: {step.plugin}"
-            + (f" -> {step.output}" if isinstance(step, ResolvedExpression) else "")
+            + (
+                f" -> {step.output}"
+                if isinstance(step, (ResolvedExpression, ResolvedPythonBatch))
+                else ""
+            )
             for step in self._steps
         )
         header = (
@@ -419,13 +426,17 @@ def _project_output(
 
 def _compile_expression(
     frame: pl.LazyFrame,
-    step: ResolvedExpression,
+    step: ResolvedExpression | ResolvedPythonBatch,
     schema: pl.Schema,
     names: Iterator[str],
     *,
     include_raw: bool,
+    batch_size: int,
 ) -> tuple[_CompiledExpression, pl.LazyFrame, pl.Schema]:
-    result = step.build(schema)
+    if isinstance(step, ResolvedPythonBatch):
+        packed, result = _build_batch(step, schema, batch_size, next(names))
+    else:
+        packed, result = None, step.build(schema)
     compiled = _CompiledExpression(
         step.id,
         result.value.alias(step.output),
@@ -439,6 +450,7 @@ def _compile_expression(
             )
             for rule in result.issues
         ),
+        packed,
     )
     checked = compiled.apply(frame)
     try:
@@ -478,26 +490,25 @@ def _compile_columns(
     )
 
 
-def _reserve_names(
-    schema: pl.Schema, steps: tuple[ResolvedExpression | _ResolvedColumns, ...]
-) -> Iterator[str]:
+def _reserve_names(schema: pl.Schema, steps: tuple[_EngineStep, ...]) -> Iterator[str]:
     reserved = set(schema)
     for step in steps:
-        if isinstance(step, ResolvedExpression):
-            reserved.add(step.output)
-        else:
+        if isinstance(step, _ResolvedColumns):
             reserved.update(step.operation.targets)
+        else:
+            reserved.add(step.output)
     return _internal_names(reserved)
 
 
 def _compile_steps(
     frame: pl.LazyFrame,
     schema: pl.Schema,
-    steps: tuple[ResolvedExpression | _ResolvedColumns, ...],
+    steps: tuple[_EngineStep, ...],
     names: Iterator[str],
     *,
     reject_rows: bool,
     include_raw: bool,
+    batch_size: int,
 ) -> tuple[tuple[_CompiledStep, ...], pl.LazyFrame, pl.Schema]:
     compiled_steps: list[_CompiledStep] = []
     for step in steps:
@@ -506,7 +517,7 @@ def _compile_steps(
             compiled_steps.append(projection)
         else:
             expression, frame, schema = _compile_expression(
-                frame, step, schema, names, include_raw=include_raw
+                frame, step, schema, names, include_raw=include_raw, batch_size=batch_size
             )
             if reject_rows and expression.issues:
                 frame = _Checkpoint(frame, expression.issues).valid()
@@ -560,6 +571,7 @@ class Pipeline:
             names,
             reject_rows=reject_index is not None,
             include_raw=error is not None and settings.include_raw_value,
+            batch_size=self.config.execution.python_batch_size,
         )
         issues = [issue for step_plan in compiled_steps for issue in step_plan.issues]
         reject = None
@@ -586,20 +598,26 @@ class Pipeline:
         plan._check_source()
         return plan
 
-    def _resolve(self, step: Step) -> ResolvedExpression | _ResolvedColumns:
+    def _resolve(self, step: Step) -> _EngineStep:
         resolved = self.registry.resolve(step)
         if isinstance(resolved, _ResolvedColumns):
             return resolved
         manifest = resolved.manifest
+        is_batch = isinstance(resolved, ResolvedPythonBatch)
+        if is_batch and not self.config.execution.allow_python_batch:
+            raise StepValidationError(
+                f"step {step.id!r}, plugin {step.plugin!r}: "
+                "Python batch execution requires execution.allow_python_batch=true"
+            )
         if (
-            not isinstance(resolved, ResolvedExpression)
-            or manifest.backend is not PluginBackend.POLARS
+            not isinstance(resolved, (ResolvedExpression, ResolvedPythonBatch))
+            or (not is_batch and manifest.backend not in (PluginBackend.POLARS, PluginBackend.RUST))
             or not manifest.row_preserving
             or not manifest.streamable
         ):
             raise StepValidationError(
                 f"step {step.id!r}, plugin {step.plugin!r}: the engine requires "
-                f"a row-preserving, streamable Polars expression or a Core column operation (got "
+                f"a row-preserving, streamable expression or a Core column operation (got "
                 f"{manifest.kind}/{manifest.backend}, "
                 f"row_preserving={manifest.row_preserving}, "
                 f"streamable={manifest.streamable})"

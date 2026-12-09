@@ -137,6 +137,11 @@ class _ErrorHandling(_Config):
         return self
 
 
+class _Execution(_Config):
+    allow_python_batch: bool = False
+    python_batch_size: Annotated[int, Field(ge=1, le=65_536)] = 16_384
+
+
 class PipelineConfig(_Config):
     """Version 1 of the JSON pipeline configuration."""
 
@@ -145,6 +150,7 @@ class PipelineConfig(_Config):
     steps: Annotated[tuple[Step, ...], Field(strict=False)]
     sink: Annotated[_SinkConfig, Field(discriminator="format")]
     error_handling: _ErrorHandling = Field(default_factory=_ErrorHandling)
+    execution: _Execution = Field(default_factory=_Execution)
 
     @model_validator(mode="after")
     def _unique_steps(self) -> Self:

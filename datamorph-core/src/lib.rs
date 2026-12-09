@@ -2,6 +2,7 @@
 
 use pyo3::prelude::*;
 
+mod expression;
 mod parquet;
 
 #[pymodule]

@@ -437,6 +437,7 @@ def test_pipeline_combines_core_and_approved_plugin(
         "core.validate.range",
         "core.validate.required",
         name,
+        "reference.rust.increment",
     )
 
     source, target = tmp_path / "input.parquet", tmp_path / "output.parquet"
