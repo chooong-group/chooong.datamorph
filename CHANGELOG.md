@@ -19,11 +19,23 @@
   require explicit opt-in and are length-limited.
 - `PartialPublicationError` reports both paths when the result is published
   and publishing the configured diagnostics fails.
+- CSV and NDJSON sources and result sinks with explicit text schemas, strict
+  record validation and lossless mappings for supported scalar types.
 
 ### Fixed
 
+- Text readers cap batches by input bytes as well as row count. Parquet
+  results and checkpoints from text sources size row groups by data width.
+- CSV and NDJSON results enforce the serialized record limit before publication.
+  The limit also applies to the CSV header.
+- CSV and NDJSON readers stop at an 8 MiB input record limit and report the
+  record position without publishing partial results.
 - Runs with `overwrite=False` reject occupied output paths before staging.
 - Null issue masks raise a plugin contract error with step, plugin and rule context.
 - Interrupted overwrites release their publication lock on process exit.
 - Reject runs check whether two free sink names alias on the destination
   filesystem before staging. Their explanations show checkpoint and diagnostic I/O.
+- Parquet inputs with unsupported decimal precision fail at compile time with
+  the column path, including decimals inside lists and structs.
+- A late Parquet partition open during abort cleanup no longer leaves a
+  staged result or masks the original error.

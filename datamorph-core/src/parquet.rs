@@ -1,0 +1,189 @@
+//! Assemble a Parquet result from bounded, independently encoded Polars row groups.
+
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
+
+use polars_parquet_format::thrift::protocol::{TCompactInputProtocol, TCompactOutputProtocol};
+use polars_parquet_format::{ColumnChunk, FileMetaData, OffsetIndex};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+
+const MAGIC: &[u8; 4] = b"PAR1";
+
+fn invalid(message: &str) -> PyErr {
+    PyValueError::new_err(format!("invalid Parquet fragment: {message}"))
+}
+
+fn shift(offset: i64, base: i64) -> PyResult<i64> {
+    offset
+        .checked_add(base)
+        .filter(|_| offset >= 4)
+        .ok_or_else(|| invalid("invalid file offset"))
+}
+
+fn shift_optional(offset: &mut Option<i64>, base: i64) -> PyResult<()> {
+    *offset = offset.map(|value| shift(value, base)).transpose()?;
+    Ok(())
+}
+
+#[pyclass(name = "_ParquetParts", module = "chooong.datamorph.rust")]
+pub(crate) struct ParquetParts {
+    output: Option<BufWriter<File>>,
+    position: i64,
+    footer: Option<FileMetaData>,
+}
+
+#[pymethods]
+impl ParquetParts {
+    #[new]
+    fn new(path: PathBuf) -> PyResult<Self> {
+        let mut output = BufWriter::new(File::create(path)?);
+        output.write_all(MAGIC)?;
+        Ok(Self {
+            output: Some(output),
+            position: 4,
+            footer: None,
+        })
+    }
+
+    fn append(&mut self, fragment: &[u8]) -> PyResult<()> {
+        let (body, mut footer) = read_fragment(fragment)?;
+        if let Some(current) = &self.footer
+            && (current.schema != footer.schema
+                || current.key_value_metadata != footer.key_value_metadata
+                || current.column_orders != footer.column_orders
+                || current.version != footer.version)
+        {
+            return Err(invalid("schema or file metadata changed"));
+        }
+        let base = self.position - 4;
+        self.write(body)?;
+        for group in &mut footer.row_groups {
+            shift_optional(&mut group.file_offset, base)?;
+            group.ordinal = None; // Optional and limited to 16 bits.
+            for column in &mut group.columns {
+                self.rebase_column(column, &fragment[..body.len() + 4], base)?;
+            }
+        }
+        if let Some(current) = &mut self.footer {
+            current.num_rows = current
+                .num_rows
+                .checked_add(footer.num_rows)
+                .ok_or_else(|| invalid("row count overflow"))?;
+            current.row_groups.append(&mut footer.row_groups);
+        } else {
+            self.footer = Some(footer);
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> PyResult<i64> {
+        let mut output = self
+            .output
+            .take()
+            .ok_or_else(|| invalid("writer is closed"))?;
+        let footer = self
+            .footer
+            .take()
+            .ok_or_else(|| invalid("missing schema"))?;
+        let len = footer
+            .write_to_out_protocol(&mut TCompactOutputProtocol::new(&mut output))
+            .map_err(|error| invalid(&error.to_string()))?;
+        let len = u32::try_from(len).map_err(|_| invalid("footer exceeds the Parquet limit"))?;
+        output.write_all(&len.to_le_bytes())?;
+        output.write_all(MAGIC)?;
+        output.flush()?;
+        Ok(footer.num_rows)
+    }
+
+    fn close(&mut self) {
+        self.output.take();
+    }
+}
+
+impl ParquetParts {
+    fn write(&mut self, data: &[u8]) -> PyResult<()> {
+        let output = self
+            .output
+            .as_mut()
+            .ok_or_else(|| invalid("writer is closed"))?;
+        let len = i64::try_from(data.len()).map_err(|_| invalid("output size overflow"))?;
+        self.position = self
+            .position
+            .checked_add(len)
+            .ok_or_else(|| invalid("output size overflow"))?;
+        output.write_all(data)?;
+        Ok(())
+    }
+
+    fn rebase_column(&mut self, column: &mut ColumnChunk, body: &[u8], base: i64) -> PyResult<()> {
+        if column.file_path.is_some()
+            || column.crypto_metadata.is_some()
+            || column.encrypted_column_metadata.is_some()
+        {
+            return Err(invalid("expected an unencrypted column in the fragment"));
+        }
+        // The metadata lives in the footer. The deprecated file_offset is unnecessary.
+        column.file_offset = 0;
+        let meta = column
+            .meta_data
+            .as_mut()
+            .ok_or_else(|| invalid("missing column metadata"))?;
+        meta.data_page_offset = shift(meta.data_page_offset, base)?;
+        shift_optional(&mut meta.dictionary_page_offset, base)?;
+        shift_optional(&mut meta.index_page_offset, base)?;
+        shift_optional(&mut meta.bloom_filter_offset, base)?;
+        shift_optional(&mut column.column_index_offset, base)?;
+
+        if let Some(offset) = column.offset_index_offset {
+            let start = usize::try_from(offset).map_err(|_| invalid("invalid offset index"))?;
+            let len = column
+                .offset_index_length
+                .and_then(|length| usize::try_from(length).ok())
+                .ok_or_else(|| invalid("missing offset index length"))?;
+            let raw = body
+                .get(start..)
+                .and_then(|tail| tail.get(..len))
+                .ok_or_else(|| invalid("offset index outside fragment"))?;
+            let mut index = OffsetIndex::read_from_in_protocol(&mut reader(raw))
+                .map_err(|error| invalid(&error.to_string()))?;
+            for page in &mut index.page_locations {
+                page.offset = shift(page.offset, base)?;
+            }
+            // Compact Thrift integers can grow when relocated. Append the rewritten index.
+            let mut encoded = Vec::new();
+            index
+                .write_to_out_protocol(&mut TCompactOutputProtocol::new(&mut encoded))
+                .map_err(|error| invalid(&error.to_string()))?;
+            column.offset_index_offset = Some(self.position);
+            column.offset_index_length =
+                Some(i32::try_from(encoded.len()).map_err(|_| invalid("offset index too large"))?);
+            self.write(&encoded)?;
+        }
+        Ok(())
+    }
+}
+
+fn reader(bytes: &[u8]) -> TCompactInputProtocol<&[u8]> {
+    TCompactInputProtocol::new(bytes, bytes.len().saturating_mul(64))
+}
+
+fn read_fragment(fragment: &[u8]) -> PyResult<(&[u8], FileMetaData)> {
+    if fragment.len() < 12 || !fragment.starts_with(MAGIC) || !fragment.ends_with(MAGIC) {
+        return Err(invalid("missing header or footer magic"));
+    }
+    let footer_end = fragment.len() - 8;
+    let length = u32::from_le_bytes(fragment[footer_end..footer_end + 4].try_into().unwrap());
+    let footer_start = footer_end
+        .checked_sub(length as usize)
+        .filter(|start| *start >= 4)
+        .ok_or_else(|| invalid("footer outside fragment"))?;
+    let footer =
+        FileMetaData::read_from_in_protocol(&mut reader(&fragment[footer_start..footer_end]))
+            .map_err(|error| invalid(&error.to_string()))?;
+    if footer.encryption_algorithm.is_some() || footer.footer_signing_key_metadata.is_some() {
+        return Err(invalid("expected unencrypted metadata"));
+    }
+    Ok((&fragment[4..footer_start], footer))
+}

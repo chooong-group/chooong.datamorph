@@ -2,7 +2,9 @@
 
 use pyo3::prelude::*;
 
+mod parquet;
+
 #[pymodule]
-fn rust(_module: &Bound<'_, PyModule>) -> PyResult<()> {
-    Ok(())
+fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<parquet::ParquetParts>()
 }

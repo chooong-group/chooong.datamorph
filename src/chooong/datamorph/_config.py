@@ -1,8 +1,8 @@
-"""Validation for the local Parquet pipeline configuration."""
+"""Validation for local pipeline configuration."""
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
@@ -22,6 +22,12 @@ _LocalPath = Annotated[Path, Field(strict=False), BeforeValidator(_local_path)]
 
 class _Format(StrEnum):
     PARQUET = "parquet"
+    CSV = "csv"
+    NDJSON = "ndjson"
+
+    @property
+    def label(self) -> str:
+        return "Parquet" if self is _Format.PARQUET else self.value.upper()
 
 
 class _Action(StrEnum):
@@ -45,12 +51,72 @@ class _Config(BaseModel):
 
 
 class ParquetSource(_Config):
-    format: Annotated[_Format, Field(strict=False)]
+    format: Literal[_Format.PARQUET]
     path: _LocalPath
 
 
 class ParquetSink(ParquetSource):
     overwrite: bool = False
+
+
+class _TextColumn(_Config):
+    name: Annotated[str, Field(min_length=1)]
+    dtype: Annotated[str, Field(min_length=1)]
+
+
+class _TextSource(_Config):
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    path: _LocalPath
+    columns: Annotated[tuple[_TextColumn, ...], Field(alias="schema", min_length=1, strict=False)]
+
+    @model_validator(mode="after")
+    def _unique_columns(self) -> Self:
+        if len({column.name for column in self.columns}) != len(self.columns):
+            raise ValueError("the text schema contains duplicate column names")
+        return self
+
+
+class _CsvOptions(_Config):
+    delimiter: Annotated[str, Field(min_length=1, max_length=1, pattern=r"^[\x20-\x7e\t]$")] = ","
+    null_marker: Annotated[str, Field(min_length=1)] = r"\N"
+
+    @model_validator(mode="after")
+    def _csv_dialect(self) -> Self:
+        if self.delimiter == '"':
+            raise ValueError("the CSV delimiter cannot be a double quote")
+        if any(char in self.null_marker for char in (self.delimiter, '"', "\r", "\n", "\0")):
+            raise ValueError(
+                "the CSV null marker cannot contain the delimiter, quotes, CR, LF or NUL"
+            )
+        self.null_marker.encode("utf-8")
+        return self
+
+
+class CsvSource(_TextSource, _CsvOptions):
+    format: Literal[_Format.CSV]
+
+
+class NdjsonSource(_TextSource):
+    format: Literal[_Format.NDJSON]
+
+
+class CsvSink(_CsvOptions):
+    format: Literal[_Format.CSV]
+    path: _LocalPath
+    overwrite: bool = False
+
+
+class NdjsonSink(_Config):
+    format: Literal[_Format.NDJSON]
+    path: _LocalPath
+    overwrite: bool = False
+
+
+type _SourceConfig = ParquetSource | CsvSource | NdjsonSource
+type _TextSourceConfig = CsvSource | NdjsonSource
+type _SinkConfig = ParquetSink | CsvSink | NdjsonSink
+type _TextSinkConfig = CsvSink | NdjsonSink
 
 
 class _ErrorSink(_Config):
@@ -75,9 +141,9 @@ class PipelineConfig(_Config):
     """Version 1 of the JSON pipeline configuration."""
 
     schema_version: Annotated[int, Field(ge=1, le=1)]
-    source: ParquetSource
+    source: Annotated[_SourceConfig, Field(discriminator="format")]
     steps: Annotated[tuple[Step, ...], Field(strict=False)]
-    sink: ParquetSink
+    sink: Annotated[_SinkConfig, Field(discriminator="format")]
     error_handling: _ErrorHandling = Field(default_factory=_ErrorHandling)
 
     @model_validator(mode="after")

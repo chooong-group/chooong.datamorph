@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -14,9 +14,9 @@ import polars.selectors as cs
 from polars.io.partition import SinkedPathsCallbackArgs
 
 from chooong.datamorph._config import _ErrorFormat
+from chooong.datamorph._parquet import ROW_GROUP_SIZE
 from chooong.datamorph.plugins import IssueRule, PluginExecutionError
 
-ROW_GROUP_SIZE: Final = 8_192
 _RAW_VALUE_CHARS: Final = 256
 _ERROR_SCHEMA: Final = pl.Schema(
     {
@@ -215,7 +215,7 @@ class _RejectPlan:
             return _DiagnosticRoute.DIRECT
         return _DiagnosticRoute.FRAGMENTS
 
-    def explain(self, output: Path, diagnostics: _Diagnostics | None) -> str:
+    def explain(self, output: Path, label: str, diagnostics: _Diagnostics | None) -> str:
         route = self._diagnostic_route(enabled=diagnostics is not None)
         lines = ["Planned logical I/O (physical device traffic is measured separately)"]
         for stage in self._stages():
@@ -234,7 +234,7 @@ class _RejectPlan:
                 elif route is _DiagnosticRoute.DIRECT and diagnostics is not None:
                     lines.append(f"    Write {diagnostics.format} error sink {diagnostics.path}")
                 lines.append(f"    Read {stage.checkpoint} for valid rows")
-        lines.append(f"  Write Parquet result sink {output}")
+        lines.append(f"  Write {label} result sink {output}")
         if diagnostics is not None and route is not _DiagnosticRoute.DIRECT:
             if route is _DiagnosticRoute.FRAGMENTS:
                 lines.append("  Read and concatenate Parquet error fragments")
@@ -243,7 +243,14 @@ class _RejectPlan:
             lines.append(f"  Write {diagnostics.format} error sink {diagnostics.path}")
         return "\n".join(lines)
 
-    def write(self, output: Path, diagnostics: _Diagnostics | None) -> _Rejections:
+    def write(
+        self,
+        output: Path,
+        diagnostics: _Diagnostics | None,
+        write_result: Callable[[pl.LazyFrame, Path], int],
+        *,
+        write_checkpoint: Callable[[pl.LazyFrame, Path], int],
+    ) -> _Rejections:
         frame = self.source
         route = self._diagnostic_route(enabled=diagnostics is not None)
         checkpoint_path: Path | None = None
@@ -256,7 +263,7 @@ class _RejectPlan:
             if stage.checkpoint is None:
                 continue
             path = output.parent / stage.checkpoint
-            _write_parquet(frame, path)
+            write_checkpoint(frame, path)
             if checkpoint_path is not None:
                 checkpoint_path.unlink()
             checkpoint_path = path
@@ -272,7 +279,7 @@ class _RejectPlan:
                     fragments.append(fragment)
             frame = checkpoint.valid()
 
-        rows = _write_parquet(frame.select(cs.by_name(*self.output_columns)), output)
+        rows = write_result(frame.select(cs.by_name(*self.output_columns)), output)
         if checkpoint_path is not None:
             checkpoint_path.unlink()
         if diagnostics is not None and route is _DiagnosticRoute.FRAGMENTS:

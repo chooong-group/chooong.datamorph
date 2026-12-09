@@ -1,6 +1,8 @@
+import errno
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 from typing import Literal
 from unittest.mock import Mock
@@ -153,7 +155,33 @@ def test_tolerant_replace_and_reuse(tmp_path: Path) -> None:
     assert sink.read_bytes() == before
 
 
-@pytest.mark.parametrize("format", ["csv", "ndjson"])
+def test_abort_cleans_late_native_partition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": ["1", "12x"]}).write_parquet(source)
+    pl.DataFrame({"old": [9]}).write_parquet(sink)
+    before = sink.read_bytes()
+    original = TemporaryDirectory.cleanup
+    late_file = False
+
+    def cleanup(directory: TemporaryDirectory[str]) -> None:
+        nonlocal late_file
+        if not late_file:
+            late_file = True
+            (Path(directory.name) / "output.parquet").touch()
+            raise OSError(errno.ENOTEMPTY, "The native partition was opened during cleanup")
+        original(directory)
+
+    monkeypatch.setattr(TemporaryDirectory, "cleanup", cleanup)
+    with pytest.raises(PipelineAbort, match="CAST_INVALID"):
+        Pipeline(config(source, sink, overwrite=True)).compile().run()
+    assert late_file
+    assert sink.read_bytes() == before
+    assert set(tmp_path.iterdir()) == {source, sink}
+
+
+@pytest.mark.parametrize("format", ["parquet", "csv", "ndjson"])
 def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
     with pytest.raises(ValidationError) as error:
         PipelineConfig.model_validate(
@@ -165,13 +193,15 @@ def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
                 "error_handling": {"action": "ignore"},
             }
         )
-    assert {item["loc"] for item in error.value.errors()} == {
+    locations = {
         ("schema_version",),
-        ("source", "format"),
-        ("source", "path"),
-        ("sink", "glob"),
+        ("source", format, "path"),
+        ("sink", "parquet", "glob"),
         ("error_handling", "action"),
     }
+    if format != "parquet":
+        locations.add(("source", format, "schema"))
+    assert {item["loc"] for item in error.value.errors()} == locations
 
 
 def test_duplicate_ids_and_schema_after_each_step(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""Compile and execute single-file, row-preserving Parquet pipelines."""
+"""Compile and execute single-file, row-preserving pipelines."""
 
 from __future__ import annotations
 
@@ -19,17 +19,28 @@ import polars.selectors as cs
 from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
-from chooong.datamorph._config import PipelineConfig, _Action, _ErrorFormat
+from chooong.datamorph._config import (
+    ParquetSink,
+    ParquetSource,
+    PipelineConfig,
+    _Action,
+    _ErrorFormat,
+    _Format,
+    _SinkConfig,
+)
+from chooong.datamorph._parquet import ROW_GROUP_SIZE, _write_adaptive_parquet
 from chooong.datamorph._publication import _missing_names_alias, _publication_lock
 from chooong.datamorph._reject import (
-    ROW_GROUP_SIZE,
     _BoundIssue,
     _Checkpoint,
     _CompiledStep,
     _Diagnostics,
     _RejectPlan,
     _scan,
+    _write_parquet,
 )
+from chooong.datamorph._schema import _check_parquet_type
+from chooong.datamorph._text_io import _check_text_schema, _scan_text, _write_text
 from chooong.datamorph.plugins import (
     PluginBackend,
     PluginRegistry,
@@ -145,7 +156,7 @@ class _ErrorTarget:
 def _check_paths(source: Path, output: _Destination, error: _ErrorTarget | None) -> _SourceVersion:
     source_stat = source.stat()
     if not stat.S_ISREG(source_stat.st_mode):
-        raise ValueError(f"source must be a regular Parquet file: {source}")
+        raise ValueError(f"source must be a regular file: {source}")
     if _same_file(source, output.path):
         raise ValueError("source and sink must designate different files")
     output.check()
@@ -172,22 +183,28 @@ class ExecutionPlan:
     _validation_key: str | None = field(repr=False)
     _reject: _RejectPlan | None = field(repr=False)
     _error: _ErrorTarget | None = field(repr=False)
+    _source_format: _Format = field(repr=False)
+    _sink: _SinkConfig = field(repr=False)
 
     def explain(self) -> str:
         """Describe the planned execution without running a sink."""
         steps = "\n".join(f"  {step.id}: {step.plugin} -> {step.output}" for step in self._steps)
-        header = f"Parquet scan: {self.source_file}\nSteps:\n{steps or '  (none)'}\n"
+        header = (
+            f"{self._source_format.label} scan: {self.source_file}\nSteps:\n{steps or '  (none)'}\n"
+        )
         if self._reject is not None:
             diagnostics = (
                 _Diagnostics(self._error.destination.path, self._error.format)
                 if self._error is not None
                 else None
             )
-            logical_io = self._reject.explain(self.output_file, diagnostics)
+            logical_io = self._reject.explain(
+                self.output_file, self._sink.format.label, diagnostics
+            )
             return f"{header}Mode: Polars streaming, reject rows at issue checkpoints\n{logical_io}"
         return (
             f"{header}Mode: Polars streaming, abort on issue\n"
-            f"Parquet sink: {self.output_file} (overwrite={self.overwrite})\n"
+            f"{self._sink.format.label} sink: {self.output_file} (overwrite={self.overwrite})\n"
             f"{self._checked.explain(engine='streaming')}"
         )
 
@@ -203,7 +220,7 @@ class ExecutionPlan:
             self._check_missing_names(output.path, error.path)
         error_version = error.snapshot() if error is not None and error.overwrite else None
         with ExitStack() as stack:
-            staged = self._stage(stack, self.output_file.parent) / "output.parquet"
+            staged = self._stage(stack, self.output_file.parent) / f"output.{self._sink.format}"
             diagnostics = None
             if self._error is not None:
                 directory = self._stage(stack, self._error.destination.path.parent)
@@ -232,11 +249,25 @@ class ExecutionPlan:
 
     @staticmethod
     def _stage(stack: ExitStack, parent: Path) -> Path:
-        return Path(stack.enter_context(TemporaryDirectory(prefix=".datamorph-", dir=parent)))
+        directory = TemporaryDirectory(prefix=".datamorph-", dir=parent)
+
+        def cleanup() -> None:
+            try:
+                directory.cleanup()
+            except OSError as exc:
+                if exc.errno != errno.ENOTEMPTY:
+                    raise
+                # Polars can open the valid partition while aborting a failing one.
+                directory.cleanup()
+
+        stack.callback(cleanup)
+        return Path(directory.name)
 
     def _write(self, staged: Path, diagnostics: _Diagnostics | None) -> ExecutionReport:
         if self._reject is not None:
-            counts = self._reject.write(staged, diagnostics)
+            counts = self._reject.write(
+                staged, diagnostics, self._write_result, write_checkpoint=self._write_parquet_result
+            )
             return ExecutionReport(
                 input_rows=counts.output_rows + counts.rejected_rows,
                 output_rows=counts.output_rows,
@@ -265,7 +296,23 @@ class ExecutionPlan:
         if version != self._source_version:
             raise RuntimeError(f"source changed after compile; recompile: {self.source_file}")
 
+    def _write_parquet_result(self, frame: pl.LazyFrame, staged: Path) -> int:
+        if self._source_format is _Format.PARQUET:
+            return _write_parquet(frame, staged)
+        return _write_adaptive_parquet(frame, staged)
+
+    def _write_result(self, frame: pl.LazyFrame, staged: Path) -> int:
+        if isinstance(self._sink, ParquetSink):
+            return self._write_parquet_result(frame, staged)
+        return _write_text(frame, staged, self._schema, self._sink)
+
     def _write_checked(self, staged: Path) -> int:
+        if not isinstance(self._sink, ParquetSink):
+            return _write_text(
+                self._checked, staged, self._schema, self._sink, validate=self._validate_batch
+            )
+        if self._source_format is not _Format.PARQUET:
+            return _write_adaptive_parquet(self._checked, staged, validate=self._validate_batch)
         rows: int | None = None
 
         def finished(result: SinkedPathsCallbackArgs) -> None:
@@ -300,7 +347,21 @@ class ExecutionPlan:
 
     def _staging_name(self, args: FileProviderArgs, filename: str) -> str:
         # The callback sees only file metadata and a single native partition key.
-        code: int = args.partition_keys.item()
+        self._validate_issue(args.partition_keys.item())
+        if args.index_in_partition != 0:
+            raise RuntimeError("Parquet sink attempted to split the output")
+        return filename
+
+    def _validate_batch(self, batch: pl.DataFrame) -> pl.DataFrame:
+        if self._validation_key is None:
+            return batch
+        codes = batch[self._validation_key]
+        invalid = codes.filter(codes != 0)
+        if len(invalid):
+            self._validate_issue(invalid[0])
+        return batch.drop(self._validation_key)
+
+    def _validate_issue(self, code: int) -> None:
         if code > len(self._issues):
             issue = self._issues[code - len(self._issues) - 1]
             raise issue.null_mask()
@@ -313,9 +374,6 @@ class ExecutionPlan:
                 issue.rule.field,
                 issue.rule.message,
             )
-        if args.index_in_partition != 0:
-            raise RuntimeError("Parquet sink attempted to split the output")
-        return filename
 
 
 def _internal_names(reserved: set[str]) -> Iterator[str]:
@@ -385,6 +443,7 @@ def _compile_step(
                 f"step {step.id!r}, plugin {step.plugin!r}: issue {issue.rule.code!r} "
                 "must have a Boolean mask"
             )
+    _check_parquet_type(step.output, schema[step.output])
     return checked, schema
 
 
@@ -394,10 +453,12 @@ class Pipeline:
     registry: PluginRegistry = _DEFAULT_REGISTRY
 
     def compile(self) -> ExecutionPlan:
-        """Resolve the steps and check the schema using Parquet metadata."""
-        source = self.config.source.path.resolve()
-        sink = self.config.sink.path
-        target = _Destination(sink.parent.resolve() / sink.name, self.config.sink.overwrite)
+        """Resolve the steps and validate the source and result schemas."""
+        source_config = self.config.source
+        sink_config = self.config.sink
+        source = source_config.path.resolve()
+        sink = sink_config.path
+        target = _Destination(sink.parent.resolve() / sink.name, sink_config.overwrite)
         settings = self.config.error_handling
         error = None
         if settings.sink is not None:
@@ -407,11 +468,17 @@ class Pipeline:
                 settings.sink.format,
             )
         source_version = _check_paths(source, target, error)
-        frame = _scan(source)
+        frame = (
+            _scan(source)
+            if isinstance(source_config, ParquetSource)
+            else _scan_text(source, source_config)
+        )
         schema = frame.collect_schema()
         columns = list(schema)
         if not columns:
-            raise ValueError("source Parquet must have at least one column")
+            raise ValueError("source must have at least one column")
+        for name, dtype in schema.items():
+            _check_parquet_type(name, dtype)
         reserved = set(columns) | {step.output for step in self.config.steps if step.output}
         names = _internal_names(reserved)
         reject_index = next(names) if settings.action is _Action.REJECT_ROW else None
@@ -461,6 +528,8 @@ class Pipeline:
                 indexed_source, tuple(compiled_steps), reject_index, tuple(columns)
             )
         key = next(names) if issues and reject is None else None
+        if not isinstance(sink_config, ParquetSink):
+            _check_text_schema(schema, sink_config)
         plan = ExecutionPlan(
             source,
             target.path,
@@ -473,6 +542,8 @@ class Pipeline:
             key,
             reject,
             error,
+            source_config.format,
+            sink_config,
         )
         plan._check_source()
         return plan

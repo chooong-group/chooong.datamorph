@@ -1,10 +1,89 @@
-# Parquet engine baseline and qualification
+# Pipeline performance and qualification
 
 Engine revision `b81fc4eab08409835c0e2296d66731ad0c497a9a`. The host was an
 Apple M5 Pro (18 cores, 64 GiB RAM) with an APPLE SSD AP1024Z. The comparison
 ran on macOS ARM64 with CPython 3.13.14. The limited runs used an ARM64 Debian
 12 Docker Desktop VM with CPython 3.13.18 and an ext4 Docker volume on the same
 SSD. Both used locked Polars 1.44.2.
+
+## CSV and NDJSON streaming
+
+The text benchmark generates a deterministic integer ID, a string to cast to
+`Int64` and a 256-byte ASCII payload per row. Source and result use the same
+format in each run. Abort runs process 1,000,000 valid records. Reject runs
+process 2,000,000 records, including 20,000 invalid casts, and write an NDJSON
+diagnostic file. Each worker verifies the published rows, order, values and
+diagnostic positions with Python's standard-library readers after measuring.
+
+Single measured runs at revision `e2e3ebe` on macOS ARM64, CPython 3.13.14 and Polars 1.44.2
+`UInt32` with four Polars threads. The timer includes configuration, compilation,
+processing and publication. Input generation and independent verification
+are outside the timer. The runs reused inputs generated on the local
+filesystem. Peak RSS is for the worker process. Staging sizes are logical file
+bytes measured every 10 ms with the Parquet harness sampler. Total staging
+includes the result and diagnostic files. The checkpoint column is scratch
+space beyond those files.
+
+| Format | Mode | Input MB | Seconds | Rows/s | Input MB/s | Peak RSS MiB | Total staging MiB | Checkpoint MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CSV | Abort | 271.8 | 1.56 | 640,889 | 174.2 | 127.3 | 264.9 | 0 |
+| CSV | Reject | 545.7 | 3.35 | 597,015 | 162.9 | 635.7 | 770.5 | 266.3 |
+| NDJSON | Abort | 304.8 | 2.59 | 386,421 | 117.8 | 141.0 | 284.0 | 0 |
+| NDJSON | Reject | 611.7 | 5.32 | 375,694 | 114.9 | 629.1 | 806.5 | 266.3 |
+
+```bash
+bench_dir=$(mktemp -d)
+export POLARS_MAX_THREADS=4
+for format in csv ndjson; do
+  uv run --frozen --no-sync python benchmarks/text_formats.py generate "$format" \
+    "$bench_dir/abort.$format" --rows 1000000
+  uv run --frozen --no-sync python benchmarks/text_formats.py measure "$format" \
+    "$bench_dir/abort.$format" "$bench_dir/abort-out.$format" --rows 1000000
+  uv run --frozen --no-sync python benchmarks/text_formats.py generate "$format" \
+    "$bench_dir/reject.$format" --rows 2000000 --reject-every 100
+  uv run --frozen --no-sync python benchmarks/text_formats.py measure "$format" \
+    "$bench_dir/reject.$format" "$bench_dir/reject-out.$format" --rows 2000000 --reject-every 100
+done
+```
+
+### Wide records under a memory limit
+
+The probe at revision `7c7513a` used 192 valid records in each text format, with a
+zero-based ID and a 7 MiB string of ASCII `Z` characters per record. Each
+source was 1.31 GiB. One `core.cast` step converted the ID from `String` to
+`Int64`. The ARM64 Linux workers used Polars 1.44.2 and two Polars threads.
+Docker set equal `--memory` and `--memory-swap` values, with `memory.swap.max`
+confirmed at zero. Independent readers verified every ID and payload in
+order. The report counted 192 input and output records in each run, with zero
+rejects and zero cgroup OOM kills.
+
+| Source → output | Mode | RAM cap MiB | Worker peak RSS MiB |
+| --- | --- | ---: | ---: |
+| CSV → CSV | Abort | 512 | 329.8 |
+| NDJSON → NDJSON | Abort | 512 | 409.6 |
+| CSV → Parquet | Abort | 1,024 | 549.5 |
+| NDJSON → Parquet | Reject | 1,024 | 592.2 |
+| NDJSON → NDJSON | Reject | 1,024 | 637.9 |
+
+### Width-based Parquet row groups
+
+The CSV source had 4,000,000 rows with a zero-based ID and 290 ASCII `z`
+characters per row (1,194,888,901 input bytes). The NDJSON source reused the
+192-row fixture with 7 MiB per payload (1,409,291,026 input bytes). Both
+workers ran `reject_row` with the ID cast, a Parquet checkpoint and a
+Parquet result. The ARM64 Linux containers used Polars 1.44.2, two Polars
+threads, `--memory=1g --memory-swap=1g` and no network. The cgroup reported a
+1 GiB memory limit, zero swap allowance and zero OOM kills. Independent
+PyArrow reads verified the result IDs and payloads and counted the
+checkpoint and result row groups. Footer bytes exclude the eight-byte trailer.
+
+| Input | Checkpoint groups / footer bytes | Result groups / footer bytes | Max rows per group | Worker peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Narrow CSV | 489 / 220,268 | 489 / 140,233 | 8,192 | 220.2 |
+| Wide NDJSON | 96 / 42,113 | 96 / 27,026 | 2 | 775.0 |
+
+Both cgroups reached 1,024 MiB peak including filesystem cache. The table
+reports measured runs on the stated inputs.
 
 ## Comparison with direct Polars
 

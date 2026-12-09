@@ -1,6 +1,6 @@
 # DataMorph
 
-DataMorph streams local Parquet files through lazy Polars expressions. See
+DataMorph streams local CSV, NDJSON and Parquet files through lazy Polars expressions. See
 the [pipeline guide](pipelines.md) and [plugin API](plugins.md).
 The package also ships the PyO3 module `chooong.datamorph.rust`.
 
