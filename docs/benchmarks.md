@@ -1,10 +1,50 @@
-# Parquet engine baseline and qualification
+# Pipeline performance and qualification
 
 Engine revision `b81fc4eab08409835c0e2296d66731ad0c497a9a`. The host was an
 Apple M5 Pro (18 cores, 64 GiB RAM) with an APPLE SSD AP1024Z. The comparison
 ran on macOS ARM64 with CPython 3.13.14. The limited runs used an ARM64 Debian
 12 Docker Desktop VM with CPython 3.13.18 and an ext4 Docker volume on the same
 SSD. Both used locked Polars 1.44.2.
+
+## CSV and NDJSON streaming
+
+The text benchmark generates a deterministic integer ID, a string to cast to
+`Int64` and a 256-byte ASCII payload per row. Source and result use the same
+format in each run. Abort runs process 1,000,000 valid records. Reject runs
+process 2,000,000 records, including 20,000 invalid casts, and write an NDJSON
+diagnostic file. Each worker verifies the published rows, order, values and
+diagnostic positions with Python's standard-library readers after measuring.
+
+Single measured runs on macOS ARM64, CPython 3.13.14 and Polars 1.44.2
+`UInt32` with four Polars threads. The timer includes configuration, compilation,
+processing and publication. Input generation and independent verification
+are outside the timer. The inputs were recently generated on the local
+filesystem. Peak RSS is for the worker process. Staging sizes are logical file
+bytes measured every 10 ms with the Parquet harness sampler. Total staging
+includes the result and diagnostic files. The checkpoint column is scratch
+space beyond those files.
+
+| Format | Mode | Input MB | Seconds | Rows/s | Input MB/s | Peak RSS MiB | Total staging MiB | Checkpoint MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CSV | Abort | 271.8 | 1.44 | 692,931 | 188.3 | 147.4 | 264.9 | 0 |
+| CSV | Reject | 545.7 | 3.22 | 621,004 | 169.4 | 626.4 | 777.1 | 266.3 |
+| NDJSON | Abort | 304.8 | 2.65 | 377,467 | 115.0 | 138.8 | 284.0 | 0 |
+| NDJSON | Reject | 611.7 | 5.91 | 338,624 | 103.6 | 619.7 | 825.2 | 266.3 |
+
+```bash
+bench_dir=$(mktemp -d)
+export POLARS_MAX_THREADS=4
+for format in csv ndjson; do
+  uv run --frozen --no-sync python benchmarks/text_formats.py generate "$format" \
+    "$bench_dir/abort.$format" --rows 1000000
+  uv run --frozen --no-sync python benchmarks/text_formats.py measure "$format" \
+    "$bench_dir/abort.$format" "$bench_dir/abort-out.$format" --rows 1000000
+  uv run --frozen --no-sync python benchmarks/text_formats.py generate "$format" \
+    "$bench_dir/reject.$format" --rows 2000000 --reject-every 100
+  uv run --frozen --no-sync python benchmarks/text_formats.py measure "$format" \
+    "$bench_dir/reject.$format" "$bench_dir/reject-out.$format" --rows 2000000 --reject-every 100
+done
+```
 
 ## Comparison with direct Polars
 

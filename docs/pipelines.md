@@ -1,4 +1,6 @@
-# Local Parquet pipelines
+# Local file pipelines
+
+## Parquet example
 
 Create an example input and save the following configuration as `pipeline.json`.
 
@@ -53,11 +55,12 @@ appends a new one. Row order and other columns are preserved.
 | `core.text.strip` | `String` | `String` | Removes leading and trailing whitespace. Interior whitespace and nulls are preserved. Whitespace-only strings become empty strings. |
 | `core.cast` | `String` | `Int64` | Requires `dtype: "Int64"`. With `strict: true` (default), empty, unreadable and out-of-range non-null values trigger `CAST_INVALID` and follow the configured error action. With `strict: false`, these values become null. Input nulls are valid in both modes. |
 
-Steps run in configuration order and have unique IDs. `compile()` reads the
-Parquet schema and validates each step against the schema at that point.
+Steps run in configuration order and have unique IDs. `compile()` reads
+Parquet metadata or the declared text schema and validates each step against
+the schema at that point. Text data and CSV headers are validated by `run()`.
 `compile()` and `explain()` leave the filesystem untouched. Reuse an
 `ExecutionPlan` while the source stays unchanged. After replacing or modifying
-the input, compile a new plan because Polars caches its metadata.
+the input, compile a new plan.
 
 The default error action is the same as `"error_handling": {"action": "abort"}`.
 If a strict cast fails, `run()` raises `PipelineAbort` with attributes
@@ -72,6 +75,141 @@ it to `Pipeline(config, registry=registry)`. An explicitly supplied registry
 defines the whole plugin set. The engine executes row-preserving, streamable
 Polars expressions. See the [plugin API](plugins.md) for entry point discovery
 and issue mask behavior.
+
+## CSV and NDJSON example
+
+Set `source.format` and `sink.format` independently to `csv`, `ndjson` or
+`parquet`. CSV and NDJSON sources require an ordered `schema` of named fields
+and types. Use `String` for values that a plugin should interpret. Save this
+script in an empty working directory and run it with DataMorph installed.
+
+```python
+import json
+from pathlib import Path
+
+from chooong.datamorph import Pipeline, PipelineConfig
+
+Path("input.csv").write_bytes(b'id;value\r\n1;42\r\n2;12x\r\n3;\\N\r\n')
+config = PipelineConfig.model_validate({
+    "schema_version": 1,
+    "source": {
+        "format": "csv", "path": "input.csv", "delimiter": ";",
+        "schema": [
+            {"name": "id", "dtype": "UInt64"},
+            {"name": "value", "dtype": "String"},
+        ],
+    },
+    "steps": [
+        {"id": "parse", "plugin": "core.cast", "inputs": {"value": "value"},
+         "output": "value", "params": {"dtype": "Int64"}},
+    ],
+    "sink": {"format": "ndjson", "path": "result.ndjson"},
+    "error_handling": {
+        "action": "reject_row",
+        "sink": {"format": "ndjson", "path": "errors.ndjson"},
+    },
+})
+plan = Pipeline(config).compile()
+report = plan.run()
+
+assert report.input_rows == 3 and report.output_rows == 2
+assert report.rejected_rows == 1 and report.error_counts_by_code == {"CAST_INVALID": 1}
+result = Path("result.ndjson").read_text(encoding="utf-8").splitlines()
+assert [json.loads(line) for line in result] == [{"id": 1, "value": 42}, {"id": 3, "value": None}]
+assert json.loads(Path("errors.ndjson").read_text(encoding="utf-8"))["record_index"] == 1
+```
+
+To turn that result into Parquet, use the result's field types as the NDJSON
+source schema.
+
+```python
+config = PipelineConfig.model_validate({
+    "schema_version": 1,
+    "source": {
+        "format": "ndjson", "path": "result.ndjson",
+        "schema": [
+            {"name": "id", "dtype": "UInt64"},
+            {"name": "value", "dtype": "Int64"},
+        ],
+    },
+    "steps": [],
+    "sink": {"format": "parquet", "path": "result.parquet"},
+})
+assert Pipeline(config).compile().run().output_rows == 2
+```
+
+### CSV
+
+CSV uses UTF-8. An input header must match the declared names and their order.
+Set `delimiter` on either endpoint to a printable ASCII character other than
+a double quote, or to a tab. The default is comma. An input accepts LF, CRLF
+or CR record endings and an optional final record ending. Quoted fields can
+contain delimiters and embedded line endings, which remain part of the value.
+Write a literal double quote inside a quoted field as `""`. Outside quotes,
+spaces are literal. A quote inside a bare field, text after a closing quote,
+an unclosed quote or the wrong field count aborts the run. The writer emits a
+header and quoted fields with CRLF record endings.
+
+The configured `null_marker` defaults to `\N`. A field that decodes to the
+marker is null even when quoted. A field with no characters, such as `""`,
+is an empty string in a `String` column. The marker must be nonempty and
+cannot contain the delimiter, double quote, CR, LF or NUL. The writer checks
+every non-null value after converting it to text. If its spelling equals the
+marker, the run fails with the column and type. Choose a marker outside the
+result's value domain. A zero-byte or header-only source with an explicit
+schema has zero rows.
+
+### NDJSON
+
+NDJSON uses UTF-8 and one JSON object per line. Input accepts LF or CRLF and
+an optional final line ending. An absent key and an explicit `null` both
+become null in the declared column. Unknown keys, duplicate keys, blank
+lines, malformed JSON, non-object records and nonstandard constants such as
+`NaN` abort the run. The writer emits every key in pipeline column order
+including keys whose value is null. A zero-byte file represents zero rows.
+The text writers omit a byte order mark and the readers do not strip one.
+
+### Scalar mappings
+
+CSV examples show the decoded field content. The writer adds CSV quotes.
+
+| Declared type | CSV | NDJSON | Parquet |
+| --- | --- | --- | --- |
+| `Int8`–`Int128` and `UInt8`–`UInt128` | `-42` | `-42` as a JSON integer | The declared signed or unsigned width |
+| `Boolean` | `true` or `false` | `true` or `false` as a JSON Boolean | Boolean |
+| `String` | `München` or an empty field | `"München"` or `""` | UTF-8 string |
+| Null in any column, including a dedicated `Null` column | `\N` by default | `null` | Null value of the column's type |
+| `Decimal(38,4)` | `9999999999999999999999999999999999.1234` | `"9999999999999999999999999999999999.1234"` | Decimal with precision 38 and scale 4 |
+| `Datetime(ns, Europe/Berlin)` | `2024-07-01T10:00:00.123456789Z` | `"2024-07-01T10:00:00.123456789Z"` | Nanosecond timestamp with time zone `Europe/Berlin` |
+
+JSON integer consumers need sufficient precision for the column's range.
+Decimal input uses fixed-point notation, with precision up to 38 digits.
+The fractional digit count must fit the declared scale. The writer includes
+the declared scale in the serialized text. Timestamps require an explicit
+offset, such as `2024-07-01T12:00:00.123456789+02:00` for the instant in the
+table. Their instant must fit the declared `ms`, `us` or `ns` unit exactly and
+fall in UTC years 0001–9999. Text output represents the instant in UTC with
+`Z` and the number of fractional digits for its unit. Supply the intended
+named time zone and unit in the read schema to restore that type.
+
+The text formats carry scalar values. Unsupported types, including floats,
+nested fields and timezone-naive timestamps, are rejected with the column
+and type. Wrong types and out-of-range values in a text source are technical
+errors, as are invalid UTF-8 and malformed records. They stop the run in
+both error modes. To let a plugin reject a value such as `12x`, declare its
+source field as `String`.
+
+### DataSift exports
+
+Flat matched NDJSON from DataSift can be read with a matching text schema.
+The checked-in export from DataSift `8f2c18d` uses `String` fields `ID`,
+`Amount` and `Country`, with values such as `"1234,56"` kept as text.
+Tagged values produced by DataSift conversion rules and the nested rejected
+NDJSON envelope are outside the scalar contract. DataSift's Parquet envelope
+contains `values[].decimal` as `Decimal(76,28)`. DataMorph rejects this type
+at compile time because the Polars runtime cannot decode that precision.
+Parquet files using supported nested types, Decimal precision up to 38,
+and supported timestamp types retain their columns, order and types.
 
 ## Reject individual rows
 
@@ -112,8 +250,9 @@ In that case `report.error_file` is `None`.
 
 Set `format` to `parquet` or `ndjson`. A configured sink writes one record
 per event in unspecified order. The zero-based `record_index` identifies the
-row in the original Parquet file across row groups, batches and previous
-rejects. NDJSON is UTF-8 with one object per line. Use a decoder that preserves
+logical record in the original source across row groups, batches and previous
+rejects. A CSV header consumes no index, and a quoted multiline field stays
+within a single record. NDJSON is UTF-8 with one object per line. Use a decoder that preserves
 64-bit integers for indices above the exact range of IEEE 754 doubles. Zero
 events produce a zero-byte NDJSON file or a zero-row Parquet file with the
 full schema.
@@ -152,12 +291,12 @@ published result and any competing artifact in place.
 
 ## Row counts and large inputs
 
-In `abort` mode, the native Parquet sink counts the rows it writes. Issue masks form a native
-validation key in the same streaming query. The sink opens an output file
-only for valid rows and aborts when it encounters a failing key. An unresolved
-`null` mask raises `PluginExecutionError` with the step, plugin and rule code.
-Within a row, this takes priority over a rule that returns `true`. Validation
-and counting use the same scan as writing.
+In `abort` mode, issue masks form a validation key in the streaming query.
+The native Parquet sink counts the rows it writes and aborts on a failing key.
+Text sinks count the rows of each validated batch before publication.
+An unresolved `null` mask raises `PluginExecutionError` with the step, plugin
+and rule code. Within a row, this takes priority over a rule that returns
+`true`. Validation and counting use the same scan as writing.
 
 In `reject_row` mode, each step with rules streams its transformed columns,
 original row indices and Boolean masks into a private Parquet checkpoint.
@@ -166,8 +305,9 @@ Each step is evaluated once per run. At most two adjacent checkpoints coexist,
 and plans with multiple issue-producing steps also stage one Parquet fragment
 per step when a diagnostic sink is configured. The final diagnostic writer
 streams those fragments into one file. Plan the disk budget for these files
-as well as the staged outputs and any existing destinations. The data and
-diagnostic records travel through native Polars batches.
+as well as the staged outputs and any existing destinations. Text readers
+validate records in batches, which enter the same lazy Polars plan. Text
+writers serialize ordered batches directly into the staged result file.
 
 `explain()` lists the planned source scan, checkpoint writers, readers for
 counting and valid rows, and any diagnostic readers, fragments and sinks.
@@ -177,7 +317,7 @@ measurements separately.
 
 Enable the `big-index` extra for files above the default Polars limit of
 2³²−1 rows. This selects the 64-bit index and writer counters before the
-scan. The 32-bit reader rejects files beyond its index range.
+scan. The 32-bit runtime rejects files beyond its index range.
 
 ```bash
 uv sync --frozen --extra big-index

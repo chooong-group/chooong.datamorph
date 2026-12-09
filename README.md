@@ -1,11 +1,13 @@
 # chooong.datamorph
 
-DataMorph compiles JSON pipeline configurations and streams a local Parquet
-input to Parquet using native Polars expressions. Start with the
-[Parquet example](docs/pipelines.md) or see the [plugin API](docs/plugins.md)
-for expression contracts and entry-point registration. A pipeline can reject
-individual rows, count their issues and write diagnostics to NDJSON or Parquet.
+DataMorph compiles JSON pipeline configurations and streams local CSV, NDJSON
+and Parquet files through Polars expressions. The source and result formats
+are configured independently. A pipeline can reject individual rows, count
+their issues and write diagnostics to a separate NDJSON or Parquet file.
 The package includes the PyO3 module `chooong.datamorph.rust`.
+
+See the [pipeline guide](docs/pipelines.md) for examples and the
+[plugin API](docs/plugins.md) for expression contracts and entry points.
 
 ## Development
 

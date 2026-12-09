@@ -1,0 +1,195 @@
+"""Generate and independently verify streaming CSV and NDJSON benchmark files."""
+
+# ruff: noqa: T201
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import platform
+import resource
+import sys
+from collections.abc import Iterator
+from enum import StrEnum
+from pathlib import Path
+from time import perf_counter
+from typing import Final
+
+import polars as pl
+from parquet_engine import _positive, _sample_staging
+
+from chooong.datamorph import ExecutionReport, Pipeline, PipelineConfig
+
+_PAYLOAD_PATTERNS: Final = 8192
+_PAYLOAD_WIDTH: Final = 256
+_NAMES: Final = ("id", "value", "payload")
+
+
+class _Format(StrEnum):
+    CSV = "csv"
+    NDJSON = "ndjson"
+
+
+def _payloads() -> tuple[str, ...]:
+    return tuple(
+        hashlib.shake_256(str(i).encode("ascii")).hexdigest(_PAYLOAD_WIDTH // 2)
+        for i in range(_PAYLOAD_PATTERNS)
+    )
+
+
+def _invalid(index: int, reject_every: int) -> bool:
+    return reject_every > 0 and (index + 1) % reject_every == 0
+
+
+def generate(format: _Format, path: Path, rows: int, reject_every: int) -> None:
+    payloads = _payloads()
+    with path.open("x", encoding="utf-8", newline="") as file:
+        writer = csv.writer(file) if format is _Format.CSV else None
+        if writer is not None:
+            writer.writerow(_NAMES)
+        for index in range(rows):
+            value = "12x" if _invalid(index, reject_every) else str(index + 1)
+            payload = payloads[index % len(payloads)]
+            if writer is not None:
+                writer.writerow((index, value, payload))
+            else:
+                file.write(json.dumps({"id": index, "value": value, "payload": payload}) + "\n")
+
+
+def _records(format: _Format, path: Path) -> Iterator[dict[str, object]]:
+    with path.open(encoding="utf-8", newline="") as file:
+        if format is _Format.CSV:
+            reader = csv.reader(file, strict=True)
+            if next(reader, None) != list(_NAMES):
+                raise ValueError("unexpected CSV result header")
+            for row in reader:
+                yield dict(zip(_NAMES, row, strict=True))
+        else:
+            for line in file:
+                record: dict[str, object] = json.loads(line)
+                yield record
+
+
+def _verify(
+    format: _Format, output: Path, errors: Path | None, rows: int, reject_every: int
+) -> None:
+    payloads = _payloads()
+    expected = (index for index in range(rows) if not _invalid(index, reject_every))
+    for index, record in zip(expected, _records(format, output), strict=True):
+        expected_id = str(index) if format is _Format.CSV else index
+        expected_value = str(index + 1) if format is _Format.CSV else index + 1
+        if tuple(record) != _NAMES or record != {
+            "id": expected_id,
+            "value": expected_value,
+            "payload": payloads[index % len(payloads)],
+        }:
+            raise ValueError(f"unexpected result at input record {index}")
+    if errors is not None:
+        indices: list[int] = []
+        for event in _records(_Format.NDJSON, errors):
+            diagnostic_index = event["record_index"]
+            if type(diagnostic_index) is not int or event["code"] != "CAST_INVALID":
+                raise ValueError("unexpected cast diagnostic")
+            indices.append(diagnostic_index)
+        if sorted(indices) != list(range(reject_every - 1, rows, reject_every)):
+            raise ValueError("unexpected diagnostic record indices")
+
+
+def measure(format: _Format, source: Path, output: Path, rows: int, reject_every: int) -> None:
+    errors = output.with_name(output.name + ".errors.ndjson") if reject_every else None
+    handling: dict[str, object] = {}
+    if errors is not None:
+        handling = {"action": "reject_row", "sink": {"format": "ndjson", "path": errors}}
+    raw = {
+        "schema_version": 1,
+        "source": {
+            "format": format,
+            "path": source,
+            "schema": [
+                {"name": name, "dtype": dtype}
+                for name, dtype in zip(_NAMES, ("UInt64", "String", "String"), strict=True)
+            ],
+        },
+        "steps": [
+            {
+                "id": "cast",
+                "plugin": "core.cast",
+                "inputs": {"value": "value"},
+                "output": "value",
+                "params": {"dtype": "Int64"},
+            }
+        ],
+        "sink": {"format": format, "path": output},
+        "error_handling": handling,
+    }
+    input_size = source.stat().st_size
+    with _sample_staging(output, errors, enabled=True) as staged:
+        start = perf_counter()
+        report = Pipeline(PipelineConfig.model_validate(raw)).compile().run()
+        seconds = perf_counter() - start
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform != "darwin":
+        peak_rss *= 1024
+    rejected = rows // reject_every if reject_every else 0
+    expected = ExecutionReport(
+        rows,
+        rows - rejected,
+        rejected,
+        rejected,
+        {"CAST_INVALID": rejected} if rejected else {},
+        output.resolve(),
+        errors.resolve() if errors is not None else None,
+    )
+    if report != expected:
+        raise ValueError(f"unexpected execution report: {report}")
+    output_bytes = output.stat().st_size
+    error_bytes = errors.stat().st_size if errors is not None else 0
+    staging = staged()
+    _verify(format, output, errors, rows, reject_every)
+    print(
+        json.dumps(
+            {
+                "format": format,
+                "python": platform.python_version(),
+                "machine": platform.machine(),
+                "polars": pl.__version__,
+                "index": str(pl.get_index_type()),
+                "threads": pl.thread_pool_size(),
+                "input_rows": rows,
+                "output_rows": report.output_rows,
+                "rejected_rows": rejected,
+                "input_bytes": input_size,
+                "output_bytes": output_bytes,
+                "error_bytes": error_bytes,
+                "seconds": seconds,
+                "rows_s": rows / seconds,
+                "input_mb_s": input_size / seconds / 1e6,
+                "process_peak_bytes": peak_rss,
+                "staging_peak_bytes_sampled": max(staging.total_bytes, output_bytes + error_bytes),
+                "extra_staging_peak_bytes_sampled": staging.extra_bytes,
+            }
+        )
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for command in ("generate", "measure"):
+        sub = commands.add_parser(command)
+        sub.add_argument("format", type=_Format, choices=tuple(_Format))
+        sub.add_argument("source", type=Path)
+        if command == "measure":
+            sub.add_argument("output", type=Path)
+        sub.add_argument("--rows", type=_positive, required=True)
+        sub.add_argument("--reject-every", type=_positive, default=0)
+    args = parser.parse_args()
+    if args.command == "generate":
+        generate(args.format, args.source, args.rows, args.reject_every)
+    else:
+        measure(args.format, args.source, args.output, args.rows, args.reject_every)
+
+
+if __name__ == "__main__":
+    main()
