@@ -6,8 +6,10 @@ import json
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from io import StringIO
+from itertools import count
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import BinaryIO, Final, NoReturn
 
 import polars as pl
 import polars.selectors as cs
@@ -26,7 +28,51 @@ from chooong.datamorph._schema import (
 )
 
 _QUOTED_CONTENT: Final = re.compile(r'(?:[^"]++|"")*+')
+_CSV_READ_BYTES: Final = 64 * 1024
+_MAX_TEXT_RECORD_BYTES: Final = 8 * 1024 * 1024
 _MAX_U32_ROWS: Final = 2**32 - 1
+
+
+def _remaining_bytes(size: int, remaining: int) -> int:
+    if size > remaining:
+        raise ValueError(f"size exceeds the limit of {_MAX_TEXT_RECORD_BYTES} bytes")
+    return remaining - size
+
+
+def _csv_segments(file: BinaryIO) -> Iterator[bytes]:
+    cr = b""
+    while chunk := file.read(_CSV_READ_BYTES):
+        chunk = cr + chunk
+        # Keep CRLF together when its two bytes straddle adjacent buffers.
+        cr = b"\r" if chunk.endswith(b"\r") else b""
+        yield from (chunk[:-1] if cr else chunk).splitlines(keepends=True)
+    if cr:
+        yield cr
+
+
+class _CsvInput:
+    """Read physical lines with a byte budget shared by the logical record."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        self._segments = _csv_segments(file)
+        self._remaining = 0
+
+    def start_record(self) -> str:
+        self._remaining = _MAX_TEXT_RECORD_BYTES
+        return self.readline()
+
+    def readline(self) -> str:
+        first = next(self._segments, b"")
+        self._remaining = _remaining_bytes(len(first), self._remaining)
+        if not first or first.endswith((b"\r", b"\n")):
+            return first.decode("utf-8")
+        chunks = [first]
+        for segment in self._segments:
+            self._remaining = _remaining_bytes(len(segment), self._remaining)
+            chunks.append(segment)
+            if segment.endswith((b"\r", b"\n")):
+                break
+        return b"".join(chunks).decode("utf-8")
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,25 +82,28 @@ class _QuotedField:
     end: int
 
 
-def _csv_quoted(line: str, offset: int, lines: Iterator[str]) -> _QuotedField:
-    parts: list[str] = []
+def _csv_quoted(line: str, offset: int, lines: _CsvInput) -> _QuotedField:
+    content: StringIO | None = None
     while True:
         match = _QUOTED_CONTENT.match(line, offset)
         assert match is not None
         end = match.end()
         if end < len(line):
-            parts.append(line[offset:end])
-            return _QuotedField("".join(parts).replace('""', '"'), line, end + 1)
-        parts.append(line[offset:])
-        line = next(lines, "")
+            tail = line[offset:end]
+            if content is not None:
+                content.write(tail)
+                tail = content.getvalue()
+            return _QuotedField(tail.replace('""', '"'), line, end + 1)
+        if content is None:
+            content = StringIO()
+        content.write(line[offset:])
+        line = lines.readline()
         if not line:
             raise ValueError("unterminated quoted field")
         offset = 0
 
 
-def _csv_record(
-    line: str, lines: Iterator[str], delimiter: str, bare: re.Pattern[str]
-) -> list[str]:
+def _csv_record(line: str, lines: _CsvInput, delimiter: str, bare: re.Pattern[str]) -> list[str]:
     if '"' not in line:
         return line.removesuffix("\n").removesuffix("\r").split(delimiter)
     fields: list[str] = []
@@ -81,15 +130,19 @@ def _read_csv(path: Path, source: CsvSource) -> Iterator[list[object]]:
     bare = re.compile(rf'[^"\r\n{re.escape(source.delimiter)}]*')
     record = 0
     try:
-        with path.open(encoding="utf-8", newline="") as file:
-            header = next(file, None)
-            if header is None:
+        with path.open("rb") as file:
+            lines = _CsvInput(file)
+            header = lines.start_record()
+            if not header:
                 return
             names = [column.name for column in source.columns]
-            if _csv_record(header, file, source.delimiter, bare) != names:
+            if _csv_record(header, lines, source.delimiter, bare) != names:
                 raise ValueError("header must match the declared column names and order")
-            for record, line in enumerate(file, start=1):
-                fields = _csv_record(line, file, source.delimiter, bare)
+            for record in count(1):
+                line = lines.start_record()
+                if not line:
+                    return
+                fields = _csv_record(line, lines, source.delimiter, bare)
                 if len(fields) != len(names):
                     raise ValueError(f"expected {len(names)} fields, found {len(fields)}")
                 yield [None if value == source.null_marker else value for value in fields]
@@ -116,8 +169,12 @@ def _invalid_constant(value: str) -> NoReturn:
 def _read_ndjson(path: Path, columns: tuple[_Column, ...]) -> Iterator[list[object]]:
     names = {column.name for column in columns}
     with path.open("rb") as file:
-        for record, line in enumerate(file, start=1):
+        for record in count(1):
+            line = file.readline(_MAX_TEXT_RECORD_BYTES + 1)
+            if not line:
+                return
             try:
+                _remaining_bytes(len(line), _MAX_TEXT_RECORD_BYTES)
                 value: object = json.loads(
                     line.decode("utf-8"),
                     object_pairs_hook=_json_object,

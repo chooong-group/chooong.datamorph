@@ -138,6 +138,14 @@ config = PipelineConfig.model_validate({
 assert Pipeline(config).compile().run().output_rows == 2
 ```
 
+### Text record size
+
+A CSV header, a logical CSV record or an NDJSON line can contain up to 8 MiB
+(8,388,608 bytes) of UTF-8 input, including quotes and line endings. Embedded
+CSV line endings count toward the same record. An oversized input aborts the
+run even with `reject_row`. The error identifies the CSV header or the
+one-based data record number.
+
 ### CSV
 
 CSV uses UTF-8. An input header must match the declared names and their order.

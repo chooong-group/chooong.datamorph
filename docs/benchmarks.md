@@ -18,7 +18,7 @@ diagnostic positions with Python's standard-library readers after measuring.
 Single measured runs on macOS ARM64, CPython 3.13.14 and Polars 1.44.2
 `UInt32` with four Polars threads. The timer includes configuration, compilation,
 processing and publication. Input generation and independent verification
-are outside the timer. The inputs were recently generated on the local
+are outside the timer. The runs reused inputs generated on the local
 filesystem. Peak RSS is for the worker process. Staging sizes are logical file
 bytes measured every 10 ms with the Parquet harness sampler. Total staging
 includes the result and diagnostic files. The checkpoint column is scratch
@@ -26,10 +26,10 @@ space beyond those files.
 
 | Format | Mode | Input MB | Seconds | Rows/s | Input MB/s | Peak RSS MiB | Total staging MiB | Checkpoint MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| CSV | Abort | 271.8 | 1.44 | 692,931 | 188.3 | 147.4 | 264.9 | 0 |
-| CSV | Reject | 545.7 | 3.22 | 621,004 | 169.4 | 626.4 | 777.1 | 266.3 |
-| NDJSON | Abort | 304.8 | 2.65 | 377,467 | 115.0 | 138.8 | 284.0 | 0 |
-| NDJSON | Reject | 611.7 | 5.91 | 338,624 | 103.6 | 619.7 | 825.2 | 266.3 |
+| CSV | Abort | 271.8 | 1.56 | 640,889 | 174.2 | 127.3 | 264.9 | 0 |
+| CSV | Reject | 545.7 | 3.35 | 597,015 | 162.9 | 635.7 | 770.5 | 266.3 |
+| NDJSON | Abort | 304.8 | 2.59 | 386,421 | 117.8 | 141.0 | 284.0 | 0 |
+| NDJSON | Reject | 611.7 | 5.32 | 375,694 | 114.9 | 629.1 | 806.5 | 266.3 |
 
 ```bash
 bench_dir=$(mktemp -d)

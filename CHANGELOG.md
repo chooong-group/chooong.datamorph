@@ -24,6 +24,8 @@
 
 ### Fixed
 
+- CSV and NDJSON readers stop at an 8 MiB input record limit and report the
+  record position without publishing partial results.
 - Runs with `overwrite=False` reject occupied output paths before staging.
 - Null issue masks raise a plugin contract error with step, plugin and rule context.
 - Interrupted overwrites release their publication lock on process exit.

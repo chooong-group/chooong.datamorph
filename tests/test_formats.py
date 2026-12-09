@@ -13,7 +13,7 @@ import pytest
 from polars.exceptions import ComputeError
 from pydantic import ValidationError
 
-from chooong.datamorph import ExecutionReport, Pipeline, PipelineAbort, PipelineConfig
+from chooong.datamorph import ExecutionReport, Pipeline, PipelineAbort, PipelineConfig, _text_io
 from chooong.datamorph._config import CsvSource, NdjsonSource
 from chooong.datamorph._schema import _Column
 from chooong.datamorph._text_io import _TextReader
@@ -321,13 +321,16 @@ def test_reject_uses_logical_source_record_index(tmp_path: Path, source_format: 
         ("csv", b'"unclosed', "CSV record 8201: unterminated quoted field"),
         ("csv", b"42,extra\n", "CSV record 8201: expected 1 fields, found 2"),
         ("csv", b"\xff\n", "CSV source .* invalid UTF-8"),
+        ("csv", b'"\n' + b"rest\n" * 32, "CSV record 8201:.*48 bytes"),
         ("ndjson", b'{"value":', "NDJSON record 8201: Expecting value"),
         ("ndjson", b'{"value":"\xff"}\n', "NDJSON record 8201: invalid UTF-8"),
+        ("ndjson", b'{"value":"' + b"x" * 80 + b'"}', "NDJSON record 8201:.*48 bytes"),
     ],
 )
 def test_late_text_failure_keeps_both_targets(
-    tmp_path: Path, source_format: str, late: bytes, message: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_format: str, late: bytes, message: str
 ) -> None:
+    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", 48)
     source, output, error = (tmp_path / name for name in ("input", "result", "errors.ndjson"))
     if source_format == "csv":
         source.write_bytes(b"value\n" + b"41\n" * 8_200 + late)
@@ -351,6 +354,32 @@ def test_late_text_failure_keeps_both_targets(
     assert output.read_bytes() == b"old result"
     assert error.read_bytes() == b"old diagnostics"
     assert set(tmp_path.iterdir()) == {source, output, error}
+
+
+@pytest.mark.parametrize("extra_byte", [0, 1])
+def test_csv_multiline_record_byte_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_byte: int
+) -> None:
+    source, output = tmp_path / "input.csv", tmp_path / "output.parquet"
+    value = 'München\r\n"quoted"\n雪\rlast'
+    escaped = value.replace('"', '""')
+    row = f'"{escaped}"\r\n'.encode()
+    limit = len(row) - extra_byte
+    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", limit)
+    # The header CRLF straddles the buffer boundary.
+    monkeypatch.setattr(_text_io, "_CSV_READ_BYTES", len(b"value\r"))
+    source.write_bytes(b"value\r\n" + row + b"next\r")
+    config = _config(
+        {"format": "csv", "path": source, "schema": _schema(("value",), ("String",))},
+        {"format": "parquet", "path": output},
+    )
+    plan = Pipeline(config).compile()
+    if extra_byte:
+        with pytest.raises(ComputeError, match=rf"CSV record 1:.*{limit} bytes"):
+            plan.run()
+        return
+    assert plan.run().output_rows == 2
+    assert pl.read_parquet(output)["value"].to_list() == [value, "next"]
 
 
 @pytest.mark.parametrize("sink_format", _TEXT)
