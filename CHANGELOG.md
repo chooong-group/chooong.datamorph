@@ -10,3 +10,6 @@
   and isolated wheel/sdist import checks.
 - Version 1 plugin contracts for Polars expressions, lazy pipelines and
   independent error masks, with an immutable registry and host-approved entry points.
+- JSON-configured streaming Parquet pipelines with `core.text.strip` and
+  `core.cast`, strict-cast errors, atomic publication and execution reports.
+- Optional `big-index` extra for the 64-bit Polars runtime.

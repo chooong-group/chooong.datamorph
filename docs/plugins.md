@@ -131,6 +131,13 @@ and `row_preserving` describe plugin behavior. Backends are `polars`, `rust` and
 Technical build or apply failures raise `PluginExecutionError` with step and
 plugin context and the original exception as their cause.
 
+Expressions can declare exact input types in `PluginManifest.input_dtypes`
+using `InputDType` from `chooong.datamorph.plugins`, for example
+`(InputDType("actual", pl.Int64()),)`. The Parquet compiler checks these
+constraints against the input schema of each step. It accepts row-preserving,
+streamable Polars expressions and evaluates their Boolean issue masks on the
+same step input as the value, including when a step replaces a column.
+
 ## Installed plugins
 
 In the extension package's `pyproject.toml`, point the entry point at the

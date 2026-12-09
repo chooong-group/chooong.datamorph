@@ -1,0 +1,90 @@
+# Local Parquet pipelines
+
+Create an example input and save the following configuration as `pipeline.json`.
+
+```python
+import polars as pl
+
+pl.DataFrame(
+    {"id": [3, 1, 2], "menge": [" 42 ", " -7 ", None]}
+).write_parquet("input.parquet")
+```
+
+```json
+{
+  "schema_version": 1,
+  "source": {"format": "parquet", "path": "input.parquet"},
+  "steps": [
+    {"id": "trim", "plugin": "core.text.strip",
+     "inputs": {"value": "menge"}, "output": "menge"},
+    {"id": "parse", "plugin": "core.cast",
+     "inputs": {"value": "menge"}, "output": "menge",
+     "params": {"dtype": "Int64", "strict": true}}
+  ],
+  "sink": {"format": "parquet", "path": "output.parquet", "overwrite": false}
+}
+```
+
+```python
+from pathlib import Path
+
+from chooong.datamorph import Pipeline, PipelineConfig
+
+config = PipelineConfig.model_validate_json(
+    Path("pipeline.json").read_text(encoding="utf-8")
+)
+plan = Pipeline(config).compile()
+print(plan.explain())
+report = plan.run()
+
+assert report.input_rows == report.output_rows == 3
+assert report.rejected_rows == report.error_count == 0
+assert not report.error_counts_by_code
+assert report.output_file == Path("output.parquet").resolve()
+assert report.error_file is None
+```
+
+The output has `id=[3, 1, 2]` and `menge=[42, -7, null]` with `menge`
+typed as `Int64`. A step replaces an existing output column in place or
+appends a new one. Row order and other columns are preserved.
+
+| Plugin | Input | Output | Parameters and null behavior |
+| --- | --- | --- | --- |
+| `core.text.strip` | `String` | `String` | Removes leading and trailing whitespace. Interior whitespace and nulls are preserved. Whitespace-only strings become empty strings. |
+| `core.cast` | `String` | `Int64` | Requires `dtype: "Int64"`. With `strict: true` (default), an empty, unreadable or out-of-range non-null value aborts. With `strict: false`, these values become null. Input nulls are valid in both modes. |
+
+Steps run in configuration order and have unique IDs. `compile()` reads the
+Parquet schema and validates each step against the schema at that point.
+`compile()` and `explain()` leave the filesystem untouched. Reuse an
+`ExecutionPlan` while the source stays unchanged. After replacing or modifying
+the input, compile a new plan because Polars caches its metadata.
+
+The default error action is the same as `"error_handling": {"action": "abort"}`.
+If a strict cast fails, `run()` raises `PipelineAbort` with attributes
+`code` (`CAST_INVALID`), `step_id`, `plugin_id`, and `field`. File,
+schema and plugin failures surface as technical exceptions. The staged file is
+removed on failure, and an existing destination remains intact.
+
+The destination directory must exist. Publication uses an atomic hard link
+when `overwrite` is false and an atomic replacement when it is true. The
+default is false. Concurrent runs targeting a free name in that mode have one
+winner, and the other runs raise `FileExistsError`. The source and destination
+must designate different files, including through symbolic and hard links.
+Relative paths are resolved from the working directory at compilation.
+
+The default registry contains the two built-in expressions. A host may supply
+its own `PluginRegistry` through `Pipeline(config, registry=registry)`. It
+replaces the default registry. The engine executes row-preserving, streamable
+Polars expressions.
+
+## Row counts and large inputs
+
+The streaming query reduces row counts as `UInt64` and issues as Boolean flags.
+The status and the native Parquet sink consume a shared stream, so counting
+and validation do not require a separate scan. Enable the `big-index` extra
+for files that exceed the default Polars index limit of 2³²−1 rows.
+
+```bash
+uv sync --frozen --extra big-index
+uv run --frozen --no-sync python -c "import polars; assert polars.get_index_type() == polars.UInt64"
+```

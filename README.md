@@ -1,9 +1,10 @@
 # chooong.datamorph
 
-DataMorph defines versioned plugins that turn validated configuration into
-Polars expressions or lazy plans with input-relative error masks. See the
-[plugin guide](docs/plugins.md) for the public API and entry-point registration.
-The package includes the native PyO3 module `chooong.datamorph.rust`.
+DataMorph compiles JSON pipeline configurations and streams a local Parquet
+input to Parquet using native Polars expressions. Start with the
+[Parquet example](docs/pipelines.md) or see the [plugin API](docs/plugins.md)
+for expression contracts and entry-point registration. The package includes
+the PyO3 module `chooong.datamorph.rust`.
 
 ## Development
 

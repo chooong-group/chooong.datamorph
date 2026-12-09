@@ -1,7 +1,7 @@
 # DataMorph
 
-DataMorph builds lazy Polars plans through versioned Python plugins. See the
-[plugin guide](plugins.md) for the public contracts and host registration.
+DataMorph streams local Parquet files through lazy Polars expressions. See
+the [pipeline guide](pipelines.md) and [plugin API](plugins.md).
 The package also ships the PyO3 module `chooong.datamorph.rust`.
 
 ## Development setup
