@@ -7,6 +7,7 @@ from typing import Literal
 import polars as pl
 import pytest
 from polars.exceptions import PolarsError
+from polars.io.partition import SinkedPathsCallback
 from pydantic import BaseModel, ValidationError
 
 from chooong.datamorph import (
@@ -272,15 +273,21 @@ def test_native_sink_failure_cleans_stage(tmp_path: Path, monkeypatch: pytest.Mo
 
     def fail_write(
         frame: pl.LazyFrame,
-        path: Path,
+        path: Path | pl.PartitionBy,
         *,
         row_group_size: int,
         engine: Literal["streaming"],
-        lazy: Literal[True],
-    ) -> pl.LazyFrame | None:
+        sinked_paths_callback: SinkedPathsCallback,
+    ) -> None:
         # A regular-file sink cannot write to a directory.
-        path.mkdir()
-        return native_sink(frame, path, row_group_size=row_group_size, engine=engine, lazy=lazy)
+        (next(tmp_path.glob(".datamorph-*")) / "output.parquet").mkdir()
+        native_sink(
+            frame,
+            path,
+            row_group_size=row_group_size,
+            engine=engine,
+            sinked_paths_callback=sinked_paths_callback,
+        )
 
     plan = Pipeline(config(source, sink, overwrite=True)).compile()
     monkeypatch.setattr(pl.LazyFrame, "sink_parquet", fail_write)

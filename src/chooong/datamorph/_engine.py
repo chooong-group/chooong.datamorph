@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
@@ -14,6 +15,7 @@ from typing import Final
 import polars as pl
 import polars.selectors as cs
 from polars.exceptions import PolarsError
+from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
 from chooong.datamorph._builtins import BUILTIN_REGISTRY
 from chooong.datamorph._config import PipelineConfig
@@ -27,8 +29,7 @@ from chooong.datamorph.plugins import (
     StepValidationError,
 )
 
-_ROW_GROUP_SIZE: Final = 65_536
-_ROW_COUNT: Final = "rows"
+_ROW_GROUP_SIZE: Final = 8_192
 
 
 class PipelineAbort(RuntimeError):
@@ -111,8 +112,9 @@ class ExecutionPlan:
     _source_version: _SourceVersion = field(repr=False)
     _steps: tuple[ResolvedExpression, ...] = field(repr=False)
     _checked: pl.LazyFrame = field(repr=False)
-    _columns: tuple[str, ...] = field(repr=False)
+    _schema: pl.Schema = field(repr=False)
     _issues: tuple[_BoundIssue, ...] = field(repr=False)
+    _validation_key: str | None = field(repr=False)
 
     def explain(self) -> str:
         """Describe the optimized plan without running a sink."""
@@ -154,22 +156,74 @@ class ExecutionPlan:
             raise RuntimeError(f"source changed after compile; recompile: {self.source_file}")
 
     def _write_checked(self, staged: Path) -> int:
-        # Count non-null and null values alike, with UInt64 before the reduction.
-        ones = cs.by_name(self._columns[0]).as_expr().is_null().is_not_null().cast(pl.UInt64)
-        status = self._checked.select(
-            ones.sum().alias(_ROW_COUNT),
-            *(pl.col(issue.alias).any() for issue in self._issues),
+        rows: int | None = None
+
+        def finished(result: SinkedPathsCallbackArgs) -> None:
+            nonlocal rows
+            # Polars reports counts from the writer. Its native IdxSize is UInt64
+            # in the big-index runtime, and the UInt32 reader rejects larger files.
+            if len(result.paths) > 1:
+                raise RuntimeError("expected at most one Parquet output")
+            rows = result.paths[0].num_rows if result.paths else 0
+
+        target: Path | pl.PartitionBy = staged
+        if self._validation_key is not None:
+            target = pl.PartitionBy(
+                staged.parent,
+                key=self._validation_key,
+                include_key=False,
+                approximate_bytes_per_file=None,
+                file_path_provider=lambda args: self._staging_name(args, staged.name),
+            )
+        self._checked.sink_parquet(
+            target,
+            row_group_size=_ROW_GROUP_SIZE,
+            engine="streaming",
+            sinked_paths_callback=finished,
         )
-        output = self._checked.select(cs.by_name(*self._columns)).sink_parquet(
-            staged, row_group_size=_ROW_GROUP_SIZE, engine="streaming", lazy=True
-        )
-        # The streaming multiplexer feeds both consumers from the same evaluated rows.
-        summary, _ = pl.collect_all([status, output], engine="streaming")
-        for issue in self._issues:
-            if summary.item(0, issue.alias):
-                raise issue.abort()
-        rows: int = summary.item(0, _ROW_COUNT)
+        if rows is None:
+            raise RuntimeError("Polars did not report the completed Parquet sink")
+        # A keyed sink does not open a file if the source is empty.
+        if self._validation_key is not None and rows == 0:
+            pl.LazyFrame(schema=self._schema).sink_parquet(staged, engine="streaming")
         return rows
+
+    def _staging_name(self, args: FileProviderArgs, filename: str) -> str:
+        # The callback sees only file metadata and a single native partition key.
+        issue: int = args.partition_keys.item()
+        if issue:
+            raise self._issues[issue - 1].abort()
+        if args.index_in_partition != 0:
+            raise RuntimeError("Parquet sink attempted to split the output")
+        return filename
+
+
+def _internal_names(reserved: set[str]) -> Iterator[str]:
+    for index in count():
+        name = f"__datamorph_issue_{index}"
+        if name not in reserved:
+            yield name
+
+
+def _project_output(
+    frame: pl.LazyFrame,
+    columns: list[str],
+    issues: list[_BoundIssue],
+    key: str | None,
+) -> pl.LazyFrame:
+    output = cs.by_name(*columns)
+    if key is None:
+        return frame.select(output)
+    # One native UInt64 partition key per row. Only the valid partition can
+    # open a writer, so validation stays in the same backpressured sink path.
+    code = pl.coalesce(
+        *(
+            pl.when(pl.col(issue.alias)).then(pl.lit(index, dtype=pl.UInt64))
+            for index, issue in enumerate(issues, start=1)
+        ),
+        pl.lit(0, dtype=pl.UInt64),
+    )
+    return frame.select(output, code.alias(key))
 
 
 def _check_step(step: Step, resolved: ResolvedExpression, schema: pl.Schema) -> None:
@@ -224,15 +278,17 @@ class Pipeline:
         sink = self.config.sink.path
         target = sink.parent.resolve() / sink.name
         source_version = _check_paths(source, target)
-        frame = pl.scan_parquet(source, glob=False, hive_partitioning=False, low_memory=True)
+        frame = pl.scan_parquet(
+            source, glob=False, hive_partitioning=False, low_memory=True, parallel="none"
+        )
         schema = frame.collect_schema()
         columns = list(schema)
         if not columns:
             raise ValueError("source Parquet must have at least one column")
-        reserved = set(columns) | {step.output for step in self.config.steps} | {_ROW_COUNT}
+        reserved = set(columns) | {step.output for step in self.config.steps if step.output}
+        names = _internal_names(reserved)
         resolved_steps: list[ResolvedExpression] = []
         issues: list[_BoundIssue] = []
-        alias_index = 0
 
         for step in self.config.steps:
             resolved = self.registry.resolve(step)
@@ -252,30 +308,27 @@ class Pipeline:
                 )
             _check_step(step, resolved, schema)
             result = resolved.build()
-            step_issues: list[_BoundIssue] = []
-            for rule in result.issues:
-                alias = f"__datamorph_issue_{alias_index}"
-                while alias in reserved:
-                    alias_index += 1
-                    alias = f"__datamorph_issue_{alias_index}"
-                alias_index += 1
-                step_issues.append(_BoundIssue(alias, step.id, step.plugin, rule))
-            frame, checked_schema = _compile_step(frame, resolved, result, tuple(step_issues))
+            step_issues = tuple(
+                _BoundIssue(next(names), step.id, step.plugin, rule) for rule in result.issues
+            )
+            frame, checked_schema = _compile_step(frame, resolved, result, step_issues)
             if resolved.output not in columns:
                 columns.append(resolved.output)
             schema = pl.Schema({name: checked_schema[name] for name in columns})
             issues.extend(step_issues)
             resolved_steps.append(resolved)
 
+        key = next(names) if issues else None
         plan = ExecutionPlan(
             source,
             target,
             self.config.sink.overwrite,
             source_version,
             tuple(resolved_steps),
-            frame,
-            tuple(columns),
+            _project_output(frame, columns, issues, key),
+            schema,
             tuple(issues),
+            key,
         )
         plan._check_source()
         return plan

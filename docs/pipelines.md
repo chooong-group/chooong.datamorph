@@ -79,10 +79,14 @@ Polars expressions.
 
 ## Row counts and large inputs
 
-The streaming query reduces row counts as `UInt64` and issues as Boolean flags.
-The status and the native Parquet sink consume a shared stream, so counting
-and validation do not require a separate scan. Enable the `big-index` extra
-for files that exceed the default Polars index limit of 2³²−1 rows.
+The native Parquet sink counts the rows it writes. Issue masks form a native
+validation key in the same streaming query. The sink opens an output file
+only for valid rows and aborts when it encounters a failing key. Validation
+and counting use the same scan as writing.
+
+Enable the `big-index` extra for files above the default Polars limit of
+2³²−1 rows. This selects the 64-bit index and writer counters before the
+scan. The 32-bit reader rejects files beyond its index range.
 
 ```bash
 uv sync --frozen --extra big-index
