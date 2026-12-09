@@ -3,8 +3,9 @@
 DataMorph compiles JSON pipeline configurations and streams a local Parquet
 input to Parquet using native Polars expressions. Start with the
 [Parquet example](docs/pipelines.md) or see the [plugin API](docs/plugins.md)
-for expression contracts and entry-point registration. The package includes
-the PyO3 module `chooong.datamorph.rust`.
+for expression contracts and entry-point registration. A pipeline can reject
+individual rows, count their issues and write diagnostics to NDJSON or Parquet.
+The package includes the PyO3 module `chooong.datamorph.rust`.
 
 ## Development
 

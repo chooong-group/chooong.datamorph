@@ -130,6 +130,10 @@ confirmed that count, an Int64 column and 4,294,967,297 nulls across 524,289
 row groups. The output was 115,921,107 bytes. This highly compressible fixture
 tests row counters. The physical-size runs are measured separately above.
 
+For the reject engine, a five-row checkpoint test offset the native UInt64
+row index to 4,294,967,294. It verified the stored diagnostic indices
+4,294,967,294, 4,294,967,296 and 4,294,967,298 across source row groups.
+
 ## Reproduce the limited runs
 
 From a clean checkout, build a Linux worker with the locked runtime and PyArrow
@@ -155,6 +159,7 @@ DOCKERFILE
 
 scratch=/mnt/benchmark/datamorph
 mkdir -p "$scratch"/{small,large,late}
+export DATAMORPH_BENCHMARK_REVISION=$(git rev-parse HEAD)
 
 bench() {
     local memory=$1
@@ -163,6 +168,7 @@ bench() {
       -e POLARS_FORCE_PKG=64 -e POLARS_MAX_THREADS=1 \
       -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
       -e POLARS_MEMORY_PREFETCH=no_prefetch \
+      -e POLARS_VERBOSE="${POLARS_VERBOSE:-0}" -e DATAMORPH_BENCHMARK_REVISION \
       --mount "type=bind,source=$scratch,target=/data" datamorph-bench:local "$@"
 }
 
@@ -186,22 +192,118 @@ bench 1g measure engine /data/late/input.parquet /data/late/out.parquet \
   --require-limit --expect-abort
 ```
 
-### 1 TB qualification
+## Reject-row qualification
 
-**Open.** The largest verified physical input on the available runner is
-2,955,557,591 bytes. Its SSD cannot hold a 1 TB input plus a result. Use a
-runner with at least 2.1 TB free on the test filesystem and record the
-revision, hardware, volume and cgroup settings. Keep the final output and
-any old destination in the space budget.
+The benchmark fixture gives every row a 512-byte deterministic binary payload
+and sends every fourth row through its cast rule successfully. Three rows
+per four produce a single `CAST_INVALID` event each. The verifier checks the
+driver's report against the source footer, reads the result and compares every
+valid row and payload. Diagnostic verification uses a bitmap to require every
+rejected index exactly once regardless of file order.
+
+Revision `0337dbf35a98cdc61d7f06f4c30dba11063792b1` ran on the Apple M5 Pro
+host with 64 GiB of RAM and an ext4 Docker volume. The ARM64 Debian 12.15
+worker used CPython 3.13.18, Polars 1.44.2 with UInt64 indices, one Polars
+thread, one prefetched row group and one in-flight sink batch. The macOS host
+reported 1,107.50 MiB of swap in use. Each worker had its own cgroup with
+swap disabled.
+
+The 1 GiB probe read a 1,244,113,487-byte Parquet with 2,400,000 rows. All
+reports returned 600,000 output rows, 1,800,000 rejected rows and 1,800,000
+`CAST_INVALID` events. Arrow verified the ordered 310,777,698-byte result in
+each profile and the Parquet diagnostic records. The NDJSON verifier checked
+the same event set with the standard library JSON decoder.
+
+| Probe profile | Time | Input rows/s | Input MB/s | cgroup peak / process peak (MiB) | Device read bytes | Device written bytes | Peak staging bytes (sampled) | Parquet scans |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Counts | 4.900 s | 489,841 | 253.9 | 1,024 / 1,028 | 4,212,690,944 | 1,563,418,624 | 1,556,280,483 | 3 |
+| Parquet diagnostics | 4.101 s | 585,216 | 303.4 | 1,024 / 1,069 | 4,889,812,992 | 1,565,954,048 | 1,558,608,517 | 4 |
+| NDJSON diagnostics | 4.106 s | 584,470 | 303.0 | 1,024 / 1,065 | 4,886,290,432 | 1,868,349,440 | 1,851,840,641 | 4 |
+
+The extra staging peak was 1,245,502,785 bytes per profile. Parquet and NDJSON
+diagnostics occupied 2,328,034 and 305,166,667 bytes respectively. Each trace
+shows one source reader feeding the checkpoint writer. The count reduction
+then reads the single mask column. The result reader projects four columns,
+and the diagnostic reader projects the mask and index. No multiplexer appears
+in these plans. The additional checkpoint reads account for the higher
+device traffic. These are individual runs.
+
+Use the `bench` function above. Start with a 2.4-million-row probe and a
+1 GiB cgroup with swap disabled. Run the workers sequentially on the same
+input, in a directory created for the benchmark.
 
 ```bash
-mkdir -p "$scratch/terabyte"
-bench 8g generate /data/terabyte/input.parquet --rows 1956000000 \
-  --row-group-size 16384 --payload-bytes 512
-test "$(wc -c < "$scratch/terabyte/input.parquet")" -ge 1000000000000
-bench 8g describe /data/terabyte/input.parquet
-bench 8g measure engine /data/terabyte/input.parquet /data/terabyte/out.parquet --require-limit
-bench 8g describe /data/terabyte/out.parquet
-bench 8g verify /data/terabyte/input.parquet /data/terabyte/out.parquet \
-  --min-input-bytes 1000000000000
+set -e
+probe=$(mktemp -d "$scratch/reject-probe.XXXXXX")
+p="/data/${probe##*/}"
+bench 1g generate "$p/input.parquet" --rows 2400000 \
+  --row-group-size 16384 --payload-bytes 512 --reject
+POLARS_VERBOSE=1 bench 1g measure reject-counts "$p/input.parquet" "$p/counts.parquet" \
+  --require-limit > "$probe/counts.json" 2> "$probe/counts.trace"
+bench 1g verify-reject reject-counts "$p/input.parquet" "$p/counts.parquet"
+POLARS_VERBOSE=1 bench 1g measure reject-parquet "$p/input.parquet" "$p/out.parquet" \
+  --errors "$p/errors.parquet" --require-limit > "$probe/parquet.json" 2> "$probe/parquet.trace"
+bench 1g verify-reject reject-parquet "$p/input.parquet" "$p/out.parquet" \
+  --errors "$p/errors.parquet"
+POLARS_VERBOSE=1 bench 1g measure reject-ndjson "$p/input.parquet" "$p/json-out.parquet" \
+  --errors "$p/errors.ndjson" --require-limit > "$probe/ndjson.json" 2> "$probe/ndjson.trace"
+bench 1g verify-reject reject-ndjson "$p/input.parquet" "$p/json-out.parquet" \
+  --errors "$p/errors.ndjson"
+rg -c '^\[MultiScanTaskInit\]: 1 sources, reader name: parquet' "$probe"/*.trace
 ```
+
+### Single-file 120 GB run
+
+Run this separately from CI. The qualification requires one Parquet input
+with at least 120,000,000,000 bytes of file length and allocated data on the
+benchmark filesystem. The `capacity` command scales the measured probe input,
+result, error file and extra checkpoint space with 5% headroom. It rejects
+insufficient capacity on the target filesystem. When the target lives in a
+VM disk image, also check the physical space available to that image. Budget
+separately for any files being kept from other runs.
+
+The probe projected 288,154,856,035 bytes including headroom. The ext4 volume
+had 853,375,086,592 bytes free. The physical host had 336,486,674,432 bytes
+free before generation. The generated input occupied 121,819,394,048
+allocated bytes, with a file length of 121,819,378,188 bytes and 14,344 row
+groups.
+
+| Profile | Time | Input rows/s | Input MB/s | cgroup peak / process peak (MiB) | Device read bytes | Device written bytes | Peak staging bytes (sampled) | Parquet scans |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parquet diagnostics | 382.820 s | 613,866 | 318.2 | 3,072 / 3,092 | 488,358,637,568 | 152,636,899,328 | 152,613,324,443 | 4 |
+
+The extra checkpoint peaked at 121,955,142,402 bytes. The result occupied
+30,429,927,882 bytes and the error file occupied 228,254,159 bytes. The report
+accounted for 235,000,000 input rows, 58,750,000 output rows, 176,250,000
+rejected rows and 176,250,000 events, all with code `CAST_INVALID`.
+A separate 3 GiB, zero-swap worker verified every ordered result and binary
+payload with Arrow. It also checked the diagnostic schema, all event fields
+and exact index multiplicity using a 29,375,000-byte bitmap.
+
+The timed run uses a 3 GiB cgroup with swap disabled, and reports total bytes
+for private files and extra checkpoint bytes sampled every 10 ms. Hard-link
+publication shares the staged file's data blocks. Device I/O comes from
+`io.stat`. The timer ends before flushing the two published files for write
+accounting. Files removed during execution can release dirty pages before
+they reach the device. Process RSS includes resident memory-mapped pages and
+may exceed the cgroup's accounted peak.
+
+```bash
+bench 1g capacity "$p/parquet.json" /data
+df -k "$scratch"
+big=$(mktemp -d "$scratch/reject-120gb.XXXXXX")
+q="/data/${big##*/}"
+bench 3g generate "$q/input.parquet" --rows 235000000 \
+  --row-group-size 16384 --payload-bytes 512 --reject
+bench 3g describe "$q/input.parquet" | tee "$big/input.json"
+python -c 'import json, sys; d = json.load(sys.stdin); assert min(d["physical_bytes"], d["allocated_bytes"]) >= 120_000_000_000' < "$big/input.json"
+POLARS_VERBOSE=1 bench 3g measure reject-parquet "$q/input.parquet" "$q/out.parquet" \
+  --errors "$q/errors.parquet" --require-limit > "$big/parquet.json" 2> "$big/parquet.trace"
+bench 3g verify-reject reject-parquet "$q/input.parquet" "$q/out.parquet" \
+  --errors "$q/errors.parquet" --min-input-bytes 120000000000
+rm "$big/out.parquet" "$big/errors.parquet"
+```
+
+For comparison with counts alone, reuse `"$q/input.parquet"`. Run
+`measure reject-counts` and `verify-reject reject-counts` with the same
+memory and minimum-input-size arguments. Remove their result after verification.

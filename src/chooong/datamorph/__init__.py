@@ -2,11 +2,18 @@
 
 from chooong.datamorph import rust
 from chooong.datamorph._config import PipelineConfig
-from chooong.datamorph._engine import ExecutionPlan, ExecutionReport, Pipeline, PipelineAbort
+from chooong.datamorph._engine import (
+    ExecutionPlan,
+    ExecutionReport,
+    PartialPublicationError,
+    Pipeline,
+    PipelineAbort,
+)
 
 __all__ = [
     "ExecutionPlan",
     "ExecutionReport",
+    "PartialPublicationError",
     "Pipeline",
     "PipelineAbort",
     "PipelineConfig",

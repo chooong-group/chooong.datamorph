@@ -77,6 +77,8 @@ def test_json_pipeline_preserves_order_values_and_names(tmp_path: Path, output: 
     plan = Pipeline(PipelineConfig.model_validate_json(raw)).compile()
     explanation = plan.explain()
     assert all(text in explanation for text in ("scan", "trim", "parse", "streaming", "sink"))
+    assert "abort on issue" in explanation
+    assert "checkpoint" not in explanation
     assert set(tmp_path.iterdir()) == {source}
 
     report = plan.run()
@@ -160,7 +162,7 @@ def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
                 "source": {"format": format, "path": "s3://bucket/input.parquet"},
                 "steps": [],
                 "sink": {"format": "parquet", "path": tmp_path / "x.parquet", "glob": True},
-                "error_handling": {"action": "reject_row"},
+                "error_handling": {"action": "ignore"},
             }
         )
     assert {item["loc"] for item in error.value.errors()} == {

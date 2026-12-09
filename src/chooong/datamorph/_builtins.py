@@ -60,6 +60,7 @@ def _cast(inputs: Mapping[str, pl.Expr], params: _CastParams) -> ExpressionResul
                 code="CAST_INVALID",
                 message=f"Non-null value cannot be cast to {params.dtype}",
                 field=source.meta.output_name(),
+                raw_value=source,
             ),
         ),
     )
