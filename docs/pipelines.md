@@ -146,11 +146,11 @@ CSV line endings count toward the same record. An oversized input aborts the
 run even with `reject_row`. The error identifies the CSV header or the
 one-based data record number.
 
-CSV output uses the same limit for the serialized header and each record.
-The count includes added quotes, quote escaping, delimiters and the CRLF
-terminator. A record accepted from a more compact input can exceed the
-limit when serialized. In that case the writer reports the output position
-and aborts before publishing either the result or diagnostics.
+CSV and NDJSON result output use the same limit for each serialized record.
+CSV counts added quotes, quote escaping, delimiters and CRLF, including in
+the header. NDJSON counts the UTF-8 bytes from the JSON encoder, including
+escaping and the line ending. If serialization exceeds the limit, the
+writer reports the output position and aborts before publication.
 
 ### CSV
 
@@ -306,8 +306,9 @@ published result and any competing artifact in place.
 ## Row counts and large inputs
 
 In `abort` mode, issue masks form a validation key in the streaming query.
-The native Parquet sink counts the rows it writes and aborts on a failing key.
-Text sinks count the rows of each validated batch before publication.
+For Parquet-to-Parquet pipelines the native sink counts the rows it writes
+and aborts on a failing key. Text results and Parquet results from text
+sources count rows in validated streaming batches.
 An unresolved `null` mask raises `PluginExecutionError` with the step, plugin
 and rule code. Within a row, this takes priority over a rule that returns
 `true`. Validation and counting use the same scan as writing.
@@ -321,10 +322,11 @@ per step when a diagnostic sink is configured. The final diagnostic writer
 streams those fragments into one file. Plan the disk budget for these files
 as well as the staged outputs and any existing destinations. Each batch
 from a text reader contains up to 8,192 records and 16 MiB of encoded input.
-When a text source feeds a Parquet result or checkpoint, DataMorph uses row
-groups of up to eight rows to limit buffering inside the Parquet writer.
-Text writers serialize ordered streaming batches directly into the staged
-result file.
+Parquet results and checkpoints from text sources size each row group
+by the estimated in-memory width, with targets of 16 MiB and 8,192 rows.
+A wider individual row receives its own group. DataMorph encodes each
+group with Polars and assembles the groups into one staged Parquet file.
+Text writers serialize ordered streaming batches directly into the staged result file.
 
 `explain()` lists the planned source scan, checkpoint writers, readers for
 counting and valid rows, and any diagnostic readers, fragments and sinks.

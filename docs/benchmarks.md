@@ -48,7 +48,7 @@ done
 
 ### Wide records under a memory limit
 
-The wide-record probe used 192 valid records in each text format, with a
+The probe at revision `7c7513a` used 192 valid records in each text format, with a
 zero-based ID and a 7 MiB string of ASCII `Z` characters per record. Each
 source was 1.31 GiB. One `core.cast` step converted the ID from `String` to
 `Int64`. The ARM64 Linux workers used Polars 1.44.2 and two Polars threads.
@@ -64,6 +64,26 @@ rejects and zero cgroup OOM kills.
 | CSV → Parquet | Abort | 1,024 | 549.5 |
 | NDJSON → Parquet | Reject | 1,024 | 592.2 |
 | NDJSON → NDJSON | Reject | 1,024 | 637.9 |
+
+### Width-based Parquet row groups
+
+The CSV source had 4,000,000 rows with a zero-based ID and 290 ASCII `z`
+characters per row (1,194,888,901 input bytes). The NDJSON source reused the
+192-row fixture with 7 MiB per payload (1,409,291,026 input bytes). Both
+workers ran `reject_row` with the ID cast, a Parquet checkpoint and a
+Parquet result. The ARM64 Linux containers used Polars 1.44.2, two Polars
+threads, `--memory=1g --memory-swap=1g` and no network. The cgroup reported a
+1 GiB memory limit, zero swap allowance and zero OOM kills. Independent
+PyArrow reads verified the result IDs and payloads and counted the
+checkpoint and result row groups. Footer bytes exclude the eight-byte trailer.
+
+| Input | Checkpoint groups / footer bytes | Result groups / footer bytes | Max rows per group | Worker peak RSS MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Narrow CSV | 489 / 220,268 | 489 / 140,233 | 8,192 | 220.2 |
+| Wide NDJSON | 96 / 42,113 | 96 / 27,026 | 2 | 775.0 |
+
+Both cgroups reached 1,024 MiB peak including filesystem cache. The table
+reports measured runs on the stated inputs.
 
 ## Comparison with direct Polars
 

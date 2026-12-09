@@ -13,7 +13,14 @@ import pytest
 from polars.exceptions import ComputeError
 from pydantic import ValidationError
 
-from chooong.datamorph import ExecutionReport, Pipeline, PipelineAbort, PipelineConfig, _text_io
+from chooong.datamorph import (
+    ExecutionReport,
+    Pipeline,
+    PipelineAbort,
+    PipelineConfig,
+    _parquet,
+    _text_io,
+)
 from chooong.datamorph._config import CsvSource, NdjsonSource
 from chooong.datamorph._schema import _Column
 from chooong.datamorph._text_io import _TextReader
@@ -440,6 +447,67 @@ def test_csv_output_record_byte_limit(
     roundtrip = Pipeline(_config(options, {"format": "parquet", "path": result})).compile()
     assert roundtrip.run().output_rows == 2
     assert pl.read_parquet(result)["value"].to_list() == ["first", value]
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_ndjson_output_record_byte_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expand: bool
+) -> None:
+    source, output, error = (tmp_path / name for name in ("in.csv", "out.ndjson", "errors.ndjson"))
+    value = '雪"quoted"\r\n' + "\t" * (16 + expand)
+    encoded = (
+        json.dumps({"value": value}, ensure_ascii=False, separators=(",", ":")) + "\n"
+    ).encode()
+    limit = len(encoded) - 2 * expand
+    data = ('"' + value.replace('"', '""') + '"\r\n').encode()
+    assert len(data) <= limit
+    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", limit)
+    source.write_bytes(b"value\nfirst\n" + data)
+    output.write_bytes(b"old result")
+    error.write_bytes(b"old diagnostics")
+    options: dict[str, object] = {
+        "format": "csv",
+        "path": source,
+        "schema": _schema(("value",), ("String",)),
+    }
+    config = _config(options, {"format": "ndjson", "path": output, "overwrite": True}, error=error)
+    plan = Pipeline(config).compile()
+    if expand:
+        with pytest.raises(OSError, match=rf"NDJSON output record 2:.*{limit} bytes"):
+            plan.run()
+        assert output.read_bytes() == b"old result"
+        assert error.read_bytes() == b"old diagnostics"
+        assert set(tmp_path.iterdir()) == {source, output, error}
+        return
+    assert plan.run().output_rows == 2
+    assert output.read_bytes() == b'{"value":"first"}\n' + encoded
+    options.update(format="ndjson", path=output)
+    result = tmp_path / "roundtrip.parquet"
+    roundtrip = Pipeline(_config(options, {"format": "parquet", "path": result})).compile()
+    assert roundtrip.run().output_rows == 2
+    assert pl.read_parquet(result)["value"].to_list() == ["first", value]
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_text_to_parquet_across_different_row_group_widths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject: bool
+) -> None:
+    source, output = tmp_path / "input.ndjson", tmp_path / "result.parquet"
+    payloads = ["first", "wide" * 24, None, "tail" * 11, "last"]
+    options: dict[str, object] = {
+        "format": "ndjson",
+        "path": source,
+        "schema": _schema(("value", "payload"), ("String", "String")),
+    }
+    data = [{"value": str(i), "payload": value} for i, value in enumerate(payloads)]
+    source.write_text("".join(json.dumps(record) + "\n" for record in data), encoding="utf-8")
+    monkeypatch.setattr(_parquet, "_ROW_GROUP_BYTES", 48)
+    error = tmp_path / "errors.ndjson" if reject else None
+    plan = Pipeline(_config(options, {"format": "parquet", "path": output}, cast=True, error=error))
+    assert plan.compile().run().output_rows == len(payloads)
+    result = pl.scan_parquet(output)
+    assert result.collect()["payload"].to_list() == payloads
+    assert result.filter(pl.col("value") >= 3).collect()["payload"].to_list() == payloads[3:]
 
 
 @pytest.mark.parametrize("sink_format", _TEXT)

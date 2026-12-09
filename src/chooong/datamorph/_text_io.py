@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Buffer, Callable, Iterator
 from dataclasses import dataclass
-from io import StringIO
+from io import BufferedIOBase, StringIO
 from itertools import count
 from pathlib import Path
-from typing import BinaryIO, Final, NoReturn
+from typing import BinaryIO, Final, NoReturn, cast
 
 import polars as pl
 import polars.selectors as cs
 from polars.io.plugins import register_io_source
 
 from chooong.datamorph._config import CsvSink, CsvSource, _TextSinkConfig, _TextSourceConfig
-from chooong.datamorph._reject import ROW_GROUP_SIZE
+from chooong.datamorph._parquet import ROW_GROUP_SIZE
 from chooong.datamorph._schema import (
     _FIRST_SECOND,
     _LAST_SECOND,
@@ -31,8 +31,6 @@ _QUOTED_CONTENT: Final = re.compile(r'(?:[^"]++|"")*+')
 _CSV_READ_BYTES: Final = 64 * 1024
 _MAX_TEXT_RECORD_BYTES: Final = 8 * 1024 * 1024
 _MAX_TEXT_BATCH_BYTES: Final = 2 * _MAX_TEXT_RECORD_BYTES
-# Polars sizes streaming Parquet row groups by rows, independently of source morsels.
-_TEXT_PARQUET_ROW_GROUP_ROWS: Final = 8
 _MAX_U32_ROWS: Final = 2**32 - 1
 
 
@@ -364,6 +362,37 @@ def _check_csv_record_sizes(values: pl.DataFrame, null_payload: int, rows_writte
         _check_csv_output_size(sizes[offset], f"record {rows_written + offset + 1}")
 
 
+class _NdjsonOutput(BufferedIOBase):
+    """Check the encoder's actual UTF-8 bytes before forwarding them to staging."""
+
+    def __init__(self, file: BinaryIO) -> None:
+        self._file = file
+        self._size = 0
+        self._record = 1
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b: Buffer, /) -> int:
+        data = bytes(b)
+        start = 0
+        while (end := data.find(b"\n", start)) != -1:
+            self._add(end + 1 - start)
+            self._record += 1
+            self._size = 0
+            start = end + 1
+        self._add(len(data) - start)
+        return self._file.write(data)
+
+    def _add(self, size: int) -> None:
+        self._size += size
+        if self._size > _MAX_TEXT_RECORD_BYTES:
+            raise ValueError(
+                f"NDJSON output record {self._record}: serialized size exceeds the limit of "
+                f"{_MAX_TEXT_RECORD_BYTES} bytes"
+            )
+
+
 def _write_text(
     frame: pl.LazyFrame,
     path: Path,
@@ -375,6 +404,7 @@ def _write_text(
     rows = 0
     null_payload = 0
     with path.open("wb") as file:
+        output = file if isinstance(sink, CsvSink) else cast(BinaryIO, _NdjsonOutput(file))
         if isinstance(sink, CsvSink):
             header_bytes = sum(_csv_payload_bytes(name) for name in schema) + _csv_record_overhead(
                 len(schema)
@@ -382,7 +412,7 @@ def _write_text(
             _check_csv_output_size(header_bytes, "header")
             null_payload = _csv_payload_bytes(sink.null_marker)
             pl.DataFrame(schema=dict.fromkeys(schema, pl.String)).write_csv(
-                file, separator=sink.delimiter, line_terminator="\r\n", quote_style="always"
+                output, separator=sink.delimiter, line_terminator="\r\n", quote_style="always"
             )
 
         def write(batch: pl.DataFrame) -> None:
@@ -400,7 +430,7 @@ def _write_text(
                         )
                 _check_csv_record_sizes(values, null_payload, rows)
                 values.write_csv(
-                    file,
+                    output,
                     include_header=False,
                     separator=sink.delimiter,
                     null_value=sink.null_marker,
@@ -408,7 +438,7 @@ def _write_text(
                     quote_style="always",
                 )
             else:
-                values.write_ndjson(file)
+                values.write_ndjson(output)
             rows += batch.height
 
         # Consume streaming morsels without gathering them into fixed row-count batches.

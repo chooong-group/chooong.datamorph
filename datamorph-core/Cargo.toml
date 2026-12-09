@@ -12,4 +12,5 @@ name = "rust"
 crate-type = ["cdylib"]
 
 [dependencies]
+polars-parquet-format = "=0.1.0"
 pyo3 = { version = "=0.30.1", features = ["abi3-py312"] }

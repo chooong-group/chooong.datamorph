@@ -25,9 +25,9 @@
 ### Fixed
 
 - Text readers cap batches by input bytes as well as row count. Parquet
-  results and checkpoints from text sources use smaller row groups.
-- CSV output rejects serialized headers and records above the input record
-  limit before publishing either destination.
+  results and checkpoints from text sources size row groups by data width.
+- CSV and NDJSON results enforce the serialized record limit before publication.
+  The limit also applies to the CSV header.
 - CSV and NDJSON readers stop at an 8 MiB input record limit and report the
   record position without publishing partial results.
 - Runs with `overwrite=False` reject occupied output paths before staging.
