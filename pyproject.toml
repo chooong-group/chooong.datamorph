@@ -3,21 +3,19 @@ requires = ["maturin==1.16.0"]
 build-backend = "maturin"
 
 [project]
-name = "chooong.datasift"
+name = "chooong.datamorph"
 version = "0.1.0"
-description = "Native streaming Excel/CSV discovery, validation, filtering and NDJSON/Parquet export"
+description = "Python and Rust package scaffold for DataMorph"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt", "licenses/rust-std.html"]
 authors = [{name = "Marcus Steinbach"}]
 maintainers = [{name = "Chooong"}]
-dependencies = ["pydantic>=2.12,<3"]
+dependencies = []
 classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
-
-    "Environment :: Console",
 
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
@@ -27,67 +25,38 @@ classifiers = [
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Rust",
 
-    "Topic :: Office/Business",
     "Topic :: Software Development :: Libraries :: Python Modules",
-    "Topic :: Text Processing :: Filters",
-    "Topic :: Utilities",
 
     "Typing :: Typed",
 ]
-keywords = [
-    "excel",
-    "xlsx",
-    "xlsm",
-    "csv",
-    "rust",
-    "streaming",
-    "table-discovery",
-    "data-extraction",
-    "data-validation",
-    "data-filtering",
-    "data-processing",
-    "etl",
-    "parquet",
-    "ndjson",
-]
+keywords = ["python", "rust", "datamorph"]
 
 [project.urls]
-Homepage = "https://gener-aid.com/datasift"
-Documentation = "https://datasift.chooong.com"
-"Online Tool" = "https://gener-aid.com/datasift/tool"
-Repository = "https://github.com/chooong-group/chooong.datasift"
-Issues = "https://github.com/chooong-group/chooong.datasift/issues"
-Changelog = "https://github.com/chooong-group/chooong.datasift/blob/main/CHANGELOG.md"
-
-[project.scripts]
-chooong-datasift = "chooong.datasift.__main__:main"
+Repository = "https://github.com/chooong-group/chooong.datamorph"
+Issues = "https://github.com/chooong-group/chooong.datamorph/issues"
+Changelog = "https://github.com/chooong-group/chooong.datamorph/blob/main/CHANGELOG.md"
 
 [tool.maturin]
-manifest-path = "datasift-core/Cargo.toml"
-module-name = "chooong.datasift.rust"
+manifest-path = "datamorph-core/Cargo.toml"
+module-name = "chooong.datamorph.rust"
 python-source = "src"
 features = ["pyo3/extension-module"]
+locked = true
 include = [
     {path = "tests/**/*.py", format = "sdist"},
-    {path = "tests/benchmarks/README.md", format = "sdist"},
-    {path = ".github/RELEASING.md", format = "sdist"},
-    {path = "docs/**/*", format = "sdist"},
-    {path = ".github/workflows/*.yml", format = "sdist"},
-    {path = ".github/actions/**/*.yml", format = "sdist"},
+    {path = "docs/**/*.md", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},
-    {path = "SECURITY.md", format = "sdist"},
     {path = "rust-toolchain.toml", format = "sdist"},
     {path = "CONTRIBUTING.md", format = "sdist"},
     {path = "CHANGELOG.md", format = "sdist"},
+    {path = "SECURITY.md", format = "sdist"},
     {path = "uv.lock", format = "sdist"},
 ]
-
-exclude = [".data/**", "*.xlsx", "*.xlsm", "*.xls", "*.ndjson", "AGENTS.md", "docs/*verification.md"]
+exclude = [".data/**", "AGENTS.md", "**/__pycache__/**"]
 
 [dependency-groups]
 dev = [
     "mkdocs>=1.6,<2",
-    "mkdocs-material>=9.7,<10",
     "mypy>=1.10,<3",
     "pre-commit>=4,<5",
     "pytest>=8.2,<10",
@@ -127,9 +96,6 @@ select = [
     "T20",   # flake8-print
     "UP",    # pyupgrade (for deprecated Python syntax/types)
 ]
-ignore = [
-    "ANN401", # Dynamic Any-Annotations allowed
-]
 extend-select = ["TID252"]
 
 [tool.ruff.lint.flake8-tidy-imports]
@@ -146,16 +112,11 @@ max-statements = 50
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = [
-    "ANN",
     "DTZ",
     "PLR2004",
     "S101",
     "SLF001",
     "T201",
-]
-"**/runtime/cli.py" = ["T201"]
-"__init__.py" = [
-    "F401",
 ]
 
 [tool.ruff.format]
@@ -166,28 +127,21 @@ line-ending = "lf"
 docstring-code-format = true
 
 [tool.mypy]
-plugins = ["pydantic.mypy"]
 python_version = "3.12"
 strict = true
 warn_unreachable = true
 mypy_path = "src"
 explicit_package_bases = true
 
-[tool.pydantic-mypy]
-init_typed = true
-init_forbid_extra = true
-warn_required_dynamic_aliases = true
-
 [tool.pytest.ini_options]
-addopts = '-ra --strict-markers --strict-config -m "not benchmark"'
-markers = ["benchmark: isolated performance workloads (opt-in)"]
+addopts = "-ra --strict-markers --strict-config"
 testpaths = ["tests"]
 
 [tool.coverage.run]
 branch = true
-source = ["chooong.datasift"]
+source = ["chooong.datamorph"]
 
 [tool.coverage.report]
 fail_under = 80
 show_missing = true
-exclude_also = ["if TYPE_CHECKING:", "if __name__ == .__main__.:"]
+exclude_also = ["if TYPE_CHECKING:"]

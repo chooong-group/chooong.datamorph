@@ -1,5 +1,5 @@
 name: Feature request
-description: Explain a concrete extraction or integration problem
+description: Explain a concrete package or development problem
 body:
   - type: textarea
     id: problem
@@ -11,6 +11,6 @@ body:
     id: proposal
     attributes:
       label: Proposed behavior and contract impact
-      description: Use synthetic examples. Explain how existing masks and API callers should behave.
+      description: Use synthetic examples. Explain the intended behavior and scope.
     validations:
       required: true
