@@ -1,4 +1,4 @@
-"""DataMorph's public Parquet pipeline API and native Rust module."""
+"""DataMorph's public pipeline API and native Rust module."""
 
 from chooong.datamorph import rust
 from chooong.datamorph._config import PipelineConfig

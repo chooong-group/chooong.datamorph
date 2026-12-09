@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "chooong.datamorph"
 version = "0.1.0"
-description = "Local Parquet pipelines with lazy Polars expressions"
+description = "Local CSV, NDJSON and Parquet pipelines with lazy Polars expressions"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
@@ -48,6 +48,7 @@ locked = true
 include = [
     {path = "benchmarks/**/*.py", format = "sdist"},
     {path = "tests/**/*.py", format = "sdist"},
+    {path = "tests/fixtures/formats/*", format = "sdist"},
     {path = "docs/**/*.md", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},
     {path = "rust-toolchain.toml", format = "sdist"},
