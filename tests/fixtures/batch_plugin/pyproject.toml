@@ -6,6 +6,7 @@ build-backend = "uv_build"
 name = "datamorph-batch-example"
 version = "0.1.0"
 description = "External increment plugin for DataMorph wheel integration tests"
+readme = {text = "Reference batch plugin for checked Int64 increment in DataMorph.", content-type = "text/plain"}
 requires-python = ">=3.12,<3.15"
 dependencies = ["chooong.datamorph==0.1.0", "polars>=1.44,<2", "pydantic>=2.12,<3"]
 license = "Apache-2.0"
