@@ -16,7 +16,6 @@ from chooong.datamorph.plugins import (
     PluginBackend,
     PluginKind,
     PluginManifest,
-    PluginRegistry,
 )
 
 _VALUE: Final = "value"
@@ -91,9 +90,7 @@ def _string_expression[Params: _Params](
     )
 
 
-BUILTIN_REGISTRY: Final = PluginRegistry(
-    (
-        _string_expression("core.text.strip", _StripParams, _strip),
-        _string_expression("core.cast", _CastParams, _cast, emits_issues=True),
-    )
+CORE_PLUGINS: Final = (
+    _string_expression("core.text.strip", _StripParams, _strip),
+    _string_expression("core.cast", _CastParams, _cast, emits_issues=True),
 )

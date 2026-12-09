@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from collections.abc import Iterator, Mapping
@@ -17,12 +18,12 @@ import polars.selectors as cs
 from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
-from chooong.datamorph._builtins import BUILTIN_REGISTRY
 from chooong.datamorph._config import PipelineConfig
 from chooong.datamorph.plugins import (
     ExpressionResult,
     IssueRule,
     PluginBackend,
+    PluginExecutionError,
     PluginRegistry,
     ResolvedExpression,
     Step,
@@ -30,6 +31,7 @@ from chooong.datamorph.plugins import (
 )
 
 _ROW_GROUP_SIZE: Final = 8_192
+_DEFAULT_REGISTRY: Final = PluginRegistry.with_core()
 
 
 class PipelineAbort(RuntimeError):
@@ -84,7 +86,7 @@ class _SourceVersion:
         return cls(info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _check_paths(source: Path, target: Path) -> _SourceVersion:
+def _check_paths(source: Path, target: Path, *, require_absent: bool = False) -> _SourceVersion:
     source_stat = source.stat()
     if not stat.S_ISREG(source_stat.st_mode):
         raise ValueError(f"source must be a regular Parquet file: {source}")
@@ -93,12 +95,13 @@ def _check_paths(source: Path, target: Path) -> _SourceVersion:
     try:
         target_stat = target.stat()
     except FileNotFoundError:
-        pass
-    else:
-        if os.path.samestat(source_stat, target_stat):
-            raise ValueError("source and sink must designate different files")
-        if not stat.S_ISREG(target_stat.st_mode):
-            raise ValueError(f"sink must be a regular Parquet file: {target}")
+        target_stat = None
+    if target_stat is not None and os.path.samestat(source_stat, target_stat):
+        raise ValueError("source and sink must designate different files")
+    if require_absent and (target_stat is not None or target.is_symlink()):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), target)
+    if target_stat is not None and not stat.S_ISREG(target_stat.st_mode):
+        raise ValueError(f"sink must be a regular Parquet file: {target}")
     return _SourceVersion.from_stat(source_stat)
 
 
@@ -129,7 +132,7 @@ class ExecutionPlan:
 
     def run(self) -> ExecutionReport:
         """Stream to a private file and publish only after validation succeeds."""
-        self._check_source()
+        self._check_source(require_absent=not self.overwrite)
         with TemporaryDirectory(prefix=".datamorph-", dir=self.output_file.parent) as directory:
             staged = Path(directory) / "output.parquet"
             rows = self._write_checked(staged)
@@ -150,9 +153,10 @@ class ExecutionPlan:
             error_file=None,
         )
 
-    def _check_source(self) -> None:
+    def _check_source(self, *, require_absent: bool = False) -> None:
         # Polars caches the Parquet metadata read during schema collection.
-        if _check_paths(self.source_file, self.output_file) != self._source_version:
+        version = _check_paths(self.source_file, self.output_file, require_absent=require_absent)
+        if version != self._source_version:
             raise RuntimeError(f"source changed after compile; recompile: {self.source_file}")
 
     def _write_checked(self, staged: Path) -> int:
@@ -190,9 +194,15 @@ class ExecutionPlan:
 
     def _staging_name(self, args: FileProviderArgs, filename: str) -> str:
         # The callback sees only file metadata and a single native partition key.
-        issue: int = args.partition_keys.item()
-        if issue:
-            raise self._issues[issue - 1].abort()
+        code: int = args.partition_keys.item()
+        if code > len(self._issues):
+            issue = self._issues[code - len(self._issues) - 1]
+            raise PluginExecutionError(
+                f"step {issue.step_id!r}, plugin {issue.plugin_id!r}: "
+                f"issue {issue.rule.code!r} produced a null mask value"
+            )
+        if code:
+            raise self._issues[code - 1].abort()
         if args.index_in_partition != 0:
             raise RuntimeError("Parquet sink attempted to split the output")
         return filename
@@ -216,7 +226,12 @@ def _project_output(
         return frame.select(output)
     # One native UInt64 partition key per row. Only the valid partition can
     # open a writer, so validation stays in the same backpressured sink path.
+    # Check all null masks before considering any true mask on the same row.
     code = pl.coalesce(
+        *(
+            pl.when(pl.col(issue.alias).is_null()).then(pl.lit(index, dtype=pl.UInt64))
+            for index, issue in enumerate(issues, start=len(issues) + 1)
+        ),
         *(
             pl.when(pl.col(issue.alias)).then(pl.lit(index, dtype=pl.UInt64))
             for index, issue in enumerate(issues, start=1)
@@ -270,7 +285,7 @@ def _compile_step(
 @dataclass(frozen=True, slots=True)
 class Pipeline:
     config: PipelineConfig
-    registry: PluginRegistry = BUILTIN_REGISTRY
+    registry: PluginRegistry = _DEFAULT_REGISTRY
 
     def compile(self) -> ExecutionPlan:
         """Resolve the steps and check the schema using Parquet metadata."""

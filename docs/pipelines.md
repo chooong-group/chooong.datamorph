@@ -68,20 +68,27 @@ removed on failure, and an existing destination remains intact.
 The destination directory must exist. Publication uses an atomic hard link
 when `overwrite` is false and an atomic replacement when it is true. The
 default is false. Concurrent runs targeting a free name in that mode have one
-winner, and the other runs raise `FileExistsError`. The source and destination
-must designate different files, including through symbolic and hard links.
-Relative paths are resolved from the working directory at compilation.
+winner, and the other runs raise `FileExistsError`. Each run checks the name
+before staging and raises the same error for an occupied path, including a
+dangling symbolic link. The source and destination must designate different
+files, including through symbolic and hard links. Relative paths are resolved
+from the working directory at compilation.
 
-The default registry contains the two built-in expressions. A host may supply
-its own `PluginRegistry` through `Pipeline(config, registry=registry)`. It
-replaces the default registry. The engine executes row-preserving, streamable
-Polars expressions.
+The default registry contains the two built-in expressions. To use Core
+expressions alongside approved extensions, build a registry with
+`PluginRegistry.with_core(allowed_external_ids={"example.quantity"})` and pass
+it to `Pipeline(config, registry=registry)`. An explicitly supplied registry
+defines the whole plugin set. The engine executes row-preserving, streamable
+Polars expressions. See the [plugin API](plugins.md) for entry point discovery
+and issue mask behavior.
 
 ## Row counts and large inputs
 
 The native Parquet sink counts the rows it writes. Issue masks form a native
 validation key in the same streaming query. The sink opens an output file
-only for valid rows and aborts when it encounters a failing key. Validation
+only for valid rows and aborts when it encounters a failing key. An unresolved
+`null` mask raises `PluginExecutionError` with the step, plugin and rule code.
+Within a row, this takes priority over a rule that returns `true`. Validation
 and counting use the same scan as writing.
 
 Enable the `big-index` extra for files above the default Polars limit of

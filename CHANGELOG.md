@@ -13,3 +13,9 @@
 - JSON-configured streaming Parquet pipelines with `core.text.strip` and
   `core.cast`, strict-cast errors, atomic publication and execution reports.
 - Optional `big-index` extra for the 64-bit Polars runtime.
+- `PluginRegistry.with_core()` combines built-in plugins and host-approved entry points.
+
+### Fixed
+
+- Runs with `overwrite=False` reject occupied output paths before staging.
+- Null issue masks raise a plugin contract error with step, plugin and rule context.

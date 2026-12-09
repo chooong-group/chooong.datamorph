@@ -53,7 +53,7 @@ class PluginRegistrationError(ValueError):
 
 
 class PluginExecutionError(RuntimeError):
-    """Plugin code failed or violated its result contract while building the plan."""
+    """Plugin code failed or violated its result contract."""
 
 
 def _context(step_id: object, plugin: object) -> str:
@@ -441,6 +441,13 @@ class PluginRegistry:
             registered[entry.name] = _register(candidate_object, entry.name)
 
         object.__setattr__(self, "_plugins", MappingProxyType(registered))
+
+    @classmethod
+    def with_core(cls, *, allowed_external_ids: Iterable[str] = ()) -> Self:
+        """Build a snapshot of Core plugins and explicitly approved entry points."""
+        from chooong.datamorph._builtins import CORE_PLUGINS
+
+        return cls(CORE_PLUGINS, allowed_external_ids=allowed_external_ids)
 
     @property
     def plugin_ids(self) -> tuple[str, ...]:

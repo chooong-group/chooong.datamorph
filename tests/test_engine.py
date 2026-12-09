@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
 from typing import Literal
+from unittest.mock import Mock
 
 import polars as pl
 import pytest
@@ -239,6 +240,38 @@ def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.Monke
     assert set(tmp_path.iterdir()) == {*sources, sink}
 
 
+@pytest.mark.parametrize("dangling", [False, True], ids=["file", "dangling-symlink"])
+def test_occupied_target_fails_before_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dangling: bool
+) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": [" 1 "]}).write_parquet(source)
+    plan = Pipeline(config(source, sink)).compile()
+    missing = tmp_path / "missing.parquet"
+    if dangling:
+        try:
+            sink.symlink_to(missing)
+        except (NotImplementedError, PermissionError):
+            pytest.skip("symlink creation is unavailable")
+    else:
+        sink.write_bytes(b"existing target")
+
+    stage = Mock(side_effect=AssertionError("staging must not start"))
+    write = Mock(side_effect=AssertionError("writing must not start"))
+    monkeypatch.setattr("chooong.datamorph._engine.TemporaryDirectory", stage)
+    monkeypatch.setattr(ExecutionPlan, "_write_checked", write)
+    with pytest.raises(FileExistsError) as error:
+        plan.run()
+    assert error.value.filename == sink
+    stage.assert_not_called()
+    write.assert_not_called()
+    if dangling:
+        assert sink.readlink() == missing
+        assert not missing.exists()
+    else:
+        assert sink.read_bytes() == b"existing target"
+
+
 def test_parallel_valid_and_invalid_plans_are_isolated(tmp_path: Path) -> None:
     good, bad = tmp_path / "good.parquet", tmp_path / "bad.parquet"
     target, rejected = tmp_path / "target.parquet", tmp_path / "rejected.parquet"
@@ -345,3 +378,59 @@ def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None
         with pytest.raises(StepValidationError, match="requires a row-preserving"):
             pipeline.compile()
     assert not sink.exists()
+
+
+@pytest.mark.parametrize(
+    ("also_true", "resolve_null"),
+    [(False, False), (True, False), (False, True)],
+    ids=["null-mask", "true-and-null", "explicitly-resolved"],
+)
+def test_nullable_external_issue_mask(tmp_path: Path, also_true: bool, resolve_null: bool) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": [1, None]}).write_parquet(source, row_group_size=1)
+    pl.DataFrame({"old": [9]}).write_parquet(sink)
+    before = sink.read_bytes()
+
+    class Params(BaseModel):
+        pass
+
+    def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
+        value = inputs["amount"]
+        mask = value < 0
+        if resolve_null:
+            mask = mask.fill_null(False)
+        nullable = IssueRule(mask, "NEGATIVE", "Quantity below zero")
+        # Put the true rule first to check that it cannot conceal a later null.
+        issues = (IssueRule(value.is_null(), "MISSING", "Quantity absent"), nullable)
+        return ExpressionResult(value.fill_null(0) + 1, issues if also_true else (nullable,))
+
+    custom = ExpressionPlugin(
+        PluginManifest(
+            name="test.nullable",
+            api_version=PLUGIN_API_VERSION,
+            kind=PluginKind.EXPRESSION,
+            backend=PluginBackend.POLARS,
+            params_model=Params,
+            input_roles=("amount",),
+            streamable=True,
+            deterministic=True,
+            row_preserving=True,
+            emits_issues=True,
+        ),
+        build,
+    )
+    raw = config(source, sink, overwrite=True).model_dump()
+    raw["steps"] = (
+        Step(id="check", plugin="test.nullable", inputs={"amount": "menge"}, output="menge"),
+    )
+    plan = Pipeline(PipelineConfig.model_validate(raw), PluginRegistry([custom])).compile()
+    if resolve_null:
+        assert plan.run().output_rows == 2
+        assert pl.read_parquet(sink)["menge"].to_list() == [2, 1]
+    else:
+        with pytest.raises(
+            PluginExecutionError, match=r"'check'.*'test.nullable'.*'NEGATIVE'.*null"
+        ):
+            plan.run()
+        assert sink.read_bytes() == before
+    assert set(tmp_path.iterdir()) == {source, sink}

@@ -4,6 +4,8 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from importlib.metadata import EntryPoint
+from pathlib import Path
+from sys import modules
 from types import ModuleType
 from typing import cast
 
@@ -11,6 +13,7 @@ import polars as pl
 import pytest
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import (
     ENTRY_POINT_GROUP,
     PLUGIN_API_VERSION,
@@ -345,8 +348,6 @@ def test_pipeline_wrong_result_preserves_contract_error() -> None:
 
 @pytest.fixture
 def entry_points_fixture(monkeypatch: pytest.MonkeyPatch) -> tuple[list[EntryPoint], list[str]]:
-    from sys import modules
-
     entries: list[EntryPoint] = []
     calls: list[str] = []
     module = ModuleType("_datamorph_test_plugin")
@@ -390,6 +391,86 @@ def test_discovery_only_loads_approved_entry_and_owns_allowlist(
     assert resolved.manifest.streamable
     assert resolved.manifest.row_preserving
     assert evaluate(registry, Step.model_validate_json(STEP_JSON))["qty"] == [5, 0, None]
+
+
+def test_pipeline_combines_core_and_approved_plugin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    entry_points_fixture: tuple[list[EntryPoint], list[str]],
+) -> None:
+    entries, calls = entry_points_fixture
+
+    class PrefixParams(BaseModel):
+        prefix: str
+
+    def strip_prefix(inputs: Mapping[str, pl.Expr], params: PrefixParams) -> ExpressionResult:
+        return ExpressionResult(inputs["value"].str.strip_prefix(params.prefix))
+
+    name = "example.strip_prefix"
+    plugin = ExpressionPlugin(
+        PluginManifest(
+            name=name,
+            api_version=PLUGIN_API_VERSION,
+            kind=PluginKind.EXPRESSION,
+            backend=PluginBackend.POLARS,
+            params_model=PrefixParams,
+            input_roles=("value",),
+            streamable=True,
+            deterministic=True,
+            row_preserving=True,
+            emits_issues=False,
+        ),
+        strip_prefix,
+    )
+    monkeypatch.setattr(modules["_datamorph_test_plugin"], "plugin", plugin)
+    entries.extend([entry(name), entry("blocked", "missing:plugin")])
+    registry = PluginRegistry.with_core(allowed_external_ids={name})
+    assert calls == [name]
+    assert registry.plugin_ids == ("core.cast", "core.text.strip", name)
+
+    source, target = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"qty": [" qty:42 "]}).write_parquet(source)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": source},
+            "steps": [
+                {
+                    "id": "trim",
+                    "plugin": "core.text.strip",
+                    "inputs": {"value": "qty"},
+                    "output": "qty",
+                },
+                {
+                    "id": "prefix",
+                    "plugin": name,
+                    "inputs": {"value": "qty"},
+                    "output": "qty",
+                    "params": {"prefix": "qty:"},
+                },
+                {
+                    "id": "parse",
+                    "plugin": "core.cast",
+                    "inputs": {"value": "qty"},
+                    "output": "qty",
+                    "params": {"dtype": "Int64"},
+                },
+            ],
+            "sink": {"format": "parquet", "path": target},
+        }
+    )
+    assert Pipeline(config, registry=registry).compile().run().output_rows == 1
+    assert pl.read_parquet(target).equals(pl.DataFrame({"qty": [42]}, schema={"qty": pl.Int64}))
+
+
+def test_core_id_collision_rejected_before_any_load(
+    entry_points_fixture: tuple[list[EntryPoint], list[str]],
+) -> None:
+    entries, calls = entry_points_fixture
+    entries.extend([entry(QUANTITY_ID), entry("core.cast", "missing:plugin")])
+    with pytest.raises(PluginRegistrationError, match=r"core\.cast.*duplicate"):
+        PluginRegistry.with_core(allowed_external_ids={QUANTITY_ID, "core.cast"})
+    assert calls == []
 
 
 @pytest.mark.parametrize("reverse", [False, True])
