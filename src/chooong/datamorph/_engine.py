@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import errno
-import hashlib
 import os
 import stat
-import unicodedata
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -22,6 +20,7 @@ from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
 from chooong.datamorph._config import PipelineConfig, _Action, _ErrorFormat
+from chooong.datamorph._publication import _missing_names_alias, _publication_lock
 from chooong.datamorph._reject import (
     ROW_GROUP_SIZE,
     _BoundIssue,
@@ -100,7 +99,7 @@ def _stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result | None:
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    if first.resolve() == second.resolve():
+    if os.fspath(first.resolve()) == os.fspath(second.resolve()):
         return True
     before, after = _stat(first), _stat(second)
     return before is not None and after is not None and os.path.samestat(before, after)
@@ -131,19 +130,10 @@ class _Destination:
             # A free name always uses no-clobber, even if overwrite was enabled.
             os.link(staged, self.path)
             return
-        name = unicodedata.normalize("NFC", self.path.name).casefold()
-        token = hashlib.sha256(os.fsencode(name)).hexdigest()
-        lock = self.path.with_name(f".datamorph-publish-{token}")
-        try:
-            lock.mkdir()
-        except FileExistsError:
-            raise _occupied(self.path) from None
-        try:
+        with _publication_lock(self.path.parent):
             if self.snapshot() != expected:
                 raise _occupied(self.path)
             staged.replace(self.path)
-        finally:
-            lock.rmdir()
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,18 +174,20 @@ class ExecutionPlan:
     _error: _ErrorTarget | None = field(repr=False)
 
     def explain(self) -> str:
-        """Describe the optimized plan without running a sink."""
+        """Describe the planned execution without running a sink."""
         steps = "\n".join(f"  {step.id}: {step.plugin} -> {step.output}" for step in self._steps)
-        mode = "abort on issue" if self._reject is None else "reject rows at issue checkpoints"
-        error = ""
-        if self._error is not None:
-            error = f"Error sink ({self._error.format}): {self._error.destination.path}\n"
+        header = f"Parquet scan: {self.source_file}\nSteps:\n{steps or '  (none)'}\n"
+        if self._reject is not None:
+            diagnostics = (
+                _Diagnostics(self._error.destination.path, self._error.format)
+                if self._error is not None
+                else None
+            )
+            logical_io = self._reject.explain(self.output_file, diagnostics)
+            return f"{header}Mode: Polars streaming, reject rows at issue checkpoints\n{logical_io}"
         return (
-            f"Parquet scan: {self.source_file}\n"
-            f"Steps:\n{steps or '  (none)'}\n"
-            f"Mode: Polars streaming, {mode}\n"
+            f"{header}Mode: Polars streaming, abort on issue\n"
             f"Parquet sink: {self.output_file} (overwrite={self.overwrite})\n"
-            f"{error}"
             f"{self._checked.explain(engine='streaming')}"
         )
 
@@ -208,6 +200,7 @@ class ExecutionPlan:
         error = self._error.destination if self._error is not None else None
         if error is not None:
             error.check(require_absent=True)
+            self._check_missing_names(output.path, error.path)
         error_version = error.snapshot() if error is not None and error.overwrite else None
         with ExitStack() as stack:
             staged = self._stage(stack, self.output_file.parent) / "output.parquet"
@@ -226,6 +219,16 @@ class ExecutionPlan:
                 except OSError as exc:
                     raise PartialPublicationError(self.output_file, error.path) from exc
         return report
+
+    @staticmethod
+    def _check_missing_names(output: Path, error: Path) -> None:
+        if (
+            _stat(output, follow_symlinks=False) is None
+            and _stat(error, follow_symlinks=False) is None
+            and _same_file(output.parent, error.parent)
+            and _missing_names_alias(output.parent, output.name, error.name)
+        ):
+            raise ValueError("source, result and error sink must designate different files")
 
     @staticmethod
     def _stage(stack: ExitStack, parent: Path) -> Path:
@@ -425,6 +428,7 @@ class Pipeline:
             resolved = self._resolve(step, schema)
             result = resolved.build()
             compiled = _CompiledStep(
+                step.id,
                 result.value.alias(resolved.output),
                 tuple(
                     _BoundIssue(

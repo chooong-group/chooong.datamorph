@@ -84,6 +84,12 @@ jobs:
             uv pip check --python "$test_python"
             (cd "$RUNNER_TEMP" && "$test_python" -I -c "from chooong.datamorph import Pipeline, PipelineConfig; from chooong.datamorph.plugins import PluginRegistry, Step; import chooong.datamorph.rust")
           done
+      - name: Test Windows publication and path handling
+        if: runner.os == 'Windows'
+        run: |
+          test_python="$RUNNER_TEMP/wheel-3.13/Scripts/python.exe"
+          uv pip install --python "$test_python" 'pytest>=8.2,<10'
+          "$test_python" -I -m pytest -q -s tests/test_reject.py +            -k 'overwrite_lock_across_processes or free_case_variant_targets'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}

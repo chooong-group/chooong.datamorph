@@ -1,13 +1,16 @@
 import errno
 import json
 import os
+import sys
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
 from typing import Literal
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import polars as pl
 import pytest
@@ -20,7 +23,9 @@ from chooong.datamorph import (
     PartialPublicationError,
     Pipeline,
     PipelineConfig,
+    _engine,
 )
+from chooong.datamorph._publication import _publication_lock
 from chooong.datamorph._reject import _Diagnostics
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
@@ -34,6 +39,11 @@ from chooong.datamorph.plugins import (
     PluginRegistry,
     StepValidationError,
 )
+
+if sys.platform == "win32":
+    from multiprocessing.connection import PipeConnection as _Pipe
+else:
+    from multiprocessing.connection import Connection as _Pipe
 
 
 class _Params(BaseModel):
@@ -437,3 +447,154 @@ def test_reject_checks_lineage_at_compile(tmp_path: Path) -> None:
     _input(source, [0, 1])
     with pytest.raises(StepValidationError, match="row_preserving=False"):
         _pipeline(source, output, registry=_registry(row_preserving=False)).compile()
+
+
+@pytest.mark.parametrize("with_errors", [False, True])
+def test_explain_reject_reports_checkpoint_io_without_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_errors: bool
+) -> None:
+    source, output = tmp_path / "input.parquet", tmp_path / "out.parquet"
+    error = tmp_path / "errors.ndjson" if with_errors else None
+    _input(source, [0, 1, 2, 3, 4])
+    plan = _pipeline(source, output, error).compile()
+    execute = Mock(side_effect=AssertionError("explain must not execute a Polars query"))
+    for method in ("collect", "sink_parquet", "sink_ndjson"):
+        monkeypatch.setattr(pl.LazyFrame, method, execute)
+    explanation = plan.explain()
+    assert f"Parquet scan: {source}" in explanation
+    assert "Planned logical I/O" in explanation
+    assert f"Write Parquet result sink {output}" in explanation
+    for number, step in enumerate(("A", "B")):
+        name = f"step-{number}.parquet"
+        assert f"Evaluate step {step!r}" in explanation
+        assert f"Write Parquet checkpoint {name}" in explanation
+        assert f"Read {name} for counts and null-mask validation" in explanation
+        assert f"Read {name} for valid rows" in explanation
+        assert (f"Read {name} for diagnostics" in explanation) is with_errors
+        assert (f"Write Parquet error fragment step-{number}-errors.parquet" in explanation) is (
+            with_errors
+        )
+    assert ("Read and concatenate Parquet error fragments" in explanation) is with_errors
+    assert ("Write ndjson error sink" in explanation) is with_errors
+    execute.assert_not_called()
+    assert set(tmp_path.iterdir()) == {source}
+
+
+def test_free_case_variant_targets_follow_directory_semantics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "in.parquet"
+    output, error = tmp_path / "Result.parquet", tmp_path / "result.parquet"
+    _input(source, [0, 1, 2, 3, 4])
+    marker = tmp_path / "CaseProbe"
+    marker.touch()
+    case_insensitive = (tmp_path / "caseprobe").exists()
+    marker.unlink()
+    print(f"Test directory case-insensitive: {case_insensitive}")
+
+    assert not output.exists()
+    assert not error.exists()
+    plan = _pipeline(source, output, error).compile()
+    plan.explain()
+    assert set(tmp_path.iterdir()) == {source}
+    if case_insensitive:
+        stage = Mock(side_effect=AssertionError("staging must not start"))
+        monkeypatch.setattr(ExecutionPlan, "_stage", stage)
+        with pytest.raises(ValueError, match="source, result and error sink"):
+            plan.run()
+        stage.assert_not_called()
+        assert not output.exists()
+        assert not error.exists()
+        assert set(tmp_path.iterdir()) == {source}
+    else:
+        report = plan.run()
+        assert report.error_file == error
+        assert pl.read_parquet(output)["id"].to_list() == [0, 2, 4]
+        assert _keys(_read_events(error)) == Counter([(1, "A", "X"), (1, "A", "Y"), (3, "B", "X")])
+        assert not output.samefile(error)
+
+
+def _publish_child(source: Path, output: Path, channel: _Pipe, *, hold: bool) -> None:
+    # These hooks fire around the real platform lock. Path.replace is only
+    # entered after the lock and version check have succeeded.
+    replace = Path.replace
+
+    def pause_replace(staged: Path, target: Path) -> Path:
+        channel.send("acquired")
+        if not channel.poll(20) or channel.recv() != "publish":
+            raise RuntimeError("parent did not permit publication")
+        return replace(staged, target)
+
+    @contextmanager
+    def competing_lock(directory: Path) -> Iterator[None]:
+        channel.send("trying")
+        with _publication_lock(directory):
+            yield
+
+    hook = (
+        patch.object(Path, "replace", pause_replace)
+        if hold
+        else patch.object(_engine, "_publication_lock", competing_lock)
+    )
+    with channel, hook:
+        try:
+            _pipeline(source, output, overwrite=True).compile().run()
+        except FileExistsError:
+            channel.send("conflict")
+        else:
+            channel.send("published")
+
+
+def _receive(channel: _Pipe, expected: str) -> None:
+    assert channel.poll(30), f"child did not signal {expected!r}"
+    assert channel.recv() == expected
+
+
+@pytest.mark.parametrize("kill_writer", [False, True], ids=["live-conflict", "hard-kill"])
+def test_overwrite_lock_across_processes(tmp_path: Path, kill_writer: bool) -> None:
+    first, second, output = (
+        tmp_path / name for name in ("first.parquet", "second.parquet", "out.parquet")
+    )
+    _input(first, [0])
+    _input(second, [2])
+    original = b"existing output"
+    output.write_bytes(original)
+    context = get_context("spawn")
+    owner_parent, owner_child = context.Pipe()
+    other_parent, other_child = context.Pipe()
+    owner = context.Process(
+        target=_publish_child, args=(first, output, owner_child), kwargs={"hold": True}
+    )
+    other = context.Process(
+        target=_publish_child, args=(second, output, other_child), kwargs={"hold": False}
+    )
+    with owner_parent, owner_child, other_parent, other_child:
+        owner.start()
+        owner_child.close()
+        try:
+            _receive(owner_parent, "acquired")
+            assert output.read_bytes() == original
+            if kill_writer:
+                owner.kill()
+                owner.join(10)
+                assert owner.exitcode not in (0, None)
+            other.start()
+            other_child.close()
+            _receive(other_parent, "trying")
+            if kill_writer:
+                _receive(other_parent, "published")
+            else:
+                assert output.read_bytes() == original
+                owner_parent.send("publish")
+                _receive(owner_parent, "published")
+                _receive(other_parent, "conflict")
+            other.join(10)
+            assert other.exitcode == 0
+        finally:
+            for process in (owner, other):
+                if process.is_alive():
+                    process.kill()
+                if process.pid is not None:
+                    process.join(10)
+                process.close()
+    assert pl.read_parquet(output)["id"].to_list() == ([2] if kill_writer else [0])

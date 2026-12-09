@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 from typing import Final
 
@@ -63,6 +65,7 @@ class _BoundIssue:
 
 @dataclass(frozen=True, slots=True)
 class _CompiledStep:
+    id: str
     value: pl.Expr
     issues: tuple[_BoundIssue, ...]
 
@@ -174,6 +177,20 @@ class _Checkpoint:
         )
 
 
+class _DiagnosticRoute(Enum):
+    DISABLED = auto()
+    EMPTY = auto()
+    DIRECT = auto()
+    FRAGMENTS = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class _RejectStage:
+    step: _CompiledStep
+    checkpoint: str | None = None
+    fragment: str | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class _RejectPlan:
     source: pl.LazyFrame
@@ -181,18 +198,64 @@ class _RejectPlan:
     index: str
     output_columns: tuple[str, ...]
 
+    def _stages(self) -> Iterator[_RejectStage]:
+        for number, step in enumerate(self.steps):
+            if step.issues:
+                yield _RejectStage(step, f"step-{number}.parquet", f"step-{number}-errors.parquet")
+            else:
+                yield _RejectStage(step)
+
+    def _diagnostic_route(self, *, enabled: bool) -> _DiagnosticRoute:
+        if not enabled:
+            return _DiagnosticRoute.DISABLED
+        checkpoints = sum(bool(step.issues) for step in self.steps)
+        if checkpoints == 0:
+            return _DiagnosticRoute.EMPTY
+        if checkpoints == 1:
+            return _DiagnosticRoute.DIRECT
+        return _DiagnosticRoute.FRAGMENTS
+
+    def explain(self, output: Path, diagnostics: _Diagnostics | None) -> str:
+        route = self._diagnostic_route(enabled=diagnostics is not None)
+        lines = ["Planned logical I/O (physical device traffic is measured separately)"]
+        for stage in self._stages():
+            lines.append(f"  Evaluate step {stage.step.id!r}")
+            if stage.checkpoint is not None:
+                lines.extend(
+                    (
+                        f"    Write Parquet checkpoint {stage.checkpoint}",
+                        f"    Read {stage.checkpoint} for counts and null-mask validation",
+                    )
+                )
+                if route in (_DiagnosticRoute.DIRECT, _DiagnosticRoute.FRAGMENTS):
+                    lines.append(f"    Read {stage.checkpoint} for diagnostics")
+                if route is _DiagnosticRoute.FRAGMENTS:
+                    lines.append(f"    Write Parquet error fragment {stage.fragment}")
+                elif route is _DiagnosticRoute.DIRECT and diagnostics is not None:
+                    lines.append(f"    Write {diagnostics.format} error sink {diagnostics.path}")
+                lines.append(f"    Read {stage.checkpoint} for valid rows")
+        lines.append(f"  Write Parquet result sink {output}")
+        if diagnostics is not None and route is not _DiagnosticRoute.DIRECT:
+            if route is _DiagnosticRoute.FRAGMENTS:
+                lines.append("  Read and concatenate Parquet error fragments")
+            elif route is _DiagnosticRoute.EMPTY:
+                lines.append("  Create empty diagnostic records with the error schema")
+            lines.append(f"  Write {diagnostics.format} error sink {diagnostics.path}")
+        return "\n".join(lines)
+
     def write(self, output: Path, diagnostics: _Diagnostics | None) -> _Rejections:
         frame = self.source
-        total_checkpoints = sum(bool(step.issues) for step in self.steps)
+        route = self._diagnostic_route(enabled=diagnostics is not None)
         checkpoint_path: Path | None = None
         fragments: list[Path] = []
         by_code: Counter[str] = Counter()
         rejected_rows = 0
-        for number, step in enumerate(self.steps):
+        for stage in self._stages():
+            step = stage.step
             frame = step.apply(frame)
-            if not step.issues:
+            if stage.checkpoint is None:
                 continue
-            path = output.parent / f"step-{number}.parquet"
+            path = output.parent / stage.checkpoint
             _write_parquet(frame, path)
             if checkpoint_path is not None:
                 checkpoint_path.unlink()
@@ -201,10 +264,10 @@ class _RejectPlan:
             rejected_rows += checkpoint.count(by_code)
             if diagnostics is not None:
                 events = checkpoint.events(self.index)
-                if total_checkpoints == 1:
+                if route is _DiagnosticRoute.DIRECT:
                     diagnostics.write(events)
-                else:
-                    fragment = diagnostics.path.parent / f"step-{number}-errors.parquet"
+                elif stage.fragment is not None:
+                    fragment = diagnostics.path.parent / stage.fragment
                     _write_parquet(events, fragment)
                     fragments.append(fragment)
             frame = checkpoint.valid()
@@ -212,9 +275,8 @@ class _RejectPlan:
         rows = _write_parquet(frame.select(cs.by_name(*self.output_columns)), output)
         if checkpoint_path is not None:
             checkpoint_path.unlink()
-        if diagnostics is not None and total_checkpoints != 1:
-            if fragments:
-                diagnostics.write(pl.concat([_scan(path) for path in fragments], parallel=False))
-            else:
-                diagnostics.write(pl.LazyFrame(schema=_ERROR_SCHEMA))
+        if diagnostics is not None and route is _DiagnosticRoute.FRAGMENTS:
+            diagnostics.write(pl.concat([_scan(path) for path in fragments], parallel=False))
+        elif diagnostics is not None and route is _DiagnosticRoute.EMPTY:
+            diagnostics.write(pl.LazyFrame(schema=_ERROR_SCHEMA))
         return _Rejections(rows, rejected_rows, by_code)

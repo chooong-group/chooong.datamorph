@@ -130,13 +130,18 @@ supplies its input value. The error file is created with mode `0600` on POSIX.
 Destination directories must exist. Relative paths resolve from the working
 directory at compilation. The source, result and error sink must designate
 distinct files, including through symbolic and hard links.
+When both targets are free in the same directory, `run()` probes the
+filesystem's filename matching in a temporary location before staging.
+`compile()` and `explain()` create no files.
 
 Each target has its own `overwrite` setting and defaults to false. An occupied
 target, including a dangling symbolic link, causes `FileExistsError` before
 staging when overwrite is disabled. Publication to a free name uses an
 atomic hard link. With overwrite enabled, an existing target can be replaced
 atomically if its version still matches the one seen at the start of the run.
-Concurrent DataMorph publishers serialize that version check and replacement.
+Concurrent DataMorph publishers in the same destination directory serialize
+the version check and replacement with an OS-managed lock. The operating
+system releases ownership when the writer exits, including after a hard kill.
 
 The engine writes both artifacts to private files before publishing either
 one, then publishes the result first. Each path is published independently.
@@ -163,6 +168,12 @@ per step when a diagnostic sink is configured. The final diagnostic writer
 streams those fragments into one file. Plan the disk budget for these files
 as well as the staged outputs and any existing destinations. The data and
 diagnostic records travel through native Polars batches.
+
+`explain()` lists the planned source scan, checkpoint writers, readers for
+counting and valid rows, and any diagnostic readers, fragments and sinks.
+These are logical I/O operations. Physical device I/O depends on projection,
+predicate pushdown, caching and the filesystem. The benchmark reports device
+measurements separately.
 
 Enable the `big-index` extra for files above the default Polars limit of
 2³²−1 rows. This selects the 64-bit index and writer counters before the

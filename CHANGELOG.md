@@ -24,3 +24,6 @@
 
 - Runs with `overwrite=False` reject occupied output paths before staging.
 - Null issue masks raise a plugin contract error with step, plugin and rule context.
+- Interrupted overwrites release their publication lock on process exit.
+- Reject runs check whether two free sink names alias on the destination
+  filesystem before staging. Their explanations show checkpoint and diagnostic I/O.
