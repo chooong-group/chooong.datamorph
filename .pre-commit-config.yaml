@@ -3,27 +3,27 @@ repos:
     hooks:
       - id: ruff-check
         name: ruff check
-        entry: uv run ruff check
+        entry: uv run --frozen ruff check
         language: system
         types_or: [python, pyi]
       - id: ruff-format
         name: ruff format check
-        entry: uv run ruff format --check
+        entry: uv run --frozen ruff format --check
         language: system
         types_or: [python, pyi]
       - id: mypy
         name: mypy
-        entry: uv run mypy src tests/benchmarks
+        entry: uv run --frozen mypy src tests
         language: system
         pass_filenames: false
       - id: pytest
         name: pytest
-        entry: uv run pytest
+        entry: uv run --frozen pytest
         language: system
         pass_filenames: false
       - id: rust-format
         name: cargo fmt check
-        entry: cargo fmt --manifest-path datasift-core/Cargo.toml -- --check
+        entry: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
         language: system
         pass_filenames: false
         types: [rust]

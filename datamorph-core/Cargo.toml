@@ -1,0 +1,15 @@
+[package]
+name = "datamorph-core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Native Python module for the DataMorph package scaffold"
+license = "Apache-2.0"
+repository = "https://github.com/chooong-group/chooong.datamorph"
+
+[lib]
+name = "rust"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.30.1", features = ["abi3-py312"] }

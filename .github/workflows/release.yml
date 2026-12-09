@@ -22,7 +22,7 @@ jobs:
           import tomllib
           from pathlib import Path
           version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
-          cargo = tomllib.loads(Path("datasift-core/Cargo.toml").read_text())["package"]["version"]
+          cargo = tomllib.loads(Path("datamorph-core/Cargo.toml").read_text())["package"]["version"]
           assert os.environ["GITHUB_REF_NAME"] == f"v{version}", "Tag differs from package version"
           assert cargo == version, "Python and Rust versions differ"
           assert f"## {version}\n" in Path("CHANGELOG.md").read_text(), "Missing release notes"

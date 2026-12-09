@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *.so
+*.pyd
 
 # Python and Rust build output
 /build/
@@ -34,22 +35,8 @@ dmypy.json
 # MkDocs output
 /site/
 
-# Local input data and exports
+# Local task data
 .data/
-*.xlsx
-*.xlsm
-*.xls
-*.ndjson
-*.parquet
-
-# Benchmarks and isolated artifact validation
-/benchmark-results/
-/candidate-dist/
-/candidate-env/
-/baseline-env/
-/bundle/
-/sdist-bundle/
-/verified/
 
 # macOS metadata
 .DS_Store
