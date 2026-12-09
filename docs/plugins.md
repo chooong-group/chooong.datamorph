@@ -12,7 +12,10 @@ matter, and roles may share a source column. Pipeline steps omit `inputs` and
 `output` entirely. They declare an empty `input_roles` tuple and receive the
 whole LazyFrame. `Step` validates the JSON shape first. `registry.resolve(step)`
 checks the kind, binds roles and validates parameters, rejecting unknown keys.
-Parameter models control conversion and field constraints.
+Parameter models control conversion and field constraints. The default
+`model_dump()` and `model_dump_json()` preserve omitted fields, so a saved
+pipeline step can be read back and resolved. Explicitly supplied fields keep
+their presence, including empty inputs or a null output.
 
 ## Expression example
 
@@ -55,7 +58,7 @@ def build_quantity(
                 (actual < params.minimum).fill_null(False),
                 "BELOW_MIN",
                 "Quantity below minimum",
-                field="qty",
+                field=actual.meta.output_name(),
                 raw_value=actual,
             ),
             IssueRule(
@@ -117,7 +120,9 @@ declares `emits_issues=True` may return an empty tuple.
 For pipelines, register a `PipelinePlugin(manifest=..., apply=...)` with a
 callable shaped like `apply(frame: pl.LazyFrame, params: YourModel) -> PipelineResult`.
 Use `isinstance(resolved, ResolvedPipeline)` to narrow the resolved type, then
-call `resolved.apply(frame)` to obtain the new lazy plan and its rules.
+call `resolved.apply(frame)` to obtain the new lazy plan and its rules. Both
+resolved types expose the validated, read-only `manifest`, including for
+plugins loaded through entry points.
 
 Build once per step during plan construction. Keep output evaluation free of
 side effects and use native Polars expressions. `streamable`, `deterministic`

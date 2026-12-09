@@ -19,8 +19,10 @@ from pydantic import (
     FiniteFloat,
     ModelWrapValidatorHandler,
     RootModel,
+    SerializerFunctionWrapHandler,
     StringConstraints,
     ValidationError,
+    model_serializer,
     model_validator,
 )
 
@@ -82,6 +84,18 @@ class Step(BaseModel):
     output: _Identifier | None = None
     params: dict[str, _JsonValue] = Field(default_factory=dict)
 
+    @model_serializer(mode="wrap")
+    def _preserve_omitted_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data: dict[str, object] = handler(self)
+        fields_set = self.model_fields_set
+        if "inputs" not in fields_set and not self.inputs:
+            data.pop("inputs", None)
+        if "output" not in fields_set and self.output is None:
+            data.pop("output", None)
+        if "params" not in fields_set and not self.params:
+            data.pop("params", None)
+        return data
+
     @model_validator(mode="wrap")
     @classmethod
     def _with_context(cls, data: object, handler: ModelWrapValidatorHandler[Self]) -> Self:
@@ -141,6 +155,7 @@ class ResolvedExpression:
     id: str
     plugin: str
     output: str
+    manifest: PluginManifest[BaseModel]
     _build: Callable[[], ExpressionResult]
 
     def build(self) -> ExpressionResult:
@@ -152,6 +167,7 @@ class ResolvedExpression:
 class ResolvedPipeline:
     id: str
     plugin: str
+    manifest: PluginManifest[BaseModel]
     _apply: Callable[[pl.LazyFrame], PipelineResult]
 
     def apply(self, frame: pl.LazyFrame) -> PipelineResult:
@@ -289,7 +305,7 @@ class ExpressionPlugin[Model: BaseModel](_Plugin):
             except Exception as exc:
                 raise PluginExecutionError(f"{context}: build failed: {exc}") from exc
 
-        return ResolvedExpression(step.id, step.plugin, step.output, build)
+        return ResolvedExpression(step.id, step.plugin, step.output, self.manifest, build)
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,7 +346,7 @@ class PipelinePlugin[Model: BaseModel](_Plugin):
             except Exception as exc:
                 raise PluginExecutionError(f"{context}: apply failed: {exc}") from exc
 
-        return ResolvedPipeline(step.id, step.plugin, apply)
+        return ResolvedPipeline(step.id, step.plugin, self.manifest, apply)
 
 
 def _register(candidate: object, announced: str | None = None) -> _Plugin:

@@ -58,7 +58,7 @@ def build_quantity(inputs: Mapping[str, pl.Expr], params: QuantityParams) -> Exp
                 (actual < params.minimum).fill_null(False),
                 "BELOW_MIN",
                 "Quantity below minimum",
-                field="qty",
+                field=actual.meta.output_name(),
                 raw_value=actual,
             ),
             IssueRule(
@@ -180,6 +180,39 @@ def test_pipeline_projection() -> None:
     assert result.issues == ()
 
 
+def test_pipeline_serialization_preserves_omitted_fields() -> None:
+    step = Step(id="project", plugin="example.project", params={"columns": ["b", "a"]})
+    registry = PluginRegistry([PROJECTION])
+    before = registry.resolve(step)
+    restored = Step.model_validate_json(step.model_dump_json())
+    after = registry.resolve(restored)
+    assert isinstance(before, ResolvedPipeline)
+    assert isinstance(after, ResolvedPipeline)
+    assert after.manifest == PROJECTION.manifest
+    source = pl.DataFrame({"a": [1, 2], "b": ["x", "y"], "c": [0, 0]}).lazy()
+    assert before.apply(source).frame.collect().equals(after.apply(source).frame.collect())
+
+
+def test_issue_field_and_raw_value_follow_renamed_source() -> None:
+    step = Step(
+        id="delivery",
+        plugin=QUANTITY_ID,
+        inputs={"actual": "liefermenge", "limit": "max_qty"},
+        output="adjusted",
+        params={"minimum": 0},
+    )
+    resolved = PluginRegistry([QUANTITY]).resolve(step)
+    assert isinstance(resolved, ResolvedExpression)
+    below = resolved.build().issues[0]
+    assert below.field == "liefermenge"
+    assert below.raw_value is not None
+    source = pl.DataFrame({"liefermenge": [-1, 4], "max_qty": [0, 4], "qty": [99, 99]})
+    assert source.select(below.invalid.alias("invalid"), below.raw_value.alias("raw")).rows() == [
+        (True, -1),
+        (False, 4),
+    ]
+
+
 @pytest.mark.parametrize(
     ("overrides", "key"),
     [
@@ -222,8 +255,10 @@ def test_plugin_validation(overrides: dict[str, object], key: str) -> None:
 @pytest.mark.parametrize("forbidden", ['"inputs":{}', '"output":null'])
 def test_pipeline_rejects_expression_fields(forbidden: str) -> None:
     step = Step.model_validate_json(f'{{"id":"p","plugin":"example.project",{forbidden}}}')
-    with pytest.raises(StepValidationError, match="step 'p'.*example.project.*forbid"):
-        PluginRegistry([PROJECTION]).resolve(step)
+    restored = Step.model_validate_json(step.model_dump_json())
+    for candidate in (step, restored):
+        with pytest.raises(StepValidationError, match="step 'p'.*example.project.*forbid"):
+            PluginRegistry([PROJECTION]).resolve(candidate)
 
 
 @pytest.mark.parametrize(
@@ -349,6 +384,11 @@ def test_discovery_only_loads_approved_entry_and_owns_allowlist(
     entries.clear()
     assert calls == [QUANTITY_ID]
     assert registry.plugin_ids == (QUANTITY_ID,)
+    resolved = registry.resolve(Step.model_validate_json(STEP_JSON))
+    assert resolved.manifest == QUANTITY.manifest
+    assert resolved.manifest.backend is PluginBackend.POLARS
+    assert resolved.manifest.streamable
+    assert resolved.manifest.row_preserving
     assert evaluate(registry, Step.model_validate_json(STEP_JSON))["qty"] == [5, 0, None]
 
 
