@@ -1,9 +1,9 @@
 name: Bug report
-description: A reproducible package, CLI or documentation defect
+description: A reproducible package, build or documentation defect
 body:
   - type: markdown
     attributes:
-      value: Use synthetic inputs only. Do not attach personal workbooks, credentials or sensitive logs.
+      value: Use synthetic inputs only. Do not attach personal data, credentials or sensitive logs.
   - type: input
     id: version
     attributes:
@@ -20,7 +20,7 @@ body:
     id: reproduce
     attributes:
       label: Minimal synthetic reproducer
-      description: Include the mask, relevant cell layout, exact command and installation method.
+      description: Include the exact command, error output and installation method.
     validations:
       required: true
   - type: textarea

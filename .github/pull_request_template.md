@@ -9,10 +9,10 @@ Describe the trigger, resulting behavior and any public-contract impact.
 List commands, results and the actual platforms/artifacts tested. Mark missing
 checks UNVERIFIED.
 
-- [ ] Relevant failures, replay and data integrity checked
+- [ ] Package imports and namespace compatibility checked
 - [ ] Documentation/examples and user-relevant changelog reviewed
 - [ ] Lint/type/build checks and publishing/deployment permissions reviewed
-- [ ] No secrets, local workbooks, generated output or `.data/` contents included
+- [ ] No secrets, local data, generated output or `.data/` contents included
 
 ## Remaining requirements
 
