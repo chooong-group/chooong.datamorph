@@ -17,3 +17,4 @@ validation:
     unrecognized_links: warn
 nav:
   - Development: index.md
+  - Plugin API: plugins.md

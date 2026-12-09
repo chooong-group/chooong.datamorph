@@ -41,7 +41,7 @@ for wheel_dir in "$PWD/dist" "$validation_dir/from-sdist"; do
   if [ -f "$test_env/Scripts/python.exe" ]; then test_python="$test_env/Scripts/python.exe"; fi
   uv pip install --python "$test_python" "$wheel_dir"/*.whl
   uv pip check --python "$test_python"
-  (cd "$validation_dir" && "$test_python" -I -c "import chooong.datamorph; import chooong.datamorph.rust")
+  (cd "$validation_dir" && "$test_python" -I -c "from chooong.datamorph.plugins import PluginRegistry, Step; import chooong.datamorph.rust")
 done
 ```
 

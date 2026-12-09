@@ -1,8 +1,8 @@
 # DataMorph
 
-DataMorph is a Python/Rust package scaffold for a data transformation library.
-It currently provides the importable `chooong.datamorph` package and
-`chooong.datamorph.rust` native module. No transformation operations are implemented.
+DataMorph builds lazy Polars plans through versioned Python plugins. See the
+[plugin guide](plugins.md) for the public contracts and host registration.
+The package also ships the PyO3 module `chooong.datamorph.rust`.
 
 ## Development setup
 
