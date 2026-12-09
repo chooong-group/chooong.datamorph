@@ -117,6 +117,12 @@ skip comparisons with missing operands. The second row triggers both rules.
 Results and rules are immutable records with tuples of rules. A plugin that
 declares `emits_issues=True` may return an empty tuple.
 
+In the Parquet engine, a mask value of `false` passes the rule and `true`
+raises `PipelineAbort`. An unresolved `null` raises `PluginExecutionError`
+with the step ID, plugin ID and rule code. A null takes priority over a
+`true` mask on the same row. Use `fill_null(False)` on a rule when missing
+operands should pass.
+
 For pipelines, register a `PipelinePlugin(manifest=..., apply=...)` with a
 callable shaped like `apply(frame: pl.LazyFrame, params: YourModel) -> PipelineResult`.
 Use `isinstance(resolved, ResolvedPipeline)` to narrow the resolved type, then
@@ -130,6 +136,13 @@ and `row_preserving` describe plugin behavior. Backends are `polars`, `rust` and
 `python_batch`. The backend value is metadata. There is no batch adapter.
 Technical build or apply failures raise `PluginExecutionError` with step and
 plugin context and the original exception as their cause.
+
+Expressions can declare exact input types in `PluginManifest.input_dtypes`
+using `InputDType` from `chooong.datamorph.plugins`, for example
+`(InputDType("actual", pl.Int64()),)`. The Parquet compiler checks these
+constraints against the input schema of each step. It accepts row-preserving,
+streamable Polars expressions and evaluates their Boolean issue masks on the
+same step input as the value, including when a step replaces a column.
 
 ## Installed plugins
 
@@ -148,6 +161,12 @@ from chooong.datamorph.plugins import PluginRegistry
 
 registry = PluginRegistry(allowed_external_ids={"example.quantity"})
 ```
+
+For a snapshot that also contains the Core plugins, use
+`PluginRegistry.with_core(allowed_external_ids={"example.quantity"})`.
+All Core IDs are reserved before loading any approved entry point. An
+approved entry point that announces a Core ID causes `PluginRegistrationError`
+during collision checking.
 
 The default allowlist is empty. The registry checks approved entry point names
 and explicit registrations for collisions before loading any approved entry

@@ -1,5 +1,5 @@
 site_name: DataMorph
-site_description: Python and Rust package scaffold for DataMorph
+site_description: Local Parquet pipelines with lazy Polars expressions
 repo_url: https://github.com/chooong-group/chooong.datamorph
 edit_uri: edit/main/docs/
 site_dir: site
@@ -17,4 +17,6 @@ validation:
     unrecognized_links: warn
 nav:
   - Development: index.md
+  - Parquet pipelines: pipelines.md
   - Plugin API: plugins.md
+  - Parquet benchmarks: benchmarks.md

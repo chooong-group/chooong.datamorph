@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "chooong.datamorph"
 version = "0.1.0"
-description = "Versioned plugin contracts for lazy Polars plans"
+description = "Local Parquet pipelines with lazy Polars expressions"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
@@ -36,6 +36,9 @@ Repository = "https://github.com/chooong-group/chooong.datamorph"
 Issues = "https://github.com/chooong-group/chooong.datamorph/issues"
 Changelog = "https://github.com/chooong-group/chooong.datamorph/blob/main/CHANGELOG.md"
 
+[project.optional-dependencies]
+big-index = ["polars[rt64]>=1.44,<2"]
+
 [tool.maturin]
 manifest-path = "datamorph-core/Cargo.toml"
 module-name = "chooong.datamorph.rust"
@@ -43,6 +46,7 @@ python-source = "src"
 features = ["pyo3/extension-module"]
 locked = true
 include = [
+    {path = "benchmarks/**/*.py", format = "sdist"},
     {path = "tests/**/*.py", format = "sdist"},
     {path = "docs/**/*.md", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},

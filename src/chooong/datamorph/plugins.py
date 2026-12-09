@@ -53,7 +53,7 @@ class PluginRegistrationError(ValueError):
 
 
 class PluginExecutionError(RuntimeError):
-    """Plugin code failed or violated its result contract while building the plan."""
+    """Plugin code failed or violated its result contract."""
 
 
 def _context(step_id: object, plugin: object) -> str:
@@ -114,6 +114,14 @@ class Step(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class InputDType:
+    """An input role and its required Polars dtype."""
+
+    role: str
+    dtype: pl.DataType
+
+
+@dataclass(frozen=True, slots=True)
 class PluginManifest[Model: BaseModel]:
     name: str
     api_version: int
@@ -125,6 +133,7 @@ class PluginManifest[Model: BaseModel]:
     deterministic: bool
     row_preserving: bool
     emits_issues: bool
+    input_dtypes: tuple[InputDType, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -199,6 +208,7 @@ def _check_manifest(manifest: PluginManifest[BaseModel], kind: PluginKind) -> No
     ):
         raise ValueError("manifest.params_model must be a Pydantic model with named fields")
     _check_roles(manifest.input_roles, kind)
+    _check_input_dtypes(manifest)
     for field, value in (
         ("streamable", manifest.streamable),
         ("deterministic", manifest.deterministic),
@@ -216,6 +226,22 @@ def _check_roles(roles: tuple[str, ...], kind: PluginKind) -> None:
         raise ValueError("manifest.input_roles contains duplicate names")
     if kind is PluginKind.PIPELINE and roles:
         raise ValueError("manifest.input_roles must be empty for pipeline plugins")
+
+
+def _check_input_dtypes(manifest: PluginManifest[BaseModel]) -> None:
+    constraints = manifest.input_dtypes
+    if not isinstance(constraints, tuple):
+        raise ValueError("manifest.input_dtypes must be a tuple")
+    seen: set[str] = set()
+    for constraint in constraints:
+        if (
+            not isinstance(constraint, InputDType)
+            or constraint.role not in manifest.input_roles
+            or not isinstance(constraint.dtype, pl.DataType)
+            or constraint.role in seen
+        ):
+            raise ValueError("manifest.input_dtypes requires one dtype per constrained input role")
+        seen.add(constraint.role)
 
 
 def _check_issues(value: object, *, emits_issues: bool) -> None:
@@ -415,6 +441,13 @@ class PluginRegistry:
             registered[entry.name] = _register(candidate_object, entry.name)
 
         object.__setattr__(self, "_plugins", MappingProxyType(registered))
+
+    @classmethod
+    def with_core(cls, *, allowed_external_ids: Iterable[str] = ()) -> Self:
+        """Build a snapshot of Core plugins and explicitly approved entry points."""
+        from chooong.datamorph._builtins import CORE_PLUGINS
+
+        return cls(CORE_PLUGINS, allowed_external_ids=allowed_external_ids)
 
     @property
     def plugin_ids(self) -> tuple[str, ...]:
