@@ -41,6 +41,37 @@ POLARS_FORCE_PKG=32 POLARS_MAX_THREADS=2 uv run --frozen --no-sync \
   baseline "$run_dir/rows" --repeats 5
 ```
 
+## Review revision
+
+Engine revision `505a32f6b199001a7fbcae2f2bb9ba4907197e19` distinguishes null
+issue masks from true masks in the native partition key. The same
+one-million-row harness, hardware, runtime and sink settings were used on
+macOS 27.2.1. The host was busier during this repeat. The standalone rerun
+measured 140.910 ms and 113.88 MiB for DataMorph, and 127.375 ms and 101.58 MiB
+for direct Polars, with one warm-up and five measurements per variant.
+
+To compare engine revisions under the same load, a second series alternated
+the review base (`97f9fe3`), the corrected code and direct Polars on the same
+input file. Each variant ran once to warm up and five times for measurement,
+in its own process. This used the harness's `measure` command with the
+matching engine source on `PYTHONPATH` and the same installed native runtime.
+
+| Variant | Median | Observed range | Rows/s | Median peak RSS | Highest peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| DataMorph before review | 98.004 ms | 76.949–143.451 ms | 10,203,639 | 112.47 MiB | 114.92 MiB |
+| DataMorph after review | 86.064 ms | 79.829–104.344 ms | 11,619,322 | 113.45 MiB | 114.70 MiB |
+| Direct Polars | 79.505 ms | 75.605–169.821 ms | 12,577,792 | 102.00 MiB | 103.16 MiB |
+
+The corrected engine's median was 8.2% slower and its median peak RSS was
+11.2% higher than direct Polars in the paired series. The overlapping time
+ranges and the loaded host limit conclusions about the timing difference
+between engine revisions. Arrow verified the schema, order, values and counts
+of each output in both repeats.
+
+The `POLARS_VERBOSE=1` runtime trace showed one `multi-scan[parquet]`, one
+reader and one keyed Parquet sink in the benchmark. The `true` plus `null`
+regression case also executed one input scan before the contract error.
+
 ## Out-of-core runs
 
 Each worker ran in a fresh cgroup v2 with `memory.max=1073741824` (1 GiB),
