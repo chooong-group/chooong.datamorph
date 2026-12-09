@@ -40,7 +40,12 @@ from chooong.datamorph._reject import (
     _write_parquet,
 )
 from chooong.datamorph._schema import _check_parquet_type
-from chooong.datamorph._text_io import _check_text_schema, _scan_text, _write_text
+from chooong.datamorph._text_io import (
+    _TEXT_PARQUET_ROW_GROUP_ROWS,
+    _check_text_schema,
+    _scan_text,
+    _write_text,
+)
 from chooong.datamorph.plugins import (
     PluginBackend,
     PluginRegistry,
@@ -265,7 +270,9 @@ class ExecutionPlan:
 
     def _write(self, staged: Path, diagnostics: _Diagnostics | None) -> ExecutionReport:
         if self._reject is not None:
-            counts = self._reject.write(staged, diagnostics, self._write_result)
+            counts = self._reject.write(
+                staged, diagnostics, self._write_result, row_group_size=self._row_group_size
+            )
             return ExecutionReport(
                 input_rows=counts.output_rows + counts.rejected_rows,
                 output_rows=counts.output_rows,
@@ -294,9 +301,17 @@ class ExecutionPlan:
         if version != self._source_version:
             raise RuntimeError(f"source changed after compile; recompile: {self.source_file}")
 
+    @property
+    def _row_group_size(self) -> int:
+        return (
+            ROW_GROUP_SIZE
+            if self._source_format is _Format.PARQUET
+            else _TEXT_PARQUET_ROW_GROUP_ROWS
+        )
+
     def _write_result(self, frame: pl.LazyFrame, staged: Path) -> int:
         if isinstance(self._sink, ParquetSink):
-            return _write_parquet(frame, staged)
+            return _write_parquet(frame, staged, row_group_size=self._row_group_size)
         return _write_text(frame, staged, self._schema, self._sink)
 
     def _write_checked(self, staged: Path) -> int:
@@ -325,7 +340,7 @@ class ExecutionPlan:
             )
         self._checked.sink_parquet(
             target,
-            row_group_size=ROW_GROUP_SIZE,
+            row_group_size=self._row_group_size,
             engine="streaming",
             sinked_paths_callback=finished,
         )

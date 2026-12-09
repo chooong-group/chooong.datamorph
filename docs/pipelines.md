@@ -146,6 +146,12 @@ CSV line endings count toward the same record. An oversized input aborts the
 run even with `reject_row`. The error identifies the CSV header or the
 one-based data record number.
 
+CSV output uses the same limit for the serialized header and each record.
+The count includes added quotes, quote escaping, delimiters and the CRLF
+terminator. A record accepted from a more compact input can exceed the
+limit when serialized. In that case the writer reports the output position
+and aborts before publishing either the result or diagnostics.
+
 ### CSV
 
 CSV uses UTF-8. An input header must match the declared names and their order.
@@ -313,9 +319,12 @@ Each step is evaluated once per run. At most two adjacent checkpoints coexist,
 and plans with multiple issue-producing steps also stage one Parquet fragment
 per step when a diagnostic sink is configured. The final diagnostic writer
 streams those fragments into one file. Plan the disk budget for these files
-as well as the staged outputs and any existing destinations. Text readers
-validate records in batches, which enter the same lazy Polars plan. Text
-writers serialize ordered batches directly into the staged result file.
+as well as the staged outputs and any existing destinations. Each batch
+from a text reader contains up to 8,192 records and 16 MiB of encoded input.
+When a text source feeds a Parquet result or checkpoint, DataMorph uses row
+groups of up to eight rows to limit buffering inside the Parquet writer.
+Text writers serialize ordered streaming batches directly into the staged
+result file.
 
 `explain()` lists the planned source scan, checkpoint writers, readers for
 counting and valid rows, and any diagnostic readers, fragments and sinks.

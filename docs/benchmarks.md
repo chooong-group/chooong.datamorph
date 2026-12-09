@@ -15,7 +15,7 @@ process 2,000,000 records, including 20,000 invalid casts, and write an NDJSON
 diagnostic file. Each worker verifies the published rows, order, values and
 diagnostic positions with Python's standard-library readers after measuring.
 
-Single measured runs on macOS ARM64, CPython 3.13.14 and Polars 1.44.2
+Single measured runs at revision `e2e3ebe` on macOS ARM64, CPython 3.13.14 and Polars 1.44.2
 `UInt32` with four Polars threads. The timer includes configuration, compilation,
 processing and publication. Input generation and independent verification
 are outside the timer. The runs reused inputs generated on the local
@@ -45,6 +45,25 @@ for format in csv ndjson; do
     "$bench_dir/reject.$format" "$bench_dir/reject-out.$format" --rows 2000000 --reject-every 100
 done
 ```
+
+### Wide records under a memory limit
+
+The wide-record probe used 192 valid records in each text format, with a
+zero-based ID and a 7 MiB string of ASCII `Z` characters per record. Each
+source was 1.31 GiB. One `core.cast` step converted the ID from `String` to
+`Int64`. The ARM64 Linux workers used Polars 1.44.2 and two Polars threads.
+Docker set equal `--memory` and `--memory-swap` values, with `memory.swap.max`
+confirmed at zero. Independent readers verified every ID and payload in
+order. The report counted 192 input and output records in each run, with zero
+rejects and zero cgroup OOM kills.
+
+| Source → output | Mode | RAM cap MiB | Worker peak RSS MiB |
+| --- | --- | ---: | ---: |
+| CSV → CSV | Abort | 512 | 329.8 |
+| NDJSON → NDJSON | Abort | 512 | 409.6 |
+| CSV → Parquet | Abort | 1,024 | 549.5 |
+| NDJSON → Parquet | Reject | 1,024 | 592.2 |
+| NDJSON → NDJSON | Reject | 1,024 | 637.9 |
 
 ## Comparison with direct Polars
 

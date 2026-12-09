@@ -30,6 +30,9 @@ from chooong.datamorph._schema import (
 _QUOTED_CONTENT: Final = re.compile(r'(?:[^"]++|"")*+')
 _CSV_READ_BYTES: Final = 64 * 1024
 _MAX_TEXT_RECORD_BYTES: Final = 8 * 1024 * 1024
+_MAX_TEXT_BATCH_BYTES: Final = 2 * _MAX_TEXT_RECORD_BYTES
+# Polars sizes streaming Parquet row groups by rows, independently of source morsels.
+_TEXT_PARQUET_ROW_GROUP_ROWS: Final = 8
 _MAX_U32_ROWS: Final = 2**32 - 1
 
 
@@ -57,6 +60,10 @@ class _CsvInput:
         self._segments = _csv_segments(file)
         self._remaining = 0
 
+    @property
+    def record_bytes(self) -> int:
+        return _MAX_TEXT_RECORD_BYTES - self._remaining
+
     def start_record(self) -> str:
         self._remaining = _MAX_TEXT_RECORD_BYTES
         return self.readline()
@@ -80,6 +87,12 @@ class _QuotedField:
     value: str
     line: str
     end: int
+
+
+@dataclass(frozen=True, slots=True)
+class _TextRecord:
+    values: list[object]
+    size: int
 
 
 def _csv_quoted(line: str, offset: int, lines: _CsvInput) -> _QuotedField:
@@ -126,7 +139,7 @@ def _csv_record(line: str, lines: _CsvInput, delimiter: str, bare: re.Pattern[st
         offset = end + 1
 
 
-def _read_csv(path: Path, source: CsvSource) -> Iterator[list[object]]:
+def _read_csv(path: Path, source: CsvSource) -> Iterator[_TextRecord]:
     bare = re.compile(rf'[^"\r\n{re.escape(source.delimiter)}]*')
     record = 0
     try:
@@ -145,7 +158,10 @@ def _read_csv(path: Path, source: CsvSource) -> Iterator[list[object]]:
                 fields = _csv_record(line, lines, source.delimiter, bare)
                 if len(fields) != len(names):
                     raise ValueError(f"expected {len(names)} fields, found {len(fields)}")
-                yield [None if value == source.null_marker else value for value in fields]
+                yield _TextRecord(
+                    [None if value == source.null_marker else value for value in fields],
+                    lines.record_bytes,
+                )
     except UnicodeDecodeError:
         raise ValueError(f"CSV source {path}: invalid UTF-8") from None
     except ValueError as exc:
@@ -166,7 +182,7 @@ def _invalid_constant(value: str) -> NoReturn:
     raise ValueError(f"{value} is not valid JSON")
 
 
-def _read_ndjson(path: Path, columns: tuple[_Column, ...]) -> Iterator[list[object]]:
+def _read_ndjson(path: Path, columns: tuple[_Column, ...]) -> Iterator[_TextRecord]:
     names = {column.name for column in columns}
     with path.open("rb") as file:
         for record in count(1):
@@ -184,7 +200,7 @@ def _read_ndjson(path: Path, columns: tuple[_Column, ...]) -> Iterator[list[obje
                     raise ValueError("expected one JSON object per line")
                 if unknown := value.keys() - names:
                     raise ValueError(f"unknown key {min(unknown)!r}")
-                yield [value.get(column.name) for column in columns]
+                yield _TextRecord([value.get(column.name) for column in columns], len(line))
             except UnicodeDecodeError:
                 raise ValueError(f"NDJSON record {record}: invalid UTF-8") from None
             except (ValueError, RecursionError) as exc:
@@ -200,6 +216,18 @@ class _TextReader:
     def scan(self) -> pl.LazyFrame:
         schema = {column.name: column.dtype for column in self.columns}
         return register_io_source(self.batches, schema=schema, validate_schema=True)
+
+    def _parse_record(self, record: _TextRecord, index: int, *, csv: bool) -> list[_Scalar]:
+        row: list[_Scalar] = []
+        for column, value in zip(self.columns, record.values, strict=True):
+            try:
+                row.append(column.parse(value, csv=csv))
+            except ValueError as exc:
+                raise ValueError(
+                    f"{self.source.format.label} record {index}, column {column.name!r} "
+                    f"({column.dtype}): {exc}"
+                ) from None
+        return row
 
     def batches(
         self,
@@ -227,9 +255,13 @@ class _TextReader:
             if isinstance(column.dtype, pl.Datetime)
         ]
         rows: list[list[_Scalar]] = []
+        batch_bytes = 0
 
         def frame() -> pl.DataFrame:
+            nonlocal batch_bytes
             batch = pl.DataFrame(rows, schema=storage, orient="row").with_columns(timestamps)
+            rows.clear()
+            batch_bytes = 0
             if predicate is not None:
                 batch = batch.filter(predicate)
             return batch if with_columns is None else batch.select(cs.by_name(*with_columns))
@@ -239,19 +271,12 @@ class _TextReader:
                 raise ValueError(
                     "input exceeds the Polars index range; install the big-index extra"
                 )
-            row: list[_Scalar] = []
-            for column, value in zip(self.columns, record, strict=True):
-                try:
-                    row.append(column.parse(value, csv=is_csv))
-                except ValueError as exc:
-                    raise ValueError(
-                        f"{self.source.format.label} record {index}, column {column.name!r} "
-                        f"({column.dtype}): {exc}"
-                    ) from None
-            rows.append(row)
+            if rows and batch_bytes + record.size > _MAX_TEXT_BATCH_BYTES:
+                yield frame()
+            rows.append(self._parse_record(record, index, csv=is_csv))
+            batch_bytes += record.size
             if len(rows) == size:
                 yield frame()
-                rows.clear()
         if rows:
             yield frame()
 
@@ -305,6 +330,40 @@ def _encoded(batch: pl.DataFrame, schema: pl.Schema, *, csv: bool) -> pl.DataFra
     return batch.select(expressions)
 
 
+def _csv_payload_bytes(field: str) -> int:
+    return len(field.encode("utf-8")) + field.count('"')
+
+
+def _csv_record_overhead(width: int) -> int:
+    # Two quotes per field, separators between fields and the CRLF terminator.
+    return 3 * width + 1
+
+
+def _check_csv_output_size(size: int, location: str) -> None:
+    if size > _MAX_TEXT_RECORD_BYTES:
+        raise ValueError(
+            f"CSV output {location}: serialized size {size} exceeds the limit of "
+            f"{_MAX_TEXT_RECORD_BYTES} bytes"
+        )
+
+
+def _check_csv_record_sizes(values: pl.DataFrame, null_payload: int, rows_written: int) -> None:
+    # quote_style="always" also applies to the null marker. Each quote in
+    # the UTF-8 payload is doubled by the writer.
+    column = pl.all()
+    payload = column.str.len_bytes().cast(pl.UInt64) + column.str.count_matches(
+        '"', literal=True
+    ).cast(pl.UInt64)
+    sizes = values.select(
+        pl.sum_horizontal(payload.fill_null(null_payload)) + _csv_record_overhead(values.width)
+    ).to_series()
+    over_limit = sizes > _MAX_TEXT_RECORD_BYTES
+    if over_limit.any():
+        offset = over_limit.arg_max()
+        assert offset is not None
+        _check_csv_output_size(sizes[offset], f"record {rows_written + offset + 1}")
+
+
 def _write_text(
     frame: pl.LazyFrame,
     path: Path,
@@ -314,8 +373,14 @@ def _write_text(
     validate: Callable[[pl.DataFrame], pl.DataFrame] | None = None,
 ) -> int:
     rows = 0
+    null_payload = 0
     with path.open("wb") as file:
         if isinstance(sink, CsvSink):
+            header_bytes = sum(_csv_payload_bytes(name) for name in schema) + _csv_record_overhead(
+                len(schema)
+            )
+            _check_csv_output_size(header_bytes, "header")
+            null_payload = _csv_payload_bytes(sink.null_marker)
             pl.DataFrame(schema=dict.fromkeys(schema, pl.String)).write_csv(
                 file, separator=sink.delimiter, line_terminator="\r\n", quote_style="always"
             )
@@ -333,6 +398,7 @@ def _write_text(
                             f"CSV output column {name!r} ({schema[name]}): "
                             "value collides with the configured null marker"
                         )
+                _check_csv_record_sizes(values, null_payload, rows)
                 values.write_csv(
                     file,
                     include_header=False,
@@ -345,5 +411,6 @@ def _write_text(
                 values.write_ndjson(file)
             rows += batch.height
 
-        frame.sink_batches(write, chunk_size=ROW_GROUP_SIZE, engine="streaming", lazy=False)
+        # Consume streaming morsels without gathering them into fixed row-count batches.
+        frame.sink_batches(write, engine="streaming", lazy=False)
     return rows

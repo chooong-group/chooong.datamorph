@@ -233,6 +233,30 @@ def test_source_callback_validates_before_projection_and_filter(
         next(batches)
 
 
+@pytest.mark.parametrize("source_format", _TEXT)
+def test_source_batches_respect_encoded_byte_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_format: str
+) -> None:
+    source = tmp_path / "input"
+    value = "雪" * 16 + '\r\n"quoted"'
+    if source_format == "csv":
+        record = ('"' + value.replace('"', '""') + '"\r\n').encode()
+        source.write_bytes(b"value\r\n" + record * 5)
+    else:
+        record = (json.dumps({"value": value}, ensure_ascii=False) + "\n").encode()
+        source.write_bytes(record * 5)
+    monkeypatch.setattr(_text_io, "_MAX_TEXT_BATCH_BYTES", len(record) * 2)
+    config = _config(
+        {"format": source_format, "path": source, "schema": _schema(("value",), ("String",))},
+        {"format": "parquet", "path": tmp_path / "unused.parquet"},
+    )
+    assert isinstance(config.source, (CsvSource, NdjsonSource))
+    reader = _TextReader(source, config.source, (_Column.from_config(config.source.columns[0]),))
+    batches = list(reader.batches(None, None, None, 8192))
+    assert [batch.height for batch in batches] == [2, 2, 1]
+    assert [cell for batch in batches for cell in batch["value"]] == [value] * 5
+
+
 @pytest.mark.parametrize(("dtype", "value"), [("String", '"MISSING"'), ("Int64", "42")])
 def test_csv_null_marker_collision_aborts_publication(
     tmp_path: Path, dtype: str, value: str
@@ -380,6 +404,42 @@ def test_csv_multiline_record_byte_boundary(
         return
     assert plan.run().output_rows == 2
     assert pl.read_parquet(output)["value"].to_list() == [value, "next"]
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_csv_output_record_byte_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expand: bool
+) -> None:
+    source, output, error = (tmp_path / name for name in ("in.csv", "out.csv", "errors.ndjson"))
+    value = '雪"quoted"\r\n' + "x" * 24
+    encoded = ('"' + value.replace('"', '""') + '"\r\n').encode()
+    limit = len(encoded)
+    data = b"x" * (limit - 1) + b"\n" if expand else encoded
+    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", limit)
+    source.write_bytes(b"value\nfirst\n" + data)
+    output.write_bytes(b"old result")
+    error.write_bytes(b"old diagnostics")
+    options: dict[str, object] = {
+        "format": "csv",
+        "path": source,
+        "schema": _schema(("value",), ("String",)),
+    }
+    config = _config(options, {"format": "csv", "path": output, "overwrite": True}, error=error)
+    plan = Pipeline(config).compile()
+    if expand:
+        with pytest.raises(ValueError, match=rf"CSV output record 2:.*{limit} bytes"):
+            plan.run()
+        assert output.read_bytes() == b"old result"
+        assert error.read_bytes() == b"old diagnostics"
+        assert set(tmp_path.iterdir()) == {source, output, error}
+        return
+    assert plan.run().output_rows == 2
+    assert output.read_bytes() == b'"value"\r\n"first"\r\n' + encoded
+    options["path"] = output
+    result = tmp_path / "roundtrip.parquet"
+    roundtrip = Pipeline(_config(options, {"format": "parquet", "path": result})).compile()
+    assert roundtrip.run().output_rows == 2
+    assert pl.read_parquet(result)["value"].to_list() == ["first", value]
 
 
 @pytest.mark.parametrize("sink_format", _TEXT)

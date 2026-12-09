@@ -85,7 +85,7 @@ def _scan(path: Path) -> pl.LazyFrame:
     )
 
 
-def _write_parquet(frame: pl.LazyFrame, path: Path) -> int:
+def _write_parquet(frame: pl.LazyFrame, path: Path, *, row_group_size: int = ROW_GROUP_SIZE) -> int:
     rows: int | None = None
 
     def finished(result: SinkedPathsCallbackArgs) -> None:
@@ -93,7 +93,7 @@ def _write_parquet(frame: pl.LazyFrame, path: Path) -> int:
         rows = result.paths[0].num_rows if result.paths else 0
 
     frame.sink_parquet(
-        path, row_group_size=ROW_GROUP_SIZE, engine="streaming", sinked_paths_callback=finished
+        path, row_group_size=row_group_size, engine="streaming", sinked_paths_callback=finished
     )
     if rows is None:
         raise RuntimeError("Polars did not report the completed Parquet sink")
@@ -248,6 +248,8 @@ class _RejectPlan:
         output: Path,
         diagnostics: _Diagnostics | None,
         write_result: Callable[[pl.LazyFrame, Path], int],
+        *,
+        row_group_size: int,
     ) -> _Rejections:
         frame = self.source
         route = self._diagnostic_route(enabled=diagnostics is not None)
@@ -261,7 +263,7 @@ class _RejectPlan:
             if stage.checkpoint is None:
                 continue
             path = output.parent / stage.checkpoint
-            _write_parquet(frame, path)
+            _write_parquet(frame, path, row_group_size=row_group_size)
             if checkpoint_path is not None:
                 checkpoint_path.unlink()
             checkpoint_path = path
