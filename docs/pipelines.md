@@ -178,13 +178,14 @@ declare `row_preserving=True`.
 
 ### Regional and reference operations
 
-Each example runs independently through the same pipeline API.
+Run an individual plugin example from the repository root.
 
 ```bash
-uv run --frozen --no-sync python examples/core_plugins.py --list
-uv run --frozen --no-sync python examples/core_plugins.py --plugin core.number.parse_decimal
-uv run --frozen --no-sync python examples/core_plugins.py --all
+uv run --frozen --no-sync python examples/plugins/number/parse_decimal.py
 ```
+
+The [example index](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#standalone-plugin-examples)
+links to a runnable script for each plugin.
 
 Expression steps use the `value` input role unless the table specifies other
 roles. Parameters and input types are checked at compile time. Use Parquet

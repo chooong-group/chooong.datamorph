@@ -5,14 +5,13 @@ and Parquet files through Polars expressions. The source and result formats
 are configured independently. Core plugins cover text, regional decimals and
 money, Gregorian dates and time zones, reference mappings, and validation.
 A pipeline can reject individual rows, count their issues and write diagnostics
-to a separate NDJSON or Parquet file. Try each Core operation using the
-[plugin examples](docs/pipelines.md#regional-and-reference-operations).
+to a separate NDJSON or Parquet file.
 The wheel includes a native Rust expression. The registry also supports
 separately installed Python batch plugins with host approval and execution opt-in.
 
-Start with the [runnable examples](examples/README.md). See the
-[pipeline guide](docs/pipelines.md) for file and error-handling contracts and
-the [plugin API](docs/plugins.md) for expression contracts and entry points.
+Run a [standalone example for any plugin](examples/README.md#standalone-plugin-examples).
+The [pipeline guide](docs/pipelines.md) covers file and error handling. The
+[plugin API](docs/plugins.md) covers plugin contracts and entry points.
 
 ## Package layout
 
