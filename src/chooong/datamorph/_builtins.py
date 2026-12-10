@@ -7,34 +7,24 @@ from typing import Annotated, Final, Self
 
 import polars as pl
 import polars.selectors as cs
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import Field, FiniteFloat, model_validator
 
 from chooong.datamorph._columns import _ColumnPlugin, _Rename, _Select
+from chooong.datamorph._core import _STRING_INPUT, _VALUE, _checked, _manifest, _NoParams, _Params
+from chooong.datamorph._core_decimal import _DECIMAL_PLUGINS
+from chooong.datamorph._core_temporal import _TEMPORAL_PLUGINS
+from chooong.datamorph._core_values import _VALUE_PLUGINS
 from chooong.datamorph._literals import _DType, _number, _replacement
 from chooong.datamorph._schema import _string
 from chooong.datamorph.plugins import (
-    PLUGIN_API_VERSION,
     ExpressionPlugin,
     ExpressionResult,
-    InputDType,
     IssueRule,
-    PluginBackend,
     PluginKind,
-    PluginManifest,
     _Identifier,
     _PluginBindingError,
     _SchemaExpressionPlugin,
 )
-
-_VALUE: Final = "value"
-
-
-class _Params(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
-
-
-class _NoParams(_Params):
-    pass
 
 
 class _CastDType(StrEnum):
@@ -139,18 +129,14 @@ def _fill_null(
     return ExpressionResult(source.fill_null(pl.lit(replacement, dtype=dtype)))
 
 
-def _validation(
-    source: pl.Expr, invalid: pl.Expr, code: _IssueCode, message: str
-) -> ExpressionResult:
-    return ExpressionResult(
-        source, (IssueRule(invalid, code, message, source.meta.output_name(), source),)
-    )
-
-
 def _required(inputs: Mapping[str, pl.Expr], params: _NoParams) -> ExpressionResult:
     source = inputs[_VALUE]
-    return _validation(
-        source, source.is_null(), _IssueCode.REQUIRED_VALUE_MISSING, "Required value is null"
+    return _checked(
+        source,
+        source,
+        source.is_null(),
+        _IssueCode.REQUIRED_VALUE_MISSING,
+        "Required value is null",
     )
 
 
@@ -179,36 +165,13 @@ def _range(
         invalid = _range_mask(source, dtype, params)
     except ValueError as exc:
         raise _PluginBindingError(f"params for column {name!r} ({dtype}): {exc}") from exc
-    return _validation(
-        source, invalid, _IssueCode.VALUE_OUT_OF_RANGE, "Value is outside the inclusive range"
+    return _checked(
+        source,
+        source,
+        invalid,
+        _IssueCode.VALUE_OUT_OF_RANGE,
+        "Value is outside the inclusive range",
     )
-
-
-def _manifest[Params: _Params](
-    name: str,
-    params: type[Params],
-    *,
-    kind: PluginKind = PluginKind.EXPRESSION,
-    input_roles: tuple[str, ...] = (_VALUE,),
-    input_dtypes: tuple[InputDType, ...] = (),
-    emits_issues: bool = False,
-) -> PluginManifest[Params]:
-    return PluginManifest(
-        name=name,
-        api_version=PLUGIN_API_VERSION,
-        kind=kind,
-        backend=PluginBackend.POLARS,
-        params_model=params,
-        input_roles=input_roles,
-        streamable=True,
-        deterministic=True,
-        row_preserving=True,
-        emits_issues=emits_issues,
-        input_dtypes=input_dtypes,
-    )
-
-
-_STRING_INPUT = (InputDType(_VALUE, pl.String()),)
 
 
 def _select(params: _ColumnsParams) -> _Select:
@@ -239,4 +202,7 @@ CORE_PLUGINS: Final = (
     _SchemaExpressionPlugin(
         _manifest("core.validate.range", _RangeParams, emits_issues=True), _range
     ),
+    *_DECIMAL_PLUGINS,
+    *_TEMPORAL_PLUGINS,
+    *_VALUE_PLUGINS,
 )

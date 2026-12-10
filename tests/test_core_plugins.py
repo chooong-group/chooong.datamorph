@@ -1,6 +1,7 @@
 """Core plugin configuration and execution through public pipeline entry points."""
 
 import json
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -354,3 +355,300 @@ def test_abort_keeps_pending_required_mask_through_rename_and_select(tmp_path: P
     assert error.value.field == "value"
     assert target.read_bytes() == before
     assert set(tmp_path.iterdir()) == {config.source.path, target}
+
+
+def test_regional_decimal_validates_syntax_and_scale(tmp_path: Path) -> None:
+    values = [
+        " +000.000.001,2300 ",
+        "12.34,00",
+        "1,234",
+        "999.999.999.999.999.999.999.999.999.999.999.999,99",
+        "1.000.000.000.000.000.000.000.000.000.000.000.000,00",
+        "١,٢",
+        "1,20\n2,30",
+        None,
+    ]
+    pl.DataFrame({"value": values}).write_parquet(tmp_path / "input.parquet")
+    step = _value_step(
+        "core.number.parse_decimal",
+        {"decimal_separator": ",", "grouping_separator": ".", "precision": 38, "scale": 2},
+        output="amount",
+    )
+    config = _config(tmp_path, [step], reject=True)
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result.schema["amount"] == pl.Decimal(38, 2)
+    assert result["amount"].to_list() == [Decimal("1.23"), Decimal("9" * 36 + ".99"), None]
+    assert report.error_counts_by_code == {"NUMBER_INVALID": 5}
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("half_to_even", Decimal("0")),
+        ("half_away_from_zero", Decimal("1")),
+    ],
+)
+def test_money_round_handles_scale_38_and_signed_ties(
+    tmp_path: Path, mode: str, expected: Decimal
+) -> None:
+    # A Decimal(38,38) cannot hold the intermediate value 1 at scale 38.
+    source = pl.DataFrame(
+        {"value": [Decimal("0.5"), Decimal("-0.5"), Decimal("0." + "9" * 38), None]},
+        schema={"value": pl.Decimal(38, 38)},
+    )
+    source.write_parquet(tmp_path / "input.parquet")
+    config = _config(tmp_path, [_value_step("core.money.round", {"scale": 0, "mode": mode})])
+    result = pl.read_parquet(Pipeline(config).compile().run().output_file)
+    assert result.schema["value"] == pl.Decimal(38, 0)
+    assert result["value"].to_list() == [expected, -expected, Decimal("1"), None]
+
+
+def test_money_round_trip_with_grouping_and_rounding(tmp_path: Path) -> None:
+    source = pl.DataFrame(
+        {"value": ["EUR\u00a0-1\u202f234,565", "EUR\u00a01,235", "USD\u00a01,235", None]}
+    )
+    source.write_parquet(tmp_path / "input.parquet")
+    format_params: dict[str, object] = {
+        "decimal_separator": ",",
+        "grouping_separator": "\u202f",
+        "currency": "EUR",
+        "placement": "prefix",
+        "separator": "\u00a0",
+    }
+    config = _config(
+        tmp_path,
+        [
+            _value_step(
+                "core.money.parse", {**format_params, "precision": 10, "scale": 3}, output="money"
+            ),
+            _value_step("core.struct.field", {"field": "amount"}, column="money", output="amount"),
+            _value_step(
+                "core.money.round",
+                {"scale": 2, "mode": "half_away_from_zero"},
+                column="amount",
+                output="rounded",
+            ),
+            _value_step("core.money.format", format_params, column="rounded", output="display"),
+        ],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result["rounded"].to_list() == [Decimal("-1234.57"), Decimal("1.24"), None]
+    assert result["display"].to_list() == ["EUR\u00a0-1\u202f234,57", "EUR\u00a01,24", None]
+    assert result["money"].struct.field("currency").to_list() == ["EUR", "EUR", None]
+    assert report.error_counts_by_code == {"MONEY_INVALID": 1}
+
+
+def test_dates_parse_and_add_calendar_month_before_days(tmp_path: Path) -> None:
+    pl.DataFrame(
+        {"value": ["31.01.2024", "29.02.2025", "1.02.2024", "31.12.9999", None]}
+    ).write_parquet(tmp_path / "input.parquet")
+    config = _config(
+        tmp_path,
+        [
+            _value_step("core.date.parse", {"format": "%d.%m.%Y"}, output="date"),
+            _value_step("core.date.add", {"months": 1, "days": 1}, column="date", output="next"),
+            _value_step(
+                "core.date.format", {"format": "%Y-%m-%d"}, column="next", output="formatted"
+            ),
+        ],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    assert pl.read_parquet(report.output_file)["formatted"].to_list() == ["2024-03-01", None]
+    assert report.error_counts_by_code == {"DATE_INVALID": 2, "DATE_OUT_OF_RANGE": 1}
+
+
+@pytest.mark.parametrize(
+    ("ambiguous", "nonexistent", "indexes", "utc_ticks", "errors"),
+    [
+        ("earliest", "null", [0, 1, 2, 3], [None, 1_792_888_200_000_000_123, 123, None], 0),
+        ("latest", "error", [1, 2, 3], [1_792_891_800_000_000_123, 123, None], 1),
+        ("error", "null", [0, 2, 3], [None, 123, None], 1),
+        ("null", "error", [1, 2, 3], [None, 123, None], 1),
+        ("error", "error", [2, 3], [123, None], 2),
+    ],
+)
+def test_timezone_localize_dst_policies_preserve_nanoseconds(
+    tmp_path: Path,
+    ambiguous: str,
+    nonexistent: str,
+    indexes: list[int],
+    utc_ticks: list[int | None],
+    errors: int,
+) -> None:
+    local = pl.Series(
+        "value",
+        [
+            datetime(2026, 3, 29, 2, 30),
+            datetime(2026, 10, 25, 2, 30),
+            datetime(1970, 1, 1, 1),
+            None,
+        ],
+        dtype=pl.Datetime("ns"),
+    )
+    source = (local.cast(pl.Int64) + 123).cast(pl.Datetime("ns")).to_frame().with_row_index("id")
+    source.write_parquet(tmp_path / "input.parquet")
+    config = _config(
+        tmp_path,
+        [
+            _value_step(
+                "core.timezone.localize",
+                {"timezone": "Europe/Berlin", "ambiguous": ambiguous, "nonexistent": nonexistent},
+                output="localized",
+            ),
+            _value_step(
+                "core.timezone.convert", {"timezone": "UTC"}, column="localized", output="utc"
+            ),
+        ],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result["id"].to_list() == indexes
+    assert result.schema["utc"] == pl.Datetime("ns", "UTC")
+    assert result["utc"].cast(pl.Int64).to_list() == utc_ticks
+    assert report.error_counts_by_code == ({"LOCAL_TIME_INVALID": errors} if errors else {})
+
+
+def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -> None:
+    pl.DataFrame({"value": ["A-01", "xyz", "N/A", "B-00", None]}).write_parquet(
+        tmp_path / "input.parquet"
+    )
+    config = _config(
+        tmp_path,
+        [
+            _value_step("core.null.normalize", {"values": ["N/A"]}),
+            _value_step("core.validate.regex", {"pattern": r"\A[A-Z]-[0-9]{2}\z"}),
+            _value_step(
+                "core.lookup", {"version": "2026-12", "mapping": {"A-01": "4711"}}, output="sku"
+            ),
+        ],
+        reject=True,
+    )
+    settings = config.model_dump(mode="json")
+    settings["error_handling"] = {
+        "action": "reject_row",
+        "sink": {"format": "ndjson", "path": str(tmp_path / "errors.ndjson")},
+    }
+    report = Pipeline(PipelineConfig.model_validate(settings)).compile().run()
+    assert pl.read_parquet(report.output_file)["sku"].to_list() == ["4711", None, None]
+    assert report.rejected_rows == report.error_count == 2
+    events = pl.read_ndjson(tmp_path / "errors.ndjson")
+    assert events.select("record_index", "code", "field").rows() == [
+        (1, "REGEX_MISMATCH", "value"),
+        (3, "LOOKUP_KEY_UNKNOWN", "value"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("plugin", "params", "message"),
+    [
+        (
+            "core.number.parse_decimal",
+            {"decimal_separator": ",", "grouping_separator": ",", "precision": 2, "scale": 2},
+            "separators must differ",
+        ),
+        ("core.lookup", {"mapping": {"A": "B"}}, "required"),
+        ("core.date.parse", {"format": "%d/%m"}, "required date/time field"),
+        ("core.datetime.parse", {"format": "%H:%M:%S"}, "required date/time field"),
+        (
+            "core.text.replace",
+            {"pattern": "[", "replacement": "", "regex": True},
+            "valid Polars regex",
+        ),
+        ("core.currency.normalize", {"aliases": {"EUR": "USD", "€": "EUR"}}, "conflicting alias"),
+    ],
+)
+def test_standard_plugins_fail_invalid_configuration_at_compile(
+    tmp_path: Path, plugin: str, params: dict[str, object], message: str
+) -> None:
+    pl.DataFrame(schema={"value": pl.String}).write_parquet(tmp_path / "input.parquet")
+    config = _config(tmp_path, [_value_step(plugin, params)])
+    with pytest.raises(StepValidationError, match=message):
+        Pipeline(config).compile()
+    assert not config.sink.path.exists()
+
+
+def test_datetime_parser_requires_complete_offset_and_preserves_microseconds(
+    tmp_path: Path,
+) -> None:
+    pl.DataFrame(
+        {
+            "value": [
+                "2026-12-31T15:30:00.123456+01:00",
+                "2026-12-31T14:30:00.123456Z",
+                "2026-12-31T14:30:00.123456",
+                "2026-12-31T14:30:00.123456-00:00",
+                "2026-12-31T14:30:60.123456Z",
+                None,
+            ]
+        }
+    ).write_parquet(tmp_path / "input.parquet")
+    config = _config(
+        tmp_path,
+        [_value_step("core.datetime.parse", {"format": "%Y-%m-%dT%H:%M:%S%.6f%:z"})],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    instant = datetime(2026, 12, 31, 14, 30, 0, 123456, tzinfo=UTC)
+    result = pl.read_parquet(report.output_file)
+    assert result.schema["value"] == pl.Datetime("us", "UTC")
+    assert result["value"].to_list() == [instant, instant, None]
+    assert report.error_counts_by_code == {"DATETIME_INVALID": 3}
+
+
+def test_conditional_and_compare_preserve_nulls_and_reject_nan(tmp_path: Path) -> None:
+    pl.DataFrame(
+        {
+            "value": [1.0, float("nan"), 2.0, None, 1.0],
+            "fallback": [2.0, 2.0, None, 3.0, 0.0],
+            "use_value": [True, False, None, True, False],
+        }
+    ).write_parquet(tmp_path / "input.parquet")
+    config = _config(
+        tmp_path,
+        [
+            {
+                "id": "compare",
+                "plugin": "core.validate.compare",
+                "inputs": {"value": "value", "other": "fallback"},
+                "output": "checked",
+                "params": {"operator": "le"},
+            },
+            {
+                "id": "choose",
+                "plugin": "core.conditional.when",
+                "inputs": {"condition": "use_value", "then": "checked", "otherwise": "fallback"},
+                "output": "result",
+            },
+        ],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    assert pl.read_parquet(report.output_file)["result"].to_list() == [1.0, None, None]
+    assert report.error_counts_by_code == {"COMPARISON_FAILED": 2}
+
+
+def test_split_extracts_literal_fields_and_keeps_unsplit_remainder(tmp_path: Path) -> None:
+    pl.DataFrame({"value": ["A|B|C", "", "A|", None]}).write_parquet(tmp_path / "input.parquet")
+    config = _config(
+        tmp_path,
+        [
+            _value_step(
+                "core.columns.split", {"separator": "|", "fields": ["name", "*"]}, output="parts"
+            ),
+            _value_step("core.struct.field", {"field": "*"}, column="parts", output="selected"),
+        ],
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result["selected"].to_list() == ["B|C", None, "", None]
+    assert result["parts"].to_list() == [
+        {"name": "A", "*": "B|C"},
+        {"name": "", "*": None},
+        {"name": "A", "*": ""},
+        None,
+    ]
