@@ -176,6 +176,78 @@ and omits them from the result. The compiler accepts these two Core column
 operations and rejects other `PipelinePlugin` steps, including plugins that
 declare `row_preserving=True`.
 
+### Regional and reference operations
+
+Each example runs independently through the same pipeline API.
+
+```bash
+uv run --frozen --no-sync python examples/core_plugins.py --list
+uv run --frozen --no-sync python examples/core_plugins.py --plugin core.number.parse_decimal
+uv run --frozen --no-sync python examples/core_plugins.py --all
+```
+
+Expression steps use the `value` input role unless the table specifies other
+roles. Parameters and input types are checked at compile time. Use Parquet
+for native `Date`, naive `Datetime`, and `Struct` outputs. To write these
+results as text, format dates, localize date-times, or extract struct fields
+first and check the text format's scalar type support.
+
+#### Decimals and money
+
+| Plugin | Configuration and result |
+| --- | --- |
+| `core.number.parse_decimal` | `String → Decimal(precision, scale)`. Set `decimal_separator` to dot or comma and specify `precision` from 1 through 38 and `scale` from 0 through precision. Optionally set a distinct `grouping_separator` to dot, comma, space, non-breaking space, narrow non-breaking space, or apostrophe. Surrounding whitespace is stripped. The integer part is required and grouping uses blocks of three. An optional leading sign and ASCII digits are accepted. Trailing fractional zeros are allowed beyond the scale. Other excess digits, scientific notation, malformed grouping and overflow report `NUMBER_INVALID`. |
+| `core.money.parse` | Uses the same decimal parameters. Set a three-uppercase-letter `currency` code and `placement` (`prefix` or `suffix`). The affix uses the code or an explicit `symbol`, separated from the signed number by `separator` (defaults to one space, can be empty). Returns `Struct` with `amount: Decimal` and `currency: String`. A malformed amount or missing or wrong affix reports `MONEY_INVALID`. |
+| `core.money.format` | `Decimal → String` for one configured currency. Set the same separators and affix as for parsing. All fractional digits at the input scale are shown. Grouping is applied when configured. |
+| `core.money.round` | `Decimal → Decimal(38, scale)`. Set the output `scale` at or below the input scale and an explicit `mode` of `half_to_even` or `half_away_from_zero`. Rounding and carry use exact integer arithmetic over the decimal coefficient. |
+| `core.currency.normalize` | `String → String`. Configure `aliases` such as `{"€": "EUR", "US Dollar": "USD"}`. Recognizes the configured codes themselves as well. Keys are stripped and uppercased, and conflicting aliases fail compilation. Unknown non-null values report `CURRENCY_UNKNOWN`. |
+
+These operations preserve nulls. The money affix and currency aliases are
+pipeline configuration. Currency symbols, codes and decimal scale carry the
+meaning assigned by that configuration. For example, `core.money.parse`
+with `decimal_separator: ","`, `grouping_separator: "."`, `precision: 10`,
+`scale: 2`, `currency: "EUR"`, `symbol: "€"` and `placement: "suffix"`
+converts `1.234,50 €` to `{amount: 1234.50, currency: "EUR"}`.
+
+#### Dates and time zones
+
+| Plugin | Configuration and result |
+| --- | --- |
+| `core.date.parse` | `String → Date`. Set an explicit `format` containing each of `%Y`, `%m` and `%d` once. The entire input must match, with a four-digit year and two-digit month and day. Invalid Gregorian dates and years outside 0001–9999 report `DATE_INVALID`. |
+| `core.date.format` | `Date → String`. Set a `format` using `%Y`, `%m`, `%d`, literals and `%%` for a percent sign. |
+| `core.date.add` | `Date → Date`. Set signed `months` and/or `days` (default 0). Calendar months are applied first and clamp to the final day of shorter months. |
+| `core.date.diff` | `Date, Date → Int64`. Bind `start` and `end`. The output is signed elapsed calendar days, calculated as end minus start. |
+| `core.date.extract` | `Date → Int32`. Set `part` to `year`, `month`, `day`, `quarter`, `iso_year`, `iso_week` or `weekday` (Monday is 1). |
+| `core.datetime.parse` | `String → Datetime("us")`. Set a complete date format plus `%H`, `%M`, and `%S` once each. Optional `%.3f` or `%.6f` immediately after seconds requires exactly that many fractional digits. A final `%:z` requires `Z` or an explicit `±HH:MM` offset and returns UTC. An omitted offset directive produces a naive timestamp. Leap seconds and the unknown offset `-00:00` report `DATETIME_INVALID`, as do other malformed timestamps. |
+| `core.timezone.localize` | Naive `Datetime →` aware `Datetime` at the same precision. Set an IANA `timezone`, `ambiguous` (`error`, `null`, `earliest`, `latest`) and `nonexistent` (`error`, `null`). The earliest/latest options choose the earlier/later instant during a repeated hour. `error` reports `LOCAL_TIME_INVALID`; `null` keeps the record with a null result. UTC instants outside the supported years or the input precision's range report `DATETIME_OUT_OF_RANGE`. |
+| `core.timezone.convert` | Aware `Datetime →` aware `Datetime`. Set the target IANA `timezone` to change the local representation while preserving the instant and precision. |
+
+Nulls propagate. Formatting, adding and extracting report `DATE_OUT_OF_RANGE`
+for dates outside years 0001–9999. Calendar operations use the Gregorian
+calendar. For example, localizing `2026-12-31 15:30:00` to `Europe/Berlin`
+and converting the result to `UTC` yields `2026-12-31 14:30:00Z`.
+
+#### Text, mappings and structure
+
+| Plugin | Configuration and result |
+| --- | --- |
+| `core.text.lower` | Unicode lowercase, independent of locale. Null propagates. |
+| `core.text.normalize` | Unicode `form` of `NFC` (default), `NFD`, `NFKC` or `NFKD`. Null propagates. |
+| `core.text.replace` | Replace all matches in a String with `replacement`. Set `pattern` and optionally `regex: true` for Polars regex and capture substitutions such as `${1}`. The default matches literally. Null propagates. |
+| `core.null.normalize` | Replace exact String markers in `values` with null. Matching is case-sensitive and includes whitespace. Existing nulls stay null. |
+| `core.mapping.replace` | Apply an inline String-to-String `mapping` using exact keys. Unknown values and nulls pass through. |
+| `core.lookup` | Set a nonempty `version` and inline String-to-String `mapping`. The captured configuration defines the result. Unmatched non-null keys report `LOOKUP_KEY_UNKNOWN` and null passes. Each key has one configured result and the operation preserves row identity. |
+| `core.conditional.when` | Bind Boolean `condition` and equal-type `then` and `otherwise` columns. True takes the former, false or null takes the latter. The selected value can be null. |
+| `core.validate.regex` | Check a String against `pattern` using Polars regex search. Use `\A` and `\z` to match the full value. Missing matches report `REGEX_MISMATCH`. Null passes, and the value is preserved. |
+| `core.validate.compare` | Bind `value` and `other` of the same numeric, temporal, Boolean or String dtype. Set `operator` to `eq`, `ne`, `lt`, `le`, `gt` or `ge`. Both values must be present for a check. A false comparison or floating-point NaN reports `COMPARISON_FAILED`. The output preserves `value`. |
+| `core.columns.split` | Split a String on a literal `separator` into an ordered Struct with named `fields` (2–256 unique names). The last field takes the unsplit remainder. Missing fields are null, empty segments are empty strings, and a null input gives a null Struct. |
+| `core.struct.field` | Extract one literal `field` from a Struct. Output retains the field dtype and propagates null. |
+
+Each issue names the original bound input and follows the pipeline's configured
+error action. Reference mappings are embedded in the pipeline JSON. Keep the
+version and its contents together to reproduce results.
+
+
 ## CSV and NDJSON example
 
 Set `source.format` and `sink.format` independently to `csv`, `ndjson` or

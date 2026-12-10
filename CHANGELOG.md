@@ -25,6 +25,11 @@
   replacement, column selection and simultaneous renaming, required values,
   and inclusive numeric ranges. Column operations preserve row identity and
   pending diagnostics in both error modes.
+- Add Core plugins for exact regional decimals and money, Gregorian date
+  operations, explicit time-zone policies, inline reference data, conditional
+  selection, text cleanup, structural transforms and cross-field validation.
+- Run any individual Core plugin or reference backend with
+  `examples/core_plugins.py --plugin PLUGIN_ID`.
 - Bundled native Polars expression `reference.rust.increment` for checked
   `Int64 + 1` on Polars 1.44.2.
 - Bounded external Python batch expressions with host-approved entry points,
