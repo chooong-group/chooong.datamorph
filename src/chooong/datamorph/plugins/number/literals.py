@@ -1,4 +1,4 @@
-"""Exact Core plugin literals derived from the bound Polars dtype."""
+"""Exact numeric literals derived from the bound Polars dtype."""
 
 import math
 import struct
@@ -7,18 +7,14 @@ from decimal import Decimal
 import polars as pl
 from polars.datatypes import DataTypeClass
 
-from chooong.datamorph._schema import (
+from chooong.datamorph.core.schema import (
     _MAX_DECIMAL_PRECISION,
-    _boolean,
     _decimal,
     _IntegerBounds,
-    _string,
-    _timestamp,
 )
 
 type _DType = pl.DataType | DataTypeClass
 type _Number = int | float | Decimal
-type _Literal = _Number | str | bool
 
 
 def _float(value: object, dtype: _DType) -> float:
@@ -45,15 +41,3 @@ def _number(value: object, dtype: _DType) -> _Number:
             value = str(value)
         return _decimal(value, dtype, trim_trailing_zeros=True)
     raise ValueError("expected an Integer, Float or Decimal input column")
-
-
-def _replacement(value: object, dtype: _DType) -> _Literal:
-    if dtype.is_numeric():
-        return _number(value, dtype)
-    if dtype == pl.String:
-        return _string(value)
-    if dtype == pl.Boolean:
-        return _boolean(value, csv=False)
-    if isinstance(dtype, pl.Datetime) and dtype.time_zone is not None:
-        return _timestamp(value, dtype)
-    raise ValueError(f"replacements for {dtype} are unsupported")

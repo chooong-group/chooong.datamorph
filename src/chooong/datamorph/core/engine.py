@@ -19,9 +19,8 @@ import polars.selectors as cs
 from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
-from chooong.datamorph._batch import _build_batch
-from chooong.datamorph._columns import _ResolvedColumns
-from chooong.datamorph._config import (
+from chooong.datamorph.core.batch import _build_batch
+from chooong.datamorph.core.config import (
     ParquetSink,
     ParquetSource,
     PipelineConfig,
@@ -30,9 +29,18 @@ from chooong.datamorph._config import (
     _Format,
     _SinkConfig,
 )
-from chooong.datamorph._parquet import ROW_GROUP_SIZE, _write_adaptive_parquet
-from chooong.datamorph._publication import _missing_names_alias, _publication_lock
-from chooong.datamorph._reject import (
+from chooong.datamorph.core.parquet import ROW_GROUP_SIZE, _write_adaptive_parquet
+from chooong.datamorph.core.plugin_api import (
+    PluginBackend,
+    ResolvedExpression,
+    ResolvedPythonBatch,
+    ResolvedStep,
+    Step,
+    StepValidationError,
+)
+from chooong.datamorph.core.publication import _missing_names_alias, _publication_lock
+from chooong.datamorph.core.registry import PluginRegistry
+from chooong.datamorph.core.reject import (
     _BoundIssue,
     _Checkpoint,
     _CompiledColumns,
@@ -43,17 +51,9 @@ from chooong.datamorph._reject import (
     _scan,
     _write_parquet,
 )
-from chooong.datamorph._schema import _check_parquet_type
-from chooong.datamorph._text_io import _check_text_schema, _scan_text, _write_text
-from chooong.datamorph.plugins import (
-    PluginBackend,
-    PluginRegistry,
-    ResolvedExpression,
-    ResolvedPythonBatch,
-    ResolvedStep,
-    Step,
-    StepValidationError,
-)
+from chooong.datamorph.core.schema import _check_parquet_type
+from chooong.datamorph.core.text_io import _check_text_schema, _scan_text, _write_text
+from chooong.datamorph.plugins.columns.projection import _ResolvedColumns
 
 _DEFAULT_REGISTRY: Final = PluginRegistry.with_core()
 type _EngineStep = ResolvedExpression | ResolvedPythonBatch | _ResolvedColumns

@@ -290,7 +290,7 @@ def test_occupied_target_fails_before_staging(
 
     stage = Mock(side_effect=AssertionError("staging must not start"))
     write = Mock(side_effect=AssertionError("writing must not start"))
-    monkeypatch.setattr("chooong.datamorph._engine.TemporaryDirectory", stage)
+    monkeypatch.setattr("chooong.datamorph.core.engine.TemporaryDirectory", stage)
     monkeypatch.setattr(ExecutionPlan, "_write_checked", write)
     with pytest.raises(FileExistsError) as error:
         plan.run()

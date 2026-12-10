@@ -13,7 +13,7 @@ import polars as pl
 from polars.datatypes import DataTypeClass
 from polars.exceptions import PolarsError
 
-from chooong.datamorph._config import _TextColumn
+from chooong.datamorph.core.config import _TextColumn
 
 _INTEGER_TYPES = MappingProxyType(
     {

@@ -363,7 +363,7 @@ def entry_points_fixture(monkeypatch: pytest.MonkeyPatch) -> tuple[list[EntryPoi
         calls.append(entry.name)
         return original_load(entry)
 
-    monkeypatch.setattr("chooong.datamorph.plugins.entry_points", discover)
+    monkeypatch.setattr("chooong.datamorph.integrations.entry_points.entry_points", discover)
     monkeypatch.setattr(EntryPoint, "load", load)
     return entries, calls
 

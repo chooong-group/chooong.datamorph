@@ -13,9 +13,9 @@ import polars as pl
 import polars.selectors as cs
 from polars.io.partition import SinkedPathsCallbackArgs
 
-from chooong.datamorph._config import _ErrorFormat
-from chooong.datamorph._parquet import ROW_GROUP_SIZE
-from chooong.datamorph.plugins import IssueRule, PluginExecutionError
+from chooong.datamorph.core.config import _ErrorFormat
+from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
+from chooong.datamorph.core.plugin_api import IssueRule, PluginExecutionError
 
 _RAW_VALUE_CHARS: Final = 256
 _ERROR_SCHEMA: Final = pl.Schema(

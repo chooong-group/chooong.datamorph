@@ -9,7 +9,7 @@ from polars.plugins import register_plugin_function
 from pydantic import BaseModel
 
 from chooong.datamorph import rust
-from chooong.datamorph.plugins import (
+from chooong.datamorph.core.plugin_api import (
     PLUGIN_API_VERSION,
     ExpressionPlugin,
     ExpressionResult,
@@ -64,19 +64,21 @@ def _increment(inputs: Mapping[str, pl.Expr], params: _IncrementParams) -> Expre
     )
 
 
-_INCREMENT = ExpressionPlugin(
-    PluginManifest(
-        name="reference.rust.increment",
-        api_version=PLUGIN_API_VERSION,
-        kind=PluginKind.EXPRESSION,
-        backend=PluginBackend.RUST,
-        params_model=_IncrementParams,
-        input_roles=(_VALUE,),
-        streamable=True,
-        deterministic=True,
-        row_preserving=True,
-        emits_issues=True,
-        input_dtypes=(InputDType(_VALUE, pl.Int64()),),
+PLUGINS = (
+    ExpressionPlugin(
+        PluginManifest(
+            name="reference.rust.increment",
+            api_version=PLUGIN_API_VERSION,
+            kind=PluginKind.EXPRESSION,
+            backend=PluginBackend.RUST,
+            params_model=_IncrementParams,
+            input_roles=(_VALUE,),
+            streamable=True,
+            deterministic=True,
+            row_preserving=True,
+            emits_issues=True,
+            input_dtypes=(InputDType(_VALUE, pl.Int64()),),
+        ),
+        _increment,
     ),
-    _increment,
 )

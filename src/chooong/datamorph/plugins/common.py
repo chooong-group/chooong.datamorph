@@ -1,13 +1,12 @@
 """Common contracts for bundled Polars operations."""
 
-from typing import Final
+from typing import Annotated, Final
 
 import polars as pl
 from polars.exceptions import PolarsError
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-from chooong.datamorph._schema import _string
-from chooong.datamorph.plugins import (
+from chooong.datamorph.core.plugin_api import (
     PLUGIN_API_VERSION,
     ExpressionResult,
     InputDType,
@@ -15,8 +14,10 @@ from chooong.datamorph.plugins import (
     PluginBackend,
     PluginKind,
     PluginManifest,
+    _Identifier,
     _PluginBindingError,
 )
+from chooong.datamorph.core.schema import _string
 
 _VALUE: Final = "value"
 _STRING_INPUT = (InputDType(_VALUE, pl.String()),)
@@ -28,6 +29,14 @@ class _Params(BaseModel):
 
 class _NoParams(_Params):
     pass
+
+
+class _ColumnsParams(_Params):
+    columns: Annotated[list[_Identifier], Field(min_length=1)]
+
+
+class _PatternParams(_Params):
+    pattern: Annotated[str, Field(min_length=1)]
 
 
 def _manifest[Params: _Params](

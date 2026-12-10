@@ -1,8 +1,8 @@
 """DataMorph's public pipeline API and native Rust module."""
 
 from chooong.datamorph import rust
-from chooong.datamorph._config import PipelineConfig
-from chooong.datamorph._engine import (
+from chooong.datamorph.core.config import PipelineConfig
+from chooong.datamorph.core.engine import (
     ExecutionPlan,
     ExecutionReport,
     PartialPublicationError,

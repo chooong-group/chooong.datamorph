@@ -15,9 +15,9 @@ import polars as pl
 import polars.selectors as cs
 from polars.io.plugins import register_io_source
 
-from chooong.datamorph._config import CsvSink, CsvSource, _TextSinkConfig, _TextSourceConfig
-from chooong.datamorph._parquet import ROW_GROUP_SIZE
-from chooong.datamorph._schema import (
+from chooong.datamorph.core.config import CsvSink, CsvSource, _TextSinkConfig, _TextSourceConfig
+from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
+from chooong.datamorph.core.schema import (
     _FIRST_SECOND,
     _LAST_SECOND,
     _TICKS_PER_SECOND,

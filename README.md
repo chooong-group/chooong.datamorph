@@ -14,6 +14,18 @@ Start with the [runnable examples](examples/README.md). See the
 [pipeline guide](docs/pipelines.md) for file and error-handling contracts and
 the [plugin API](docs/plugins.md) for expression contracts and entry points.
 
+## Package layout
+
+- `core/` contains pipeline execution, configuration, file I/O, the plugin
+  registry, and diagnostics.
+- `plugins/` groups bundled operations by domain, including `text/`, `date/`,
+  `number/`, `money/`, `mapping/`, `validate/`, and `columns/`.
+- `integrations/` discovers separately installed plugins that the host has
+  approved. Domain-specific extension packages use the plugin entry point.
+
+Import pipeline types from `chooong.datamorph` and plugin types from
+`chooong.datamorph.plugins`.
+
 ## Development
 
 Requires CPython 3.12–3.14, uv 0.11.21, Rust 1.95.0, Cargo and a native linker.

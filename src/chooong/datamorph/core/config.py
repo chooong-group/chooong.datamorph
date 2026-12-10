@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-from chooong.datamorph.plugins import Step
+from chooong.datamorph.core.plugin_api import Step
 
 
 def _local_path(value: object) -> str:

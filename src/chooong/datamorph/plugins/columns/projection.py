@@ -2,20 +2,25 @@
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Annotated
 
 import polars as pl
 import polars.selectors as cs
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from chooong.datamorph.plugins import (
+from chooong.datamorph.core.plugin_api import (
     PipelineResult,
+    PluginKind,
     ResolvedPipeline,
     Step,
     StepValidationError,
     _context,
+    _Identifier,
     _PipelinePlugin,
     _PluginBindingError,
 )
+from chooong.datamorph.plugins.common import _ColumnsParams, _manifest, _Params
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,3 +98,27 @@ class _ColumnPlugin[Model: BaseModel](_PipelinePlugin[Model]):
 
         resolved = _ResolvedColumns(step.id, step.plugin, self.manifest, apply, operation)
         return resolved
+
+
+class _RenameParams(_Params):
+    mapping: Annotated[dict[_Identifier, _Identifier], Field(min_length=1)]
+
+
+def _select(params: _ColumnsParams) -> _Select:
+    return _Select(tuple(params.columns))
+
+
+def _rename(params: _RenameParams) -> _Rename:
+    return _Rename(MappingProxyType(params.mapping))
+
+
+PLUGINS = (
+    _ColumnPlugin(
+        _manifest("core.columns.select", _ColumnsParams, kind=PluginKind.PIPELINE, input_roles=()),
+        _select,
+    ),
+    _ColumnPlugin(
+        _manifest("core.columns.rename", _RenameParams, kind=PluginKind.PIPELINE, input_roles=()),
+        _rename,
+    ),
+)

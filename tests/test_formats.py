@@ -18,12 +18,11 @@ from chooong.datamorph import (
     Pipeline,
     PipelineAbort,
     PipelineConfig,
-    _parquet,
-    _text_io,
 )
-from chooong.datamorph._config import CsvSource, NdjsonSource
-from chooong.datamorph._schema import _Column
-from chooong.datamorph._text_io import _TextReader
+from chooong.datamorph.core import parquet, text_io
+from chooong.datamorph.core.config import CsvSource, NdjsonSource
+from chooong.datamorph.core.schema import _Column
+from chooong.datamorph.core.text_io import _TextReader
 
 _FORMATS: Final = ("csv", "ndjson", "parquet")
 _TEXT: Final = ("csv", "ndjson")
@@ -252,7 +251,7 @@ def test_source_batches_respect_encoded_byte_budget(
     else:
         record = (json.dumps({"value": value}, ensure_ascii=False) + "\n").encode()
         source.write_bytes(record * 5)
-    monkeypatch.setattr(_text_io, "_MAX_TEXT_BATCH_BYTES", len(record) * 2)
+    monkeypatch.setattr(text_io, "_MAX_TEXT_BATCH_BYTES", len(record) * 2)
     config = _config(
         {"format": source_format, "path": source, "schema": _schema(("value",), ("String",))},
         {"format": "parquet", "path": tmp_path / "unused.parquet"},
@@ -361,7 +360,7 @@ def test_reject_uses_logical_source_record_index(tmp_path: Path, source_format: 
 def test_late_text_failure_keeps_both_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_format: str, late: bytes, message: str
 ) -> None:
-    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", 48)
+    monkeypatch.setattr(text_io, "_MAX_TEXT_RECORD_BYTES", 48)
     source, output, error = (tmp_path / name for name in ("input", "result", "errors.ndjson"))
     if source_format == "csv":
         source.write_bytes(b"value\n" + b"41\n" * 8_200 + late)
@@ -396,9 +395,9 @@ def test_csv_multiline_record_byte_boundary(
     escaped = value.replace('"', '""')
     row = f'"{escaped}"\r\n'.encode()
     limit = len(row) - extra_byte
-    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", limit)
+    monkeypatch.setattr(text_io, "_MAX_TEXT_RECORD_BYTES", limit)
     # The header CRLF straddles the buffer boundary.
-    monkeypatch.setattr(_text_io, "_CSV_READ_BYTES", len(b"value\r"))
+    monkeypatch.setattr(text_io, "_CSV_READ_BYTES", len(b"value\r"))
     source.write_bytes(b"value\r\n" + row + b"next\r")
     config = _config(
         {"format": "csv", "path": source, "schema": _schema(("value",), ("String",))},
@@ -422,7 +421,7 @@ def test_csv_output_record_byte_limit(
     encoded = ('"' + value.replace('"', '""') + '"\r\n').encode()
     limit = len(encoded)
     data = b"x" * (limit - 1) + b"\n" if expand else encoded
-    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", limit)
+    monkeypatch.setattr(text_io, "_MAX_TEXT_RECORD_BYTES", limit)
     source.write_bytes(b"value\nfirst\n" + data)
     output.write_bytes(b"old result")
     error.write_bytes(b"old diagnostics")
@@ -461,7 +460,7 @@ def test_ndjson_output_record_byte_limit(
     limit = len(encoded) - 2 * expand
     data = ('"' + value.replace('"', '""') + '"\r\n').encode()
     assert len(data) <= limit
-    monkeypatch.setattr(_text_io, "_MAX_TEXT_RECORD_BYTES", limit)
+    monkeypatch.setattr(text_io, "_MAX_TEXT_RECORD_BYTES", limit)
     source.write_bytes(b"value\nfirst\n" + data)
     output.write_bytes(b"old result")
     error.write_bytes(b"old diagnostics")
@@ -501,7 +500,7 @@ def test_text_to_parquet_across_different_row_group_widths(
     }
     data = [{"value": str(i), "payload": value} for i, value in enumerate(payloads)]
     source.write_text("".join(json.dumps(record) + "\n" for record in data), encoding="utf-8")
-    monkeypatch.setattr(_parquet, "_ROW_GROUP_BYTES", 48)
+    monkeypatch.setattr(parquet, "_ROW_GROUP_BYTES", 48)
     error = tmp_path / "errors.ndjson" if reject else None
     plan = Pipeline(_config(options, {"format": "parquet", "path": output}, cast=True, error=error))
     assert plan.compile().run().output_rows == len(payloads)

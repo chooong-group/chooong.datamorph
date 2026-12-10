@@ -37,6 +37,11 @@
 - Runnable examples for Core transformations, file formats, diagnostics,
   DataSift interoperability and Polars, Rust and Python batch plugins.
 
+### Changed
+
+- Organize source modules into pipeline core, bundled plugins by domain, and
+  external integrations. Public imports and plugin IDs stay compatible.
+
 ### Fixed
 
 - Text readers cap batches by input bytes as well as row count. Parquet

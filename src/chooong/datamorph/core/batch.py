@@ -6,7 +6,7 @@ from typing import Final
 import polars as pl
 import polars.selectors as cs
 
-from chooong.datamorph.plugins import (
+from chooong.datamorph.core.plugin_api import (
     BatchInput,
     BatchResult,
     ExpressionResult,
