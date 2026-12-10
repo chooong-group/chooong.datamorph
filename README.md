@@ -10,8 +10,9 @@ to a separate NDJSON or Parquet file. Try each Core operation using the
 The wheel includes a native Rust expression. The registry also supports
 separately installed Python batch plugins with host approval and execution opt-in.
 
-See the [pipeline guide](docs/pipelines.md) for examples and the
-[plugin API](docs/plugins.md) for expression contracts and entry points.
+Start with the [runnable examples](examples/README.md). See the
+[pipeline guide](docs/pipelines.md) for file and error-handling contracts and
+the [plugin API](docs/plugins.md) for expression contracts and entry points.
 
 ## Development
 

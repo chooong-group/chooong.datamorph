@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "source": {
+    "format": "csv",
+    "path": "orders.csv",
+    "delimiter": ";",
+    "null_marker": "MISSING",
+    "schema": [
+      {"name": "order_id", "dtype": "UInt64"},
+      {"name": "customer", "dtype": "String"},
+      {"name": "region", "dtype": "String"},
+      {"name": "quantity", "dtype": "String"}
+    ]
+  },
+  "steps": [
+    {"id": "trim_customer", "plugin": "core.text.strip", "inputs": {"value": "customer"}, "output": "customer"},
+    {"id": "uppercase_customer", "plugin": "core.text.upper", "inputs": {"value": "customer"}, "output": "customer"},
+    {"id": "customer_label", "plugin": "core.text.concat", "output": "label", "params": {"columns": ["customer", "region"], "separator": " / "}},
+    {"id": "require_label", "plugin": "core.validate.required", "inputs": {"value": "label"}, "output": "label"},
+    {"id": "trim_quantity", "plugin": "core.text.strip", "inputs": {"value": "quantity"}, "output": "quantity"},
+    {"id": "parse_quantity", "plugin": "core.cast", "inputs": {"value": "quantity"}, "output": "quantity", "params": {"dtype": "Int64"}},
+    {"id": "default_quantity", "plugin": "core.fill_null", "inputs": {"value": "quantity"}, "output": "quantity", "params": {"value": 0}},
+    {"id": "rename_columns", "plugin": "core.columns.rename", "params": {"mapping": {"label": "customer_label", "quantity": "units"}}},
+    {"id": "select_columns", "plugin": "core.columns.select", "params": {"columns": ["order_id", "customer_label", "units"]}},
+    {"id": "check_units", "plugin": "core.validate.range", "inputs": {"value": "units"}, "output": "units", "params": {"minimum": 0, "maximum": 10}}
+  ],
+  "sink": {"format": "parquet", "path": "clean-orders.parquet"},
+  "error_handling": {
+    "action": "reject_row",
+    "include_raw_value": true,
+    "sink": {"format": "ndjson", "path": "errors.ndjson"}
+  }
+}

@@ -34,6 +34,8 @@
   `Int64 + 1` on Polars 1.44.2.
 - Bounded external Python batch expressions with host-approved entry points,
   explicit execution opt-in and validation of row IDs, values and issue masks.
+- Runnable examples for Core transformations, file formats, diagnostics,
+  DataSift interoperability and Polars, Rust and Python batch plugins.
 
 ### Fixed
 
