@@ -38,6 +38,7 @@ def _config(
 ) -> PipelineConfig:
     errors: dict[str, object] = {"action": "reject_row" if reject else "abort"}
     if reject and diagnostics:
+        errors["include_raw_value"] = True
         errors["sink"] = {"format": "parquet", "path": root / "issues.parquet", "overwrite": True}
     return PipelineConfig.model_validate(
         {

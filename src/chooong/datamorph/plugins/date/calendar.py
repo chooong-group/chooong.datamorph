@@ -255,8 +255,9 @@ def _business_days(inputs: Mapping[str, pl.Expr], params: _BusinessDaysParams) -
         week_mask=tuple(day not in weekend for day in range(1, _WEEK_DAYS + 1)),
         holidays=sorted(params.holidays),
     ).cast(pl.Int64)
+    sign = pl.when(reverse).then(-1).otherwise(1)
     return ExpressionResult(
-        pl.when(reverse).then(-count).otherwise(count),
+        count * sign,
         (
             _supported_date_issue(start, present & ~start_ok),
             _supported_date_issue(end, present & ~end_ok),

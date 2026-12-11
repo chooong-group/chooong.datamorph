@@ -137,11 +137,12 @@ class _TargetRates:
     coefficients: Mapping[str, int]
     scale: int
 
-    def lookup(self, code: pl.Expr) -> pl.Expr:
+    def lookup(self, index: pl.Expr, currencies: list[str]) -> pl.Expr:
         if not self.coefficients:
             return pl.lit(None, dtype=pl.Int128())
-        index = code.cast(pl.Enum(list(self.coefficients)), strict=False).to_physical()
-        table = pl.lit(list(self.coefficients.values()), dtype=pl.List(pl.Int128))
+        table = pl.lit(
+            [self.coefficients.get(code) for code in currencies], dtype=pl.List(pl.Int128)
+        )
         return table.list.get(index, null_on_oob=True)
 
 
@@ -270,12 +271,19 @@ def _convert(
     target = _target_type(params.precision, _exponent(params.target_currency, exponents))
     source_limit = _decimal_limit(dtype)
     rates = _bind_rates(params, exponents, source_limit)
-    rate = rates.lookup(code)
+    currencies = list(exponents)
+    # Use one row-wise index for membership and lookup. Independent membership
+    # joins can make the streaming engine buffer branches of the source.
+    index = code.cast(pl.Enum(currencies), strict=False).to_physical()
+    has_exponent = pl.lit(
+        [exponent is not None for exponent in exponents.values()], dtype=pl.List(pl.Boolean)
+    )
+    defined = has_exponent.list.get(index, null_on_oob=True).fill_null(False)
+    rate = rates.lookup(index, currencies)
     coefficient = _bounded(amount.to_physical(), -source_limit, source_limit)
     value = _scale_product(coefficient * rate, dtype.scale + rates.scale, target, params.mode)
     present = amount.is_not_null() & code.is_not_null()
-    known = code.is_in(list(exponents))
-    defined = code.is_in([entry for entry, exponent in exponents.items() if exponent is not None])
+    known = index.is_not_null()
     return ExpressionResult(
         value,
         (
