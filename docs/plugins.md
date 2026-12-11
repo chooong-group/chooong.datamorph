@@ -158,7 +158,9 @@ this schema during compilation. Third-party expression builders keep their
 two-argument callable signature.
 
 The engine also runs Core select and rename through projections over named
-columns. Arbitrary `PipelinePlugin` callbacks cannot run in compiled pipelines
+columns. The bundled deduplication operations have an explicit contract for
+global grouping and original row indices. See [Duplicate detection and
+removal](standard-plugins.md#duplicate-detection-and-removal). Arbitrary `PipelinePlugin` callbacks cannot run in compiled pipelines
 because the manifest does not establish row identity. See the [Core
 configuration examples](pipelines.md#core-transformations-and-validation).
 

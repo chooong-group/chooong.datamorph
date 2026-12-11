@@ -4,7 +4,9 @@ DataMorph compiles JSON pipeline configurations and streams local CSV, NDJSON
 and Parquet files through Polars expressions. The source and result formats
 are configured independently. Core plugins cover text, regional decimals and
 money, Gregorian dates, Gregorian/Persian calendar conversion, time zones,
-reference mappings, and validation.
+reference mappings, and validation. P1 standard plugins add arithmetic, country
+normalization, contact data, unit conversion, duplicate processing and privacy
+transformations. The optional domain wheel adds Banking and Commerce.
 A pipeline can reject individual rows, count their issues and write diagnostics
 to a separate NDJSON or Parquet file.
 The wheel includes a native Rust expression. The registry also supports
@@ -12,7 +14,9 @@ separately installed Python batch plugins with host approval and execution opt-i
 
 Run a [standalone example for any plugin](examples/README.md#standalone-plugin-examples).
 The [pipeline guide](docs/pipelines.md) covers file and error handling. The
-[plugin API](docs/plugins.md) covers plugin contracts and entry points.
+[plugin API](docs/plugins.md) covers plugin contracts and entry points. The
+[P1 reference](docs/standard-plugins.md) lists all standard operations and
+explains how to install the domain wheel.
 
 ## Package layout
 

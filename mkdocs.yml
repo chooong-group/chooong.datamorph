@@ -19,4 +19,5 @@ nav:
   - Development: index.md
   - Parquet pipelines: pipelines.md
   - Plugin API: plugins.md
+  - P1 standard plugins: standard-plugins.md
   - Parquet benchmarks: benchmarks.md

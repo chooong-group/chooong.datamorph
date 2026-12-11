@@ -68,7 +68,8 @@ If a strict cast fails, `run()` raises `PipelineAbort` with attributes
 schema and plugin failures surface as technical exceptions. The staged file is
 removed on failure, and an existing destination remains intact.
 
-The default registry contains all Core plugins and the bundled Rust reference
+The default registry contains all Core plugins, the bundled
+[P1 standard plugins](standard-plugins.md) and the bundled Rust reference
 expression. To use them alongside
 approved extensions, build a registry with
 `PluginRegistry.with_core(allowed_external_ids={"example.quantity"})` and pass
@@ -448,10 +449,12 @@ row once at the end of the step and passes the remaining rows to the next step
 in source order. A null mask raises `PluginExecutionError`, including on a row
 where another rule returns true. Invalid files, plugin failures and write
 errors abort the run. The compiler requires deterministic, row-preserving,
-streamable Polars expressions in this mode. Core select and rename also run
-in this mode.
+streamable Polars expressions in this mode. Core select and rename and the
+bundled [duplicate operations](standard-plugins.md#duplicate-detection-and-removal)
+also support it.
 
-On success, `report.input_rows == report.output_rows + report.rejected_rows`.
+On success, `input_rows == output_rows + rejected_rows + duplicate_rows_removed`
+in the execution report. Duplicate removal is an explicit transformation.
 `error_count` counts events, and `error_counts_by_code` adds occurrences of
 the same code across rules and steps. Its values sum to `error_count`. Omit
 `sink` to skip diagnostic serialization with the same results and counts.
