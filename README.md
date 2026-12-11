@@ -7,8 +7,8 @@ money, exact currency and minor-unit conversion, Gregorian dates, business
 and fiscal calendars, Gregorian/Persian calendar conversion, time zones,
 reference mappings, and validation. P1 standard plugins add arithmetic, country
 normalization, contact data, unit conversion, duplicate processing and privacy
-transformations. Optional wheels add Banking and Commerce, offline VAT checks,
-WGS 84 point operations and UN/EDIFACT orders.
+transformations. Optional wheels add Banking, Commerce, historical Finance
+conversions, offline VAT checks, WGS 84 point operations and UN/EDIFACT orders.
 A pipeline can reject individual rows, count their issues and write diagnostics
 to a separate NDJSON or Parquet file.
 The wheel includes a native Rust expression. The registry also supports
@@ -18,7 +18,8 @@ Run a [standalone example for any plugin](examples/README.md#standalone-plugin-e
 The [pipeline guide](docs/pipelines.md) covers file and error handling. The
 [plugin API](docs/plugins.md) covers plugin contracts and entry points. The
 [P1 reference](docs/standard-plugins.md) lists all standard operations and
-explains how to install the domain wheel. The [P2 reference](docs/specialized-plugins.md)
+explains how to install the domain wheel. The [Finance reference](docs/finance-plugins.md)
+covers currency and dated rate snapshots. The [P2 reference](docs/specialized-plugins.md)
 covers the specialized wheel and its profiles.
 
 ## Package layout

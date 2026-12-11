@@ -20,5 +20,6 @@ nav:
   - Parquet pipelines: pipelines.md
   - Plugin API: plugins.md
   - P1 standard plugins: standard-plugins.md
+  - P1 Finance plugins: finance-plugins.md
   - P2 specialized plugins: specialized-plugins.md
   - Parquet benchmarks: benchmarks.md

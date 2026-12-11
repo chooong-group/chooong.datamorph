@@ -50,6 +50,9 @@
   work calendars and fiscal year labels.
 - Add `core.currency.minor_units` and `core.currency.convert` for exact
   conversions with versioned currency and directed rate snapshots.
+- Add the optional `chooong.datamorph-finance` wheel with currency exponent
+  lookup, exact amount scale validation and dated FX conversion with
+  snapshot provenance.
 
 ### Changed
 

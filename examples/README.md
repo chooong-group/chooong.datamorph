@@ -90,6 +90,26 @@ uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 | `records.deduplicate` | [plugins/records/deduplicate.py](plugins/records/deduplicate.py) |
 | `units.convert` | [plugins/units/convert.py](plugins/units/convert.py) |
 
+### P1 Finance plugins
+
+Install the optional Finance wheel into the development environment. The
+examples approve the plugin IDs they use and work with synthetic snapshots.
+
+```bash
+uv build --wheel --out-dir dist/finance integrations/finance
+uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
+uv run --frozen --no-sync python examples/integrations/finance/reporting.py
+```
+
+| Plugin ID | Example |
+| --- | --- |
+| `finance.currency.minor_units` | [minor_units.py](integrations/finance/minor_units.py) |
+| `finance.amount.validate_scale` | [validate_scale.py](integrations/finance/validate_scale.py) |
+| `finance.fx.convert` | [fx_convert.py](integrations/finance/fx_convert.py) |
+
+The [reporting pipeline](integrations/finance/reporting.py) combines all three
+plugins and prints the rate date, snapshot version and row diagnostics.
+
 ### P2 specialized plugins
 
 Install the specialized wheel in the development environment. The examples

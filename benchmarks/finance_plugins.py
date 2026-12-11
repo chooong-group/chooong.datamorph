@@ -1,0 +1,243 @@
+"""Measure dated Finance conversion with the full inline snapshot under cgroup v2."""
+
+import argparse
+import json
+import resource
+from datetime import date, timedelta
+from decimal import ROUND_HALF_EVEN, Decimal
+from itertools import islice, product
+from pathlib import Path
+from string import ascii_uppercase
+from time import perf_counter
+from typing import Final
+
+import polars as pl
+
+from benchmarks.parquet_engine import _CGROUP, _bytes_or_none, _sample_staging
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+_DAYS: Final = 128
+_CODES_COUNT: Final = 128
+_QUOTES: Final = _DAYS * _CODES_COUNT
+_CODES: Final = tuple(
+    "".join(code) for code in islice(product(ascii_uppercase, repeat=3), _CODES_COUNT)
+)
+_START: Final = date(2026, 1, 1)
+_VERSION: Final = "synthetic-daily-1"
+_TARGET: Final = "ZZX"
+_AMOUNT: Final = Decimal("10.05")
+_EXPONENT: Final = 2
+
+
+def _generate(path: Path, rows: int, invalid_every: int) -> None:
+    idx = pl.col("id")
+    slot = idx % _QUOTES
+    code = pl.lit(list(_CODES), dtype=pl.List(pl.String)).list.get(slot // _DAYS)
+    (
+        pl.LazyFrame()
+        .select(pl.int_range(rows, dtype=pl.Int64).alias("id"))
+        .with_columns(
+            code.alias("code"),
+            pl.when(idx % invalid_every == 0)
+            .then(pl.lit(_START + timedelta(days=_DAYS)))
+            .otherwise(pl.lit(_START) + pl.duration(days=slot % _DAYS))
+            .alias("rate_date"),
+            pl.when(idx % 2 == 0)
+            .then(_AMOUNT)
+            .otherwise(-_AMOUNT)
+            .cast(pl.Decimal(12, 4))
+            .alias("amount"),
+        )
+        .sink_parquet(path, compression="uncompressed", row_group_size=16_384, engine="streaming")
+    )
+
+
+def _rate(slot: int) -> Decimal:
+    return Decimal(1005 + slot).scaleb(-3)
+
+
+def _config(directory: Path, input_file: Path, diagnostics: bool) -> PipelineConfig:
+    errors: dict[str, object] = {"action": "reject_row"}
+    if diagnostics:
+        errors["sink"] = {"format": "parquet", "path": directory / "issues.parquet"}
+    entries = [
+        {
+            "source_currency": _CODES[slot // _DAYS],
+            "target_currency": _TARGET,
+            "rate_date": (_START + timedelta(days=slot % _DAYS)).isoformat(),
+            "rate": format(_rate(slot), "f"),
+        }
+        for slot in range(_QUOTES)
+    ]
+    currencies = {
+        "source": "synthetic",
+        "version": "bench-1",
+        "entries": [{"code": code, "exponent": _EXPONENT} for code in (*_CODES, _TARGET)],
+    }
+    return PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "sink": {"format": "parquet", "path": directory / "output.parquet"},
+            "error_handling": errors,
+            "steps": [
+                {
+                    "id": "minor",
+                    "plugin": "finance.currency.minor_units",
+                    "output": "exponent",
+                    "inputs": {"currency": "code"},
+                    "params": {"currencies": currencies},
+                },
+                {
+                    "id": "scale",
+                    "plugin": "finance.amount.validate_scale",
+                    "output": "amount",
+                    "inputs": {"amount": "amount", "currency": "code"},
+                    "params": {"currencies": currencies},
+                },
+                {
+                    "id": "fx",
+                    "plugin": "finance.fx.convert",
+                    "output": "converted",
+                    "inputs": {
+                        "amount": "amount",
+                        "source_currency": "code",
+                        "rate_date": "rate_date",
+                    },
+                    "params": {
+                        "target_currency": _TARGET,
+                        "mode": "half_to_even",
+                        "currencies": currencies,
+                        "rates": {
+                            "source": "synthetic",
+                            "version": _VERSION,
+                            "rate_type": "closing_mid",
+                            "entries": entries,
+                        },
+                    },
+                },
+            ],
+        }
+    )
+
+
+def _verify(output: Path, errors: Path | None, rows: int, invalid_every: int) -> None:
+    amounts = [
+        (_AMOUNT * _rate(slot)).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+        for slot in range(_QUOTES)
+    ]
+    reference = pl.DataFrame(
+        {
+            "slot": range(_QUOTES),
+            "expected": pl.Series(amounts, dtype=pl.Decimal(38, 4)),
+        }
+    ).lazy()
+    index = pl.col("id")
+    converted = pl.col("converted")
+    sign = pl.when(index % 2 == 0).then(1).otherwise(-1)
+    valid = (
+        index.is_between(0, rows - 1)
+        & (index % invalid_every != 0)
+        & (index.diff() > 0).fill_null(True)
+        & (pl.col("exponent") == _EXPONENT)
+        & (converted.struct.field("currency") == _TARGET)
+        & (converted.struct.field("snapshot_version") == _VERSION)
+        & (converted.struct.field("rate_date") == pl.col("rate_date"))
+        & (converted.struct.field("amount") == pl.col("expected") * sign)
+    ).fill_null(False)
+    result_ok = (
+        pl.scan_parquet(output)
+        .with_columns((index % _QUOTES).alias("slot"))
+        .join(reference, on="slot", how="left", maintain_order="left")
+        .select(valid.all())
+        .collect(engine="streaming")
+        .item()
+    )
+    if not result_ok:
+        raise ValueError("the Finance result disagrees with the independent reference")
+    if errors is not None:
+        checks = (
+            (pl.col("record_index") < rows)
+            & (pl.col("record_index") % invalid_every == 0)
+            & (pl.col("code") == "FX_RATE_MISSING")
+            & (pl.col("field") == "rate_date")
+        )
+        valid_events, unique_positions = (
+            pl.scan_parquet(errors)
+            .select(
+                checks.fill_null(False).all().alias("valid"),
+                pl.col("record_index").n_unique().alias("unique_positions"),
+            )
+            .collect(engine="streaming")
+            .row(0)
+        )
+        if not valid_events or unique_positions != (rows + invalid_every - 1) // invalid_every:
+            raise ValueError("unexpected Finance diagnostic records")
+
+
+def _measure(
+    directory: Path, input_file: Path, rows: int, invalid_every: int, diagnostics: bool
+) -> None:
+    limit = _bytes_or_none(_CGROUP / "memory.max")
+    swap = _bytes_or_none(_CGROUP / "memory.swap.max")
+    if limit is None or swap != 0:
+        raise ValueError("measurement requires a fixed cgroup memory.max and swap disabled")
+    config = _config(directory, input_file, diagnostics)
+    registry = PluginRegistry.with_core(allowed_external_ids={step.plugin for step in config.steps})
+    errors = None if config.error_handling.sink is None else config.error_handling.sink.path
+    with _sample_staging(config.sink.path, errors, enabled=True) as staged:
+        start = perf_counter()
+        report = Pipeline(config, registry=registry).compile().run()
+        elapsed = perf_counter() - start
+    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    peak = _bytes_or_none(_CGROUP / "memory.peak")
+    rejected = (rows + invalid_every - 1) // invalid_every
+    if (
+        report.input_rows != rows
+        or report.output_rows != rows - rejected
+        or report.rejected_rows != rejected
+        or report.error_counts_by_code != {"FX_RATE_MISSING": rejected}
+    ):
+        raise ValueError("unexpected Finance execution counts")
+    _verify(report.output_file, report.error_file, rows, invalid_every)
+    print(  # noqa: T201
+        json.dumps(
+            {
+                "input_rows": rows,
+                "input_bytes": input_file.stat().st_size,
+                "quote_count": _QUOTES,
+                "diagnostics": diagnostics,
+                "elapsed_seconds": elapsed,
+                "rows_per_second": rows / elapsed,
+                "memory_max_bytes": limit,
+                "cgroup_peak_bytes": peak,
+                "process_peak_bytes": rss,
+                "peak_staging_bytes_sampled": staged().total_bytes,
+                "rejected_rows": rejected,
+            }
+        )
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("generate", "measure"))
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--rows", type=int, required=True)
+    parser.add_argument("--invalid-every", type=int, default=997)
+    parser.add_argument("--diagnostics", action="store_true")
+    parser.add_argument("--input", type=Path)
+    args = parser.parse_args()
+    if args.rows < 1 or args.invalid_every < 1:
+        parser.error("--rows and --invalid-every must be positive")
+    args.directory.mkdir(parents=True, exist_ok=True)
+    path = args.input if args.input is not None else args.directory / "input.parquet"
+    if args.action == "generate":
+        _generate(path, args.rows, args.invalid_every)
+    else:
+        _measure(args.directory, path, args.rows, args.invalid_every, args.diagnostics)
+
+
+if __name__ == "__main__":
+    main()
