@@ -12,6 +12,7 @@ name = "rust"
 crate-type = ["cdylib"]
 
 [dependencies]
+icu_calendar = { version = "=2.4.0", default-features = false }
 polars-arrow = { version = "=0.55.1", default-features = false }
 polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"] }
 polars-ffi = { version = "=0.55.1", default-features = false }

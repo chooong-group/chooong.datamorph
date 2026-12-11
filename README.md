@@ -3,7 +3,8 @@
 DataMorph compiles JSON pipeline configurations and streams local CSV, NDJSON
 and Parquet files through Polars expressions. The source and result formats
 are configured independently. Core plugins cover text, regional decimals and
-money, Gregorian dates and time zones, reference mappings, and validation.
+money, Gregorian dates, Gregorian/Persian calendar conversion, time zones,
+reference mappings, and validation.
 A pipeline can reject individual rows, count their issues and write diagnostics
 to a separate NDJSON or Parquet file.
 The wheel includes a native Rust expression. The registry also supports

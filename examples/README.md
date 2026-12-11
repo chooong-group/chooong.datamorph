@@ -26,6 +26,7 @@ Install the fixture package before running the
 | `core.conditional.when` | [conditional/when.py](plugins/conditional/when.py) |
 | `core.currency.normalize` | [currency/normalize.py](plugins/currency/normalize.py) |
 | `core.date.add` | [date/add.py](plugins/date/add.py) |
+| `core.date.convert_calendar` | [date/convert_calendar.py](plugins/date/convert_calendar.py) |
 | `core.date.diff` | [date/diff.py](plugins/date/diff.py) |
 | `core.date.extract` | [date/extract.py](plugins/date/extract.py) |
 | `core.date.format` | [date/format.py](plugins/date/format.py) |
