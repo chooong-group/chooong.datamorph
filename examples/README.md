@@ -24,11 +24,15 @@ Install the fixture package before running the
 | `core.columns.select` | [columns/select.py](plugins/columns/select.py) |
 | `core.columns.split` | [columns/split.py](plugins/columns/split.py) |
 | `core.conditional.when` | [conditional/when.py](plugins/conditional/when.py) |
+| `core.currency.convert` | [currency/convert.py](plugins/currency/convert.py) |
+| `core.currency.minor_units` | [currency/minor_units.py](plugins/currency/minor_units.py) |
 | `core.currency.normalize` | [currency/normalize.py](plugins/currency/normalize.py) |
 | `core.date.add` | [date/add.py](plugins/date/add.py) |
+| `core.date.business_days` | [date/business_days.py](plugins/date/business_days.py) |
 | `core.date.convert_calendar` | [date/convert_calendar.py](plugins/date/convert_calendar.py) |
 | `core.date.diff` | [date/diff.py](plugins/date/diff.py) |
 | `core.date.extract` | [date/extract.py](plugins/date/extract.py) |
+| `core.date.fiscal_period` | [date/fiscal_period.py](plugins/date/fiscal_period.py) |
 | `core.date.format` | [date/format.py](plugins/date/format.py) |
 | `core.date.parse` | [date/parse.py](plugins/date/parse.py) |
 | `core.datetime.parse` | [datetime/parse.py](plugins/datetime/parse.py) |

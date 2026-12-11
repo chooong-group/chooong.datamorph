@@ -3,7 +3,8 @@
 DataMorph compiles JSON pipeline configurations and streams local CSV, NDJSON
 and Parquet files through Polars expressions. The source and result formats
 are configured independently. Core plugins cover text, regional decimals and
-money, Gregorian dates, Gregorian/Persian calendar conversion, time zones,
+money, exact currency and minor-unit conversion, Gregorian dates, business
+and fiscal calendars, Gregorian/Persian calendar conversion, time zones,
 reference mappings, and validation. P1 standard plugins add arithmetic, country
 normalization, contact data, unit conversion, duplicate processing and privacy
 transformations. Optional wheels add Banking and Commerce, offline VAT checks,

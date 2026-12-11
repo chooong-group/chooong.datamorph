@@ -46,6 +46,10 @@
 - Add the optional `chooong.datamorph-specialized` wheel with EU and XI VAT
   checks, WGS 84 point validation, Haversine distance, GeoJSON points and
   a bounded UN/EDIFACT ORDERS D.96A profile with typed order lines.
+- Add `core.date.business_days` and `core.date.fiscal_period` for explicit
+  work calendars and fiscal year labels.
+- Add `core.currency.minor_units` and `core.currency.convert` for exact
+  conversions with versioned currency and directed rate snapshots.
 
 ### Changed
 

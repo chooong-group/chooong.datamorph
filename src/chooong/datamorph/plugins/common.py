@@ -1,10 +1,12 @@
 """Common contracts for bundled Polars operations."""
 
+import re
+from datetime import date
 from typing import Annotated, Final
 
 import polars as pl
 from polars.exceptions import PolarsError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from chooong.datamorph.core.plugin_api import (
     PLUGIN_API_VERSION,
@@ -21,6 +23,19 @@ from chooong.datamorph.core.schema import _string
 
 _VALUE: Final = "value"
 _STRING_INPUT = (InputDType(_VALUE, pl.String()),)
+_ISO_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _iso_date(value: object) -> date:
+    if isinstance(value, str) and _ISO_DATE_PATTERN.fullmatch(value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    raise ValueError("expected a Gregorian date in YYYY-MM-DD format")
+
+
+type _IsoDate = Annotated[date, BeforeValidator(_iso_date)]
 
 
 class _Params(BaseModel):

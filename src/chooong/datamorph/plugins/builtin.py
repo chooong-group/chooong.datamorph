@@ -13,6 +13,7 @@ from chooong.datamorph.plugins.mapping.lookup import PLUGINS as MAPPING_PLUGINS
 from chooong.datamorph.plugins.math import PLUGINS as MATH_PLUGINS
 from chooong.datamorph.plugins.money.amount import PLUGINS as MONEY_PLUGINS
 from chooong.datamorph.plugins.money.currency import PLUGINS as CURRENCY_PLUGINS
+from chooong.datamorph.plugins.money.exchange import PLUGINS as EXCHANGE_PLUGINS
 from chooong.datamorph.plugins.nulls import PLUGINS as NULLS_PLUGINS
 from chooong.datamorph.plugins.number.decimal import PLUGINS as NUMBER_PLUGINS
 from chooong.datamorph.plugins.privacy import PLUGINS as PRIVACY_PLUGINS
@@ -39,6 +40,7 @@ BUNDLED_PLUGINS = (
     *MAPPING_PLUGINS,
     *MONEY_PLUGINS,
     *CURRENCY_PLUGINS,
+    *EXCHANGE_PLUGINS,
     *NULLS_PLUGINS,
     *NUMBER_PLUGINS,
     *TEXT_PLUGINS,
