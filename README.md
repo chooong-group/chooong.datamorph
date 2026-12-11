@@ -8,7 +8,8 @@ and fiscal calendars, Gregorian/Persian calendar conversion, time zones,
 reference mappings, and validation. P1 standard plugins add arithmetic, country
 normalization, contact data, unit conversion, duplicate processing and privacy
 transformations. Optional wheels add Banking, Commerce, historical Finance
-conversions, offline VAT checks, WGS 84 point operations and UN/EDIFACT orders.
+conversions, VAT checks with optional VIES lookup, WGS 84 and Web Mercator
+operations, and UN/EDIFACT and UBL XML orders.
 A pipeline can reject individual rows, count their issues and write diagnostics
 to a separate NDJSON or Parquet file.
 The wheel includes a native Rust expression. The registry also supports
