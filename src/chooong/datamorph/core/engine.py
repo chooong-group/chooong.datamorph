@@ -1,4 +1,4 @@
-"""Compile and execute single-file, row-preserving pipelines."""
+"""Compile and execute single-file pipelines."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Final
+from typing import Final, Never
 
 import polars as pl
 import polars.selectors as cs
@@ -45,6 +45,7 @@ from chooong.datamorph.core.reject import (
     _Checkpoint,
     _CompiledColumns,
     _CompiledExpression,
+    _CompiledRecords,
     _CompiledStep,
     _Diagnostics,
     _RejectPlan,
@@ -54,9 +55,10 @@ from chooong.datamorph.core.reject import (
 from chooong.datamorph.core.schema import _check_parquet_type
 from chooong.datamorph.core.text_io import _check_text_schema, _scan_text, _write_text
 from chooong.datamorph.plugins.columns.projection import _ResolvedColumns
+from chooong.datamorph.plugins.records import _Mark, _Remove, _ResolvedRecords
 
 _DEFAULT_REGISTRY: Final = PluginRegistry.with_core()
-type _EngineStep = ResolvedExpression | ResolvedPythonBatch | _ResolvedColumns
+type _EngineStep = ResolvedExpression | ResolvedPythonBatch | _ResolvedColumns | _ResolvedRecords
 
 
 class PipelineAbort(RuntimeError):
@@ -83,6 +85,7 @@ class ExecutionReport:
     error_counts_by_code: Mapping[str, int]
     output_file: Path
     error_file: Path | None
+    duplicate_rows_removed: int = 0
 
 
 class PartialPublicationError(RuntimeError):
@@ -192,6 +195,7 @@ class ExecutionPlan:
     _error: _ErrorTarget | None = field(repr=False)
     _source_format: _Format = field(repr=False)
     _sink: _SinkConfig = field(repr=False)
+    _abort_at_checkpoint: bool = field(repr=False)
 
     def explain(self) -> str:
         """Describe the planned execution without running a sink."""
@@ -207,6 +211,11 @@ class ExecutionPlan:
         header = (
             f"{self._source_format.label} scan: {self.source_file}\nSteps:\n{steps or '  (none)'}\n"
         )
+        execution = (
+            "Polars with global duplicate processing"
+            if any(isinstance(step, _ResolvedRecords) for step in self._steps)
+            else "Polars streaming"
+        )
         if self._reject is not None:
             diagnostics = (
                 _Diagnostics(self._error.destination.path, self._error.format)
@@ -216,9 +225,10 @@ class ExecutionPlan:
             logical_io = self._reject.explain(
                 self.output_file, self._sink.format.label, diagnostics
             )
-            return f"{header}Mode: Polars streaming, reject rows at issue checkpoints\n{logical_io}"
+            action = "abort on issue" if self._abort_at_checkpoint else "reject rows"
+            return f"{header}Mode: {execution}, {action} at issue checkpoints\n{logical_io}"
         return (
-            f"{header}Mode: Polars streaming, abort on issue\n"
+            f"{header}Mode: {execution}, abort on issue\n"
             f"{self._sink.format.label} sink: {self.output_file} (overwrite={self.overwrite})\n"
             f"{self._checked.explain(engine='streaming')}"
         )
@@ -281,16 +291,23 @@ class ExecutionPlan:
     def _write(self, staged: Path, diagnostics: _Diagnostics | None) -> ExecutionReport:
         if self._reject is not None:
             counts = self._reject.write(
-                staged, diagnostics, self._write_result, write_checkpoint=self._write_parquet_result
+                staged,
+                diagnostics,
+                self._write_result,
+                write_checkpoint=self._write_parquet_result,
+                abort=self._abort if self._abort_at_checkpoint else None,
             )
             return ExecutionReport(
-                input_rows=counts.output_rows + counts.rejected_rows,
+                input_rows=counts.output_rows
+                + counts.rejected_rows
+                + counts.duplicate_rows_removed,
                 output_rows=counts.output_rows,
                 rejected_rows=counts.rejected_rows,
                 error_count=counts.by_code.total(),
                 error_counts_by_code=MappingProxyType(counts.by_code),
                 output_file=self.output_file,
                 error_file=self._error.destination.path if self._error is not None else None,
+                duplicate_rows_removed=counts.duplicate_rows_removed,
             )
         rows = self._write_checked(staged)
         return ExecutionReport(
@@ -381,14 +398,17 @@ class ExecutionPlan:
             issue = self._issues[code - len(self._issues) - 1]
             raise issue.null_mask()
         if code:
-            issue = self._issues[code - 1]
-            raise PipelineAbort(
-                issue.rule.code,
-                issue.step_id,
-                issue.plugin_id,
-                issue.rule.field,
-                issue.rule.message,
-            )
+            self._abort(self._issues[code - 1])
+
+    @staticmethod
+    def _abort(issue: _BoundIssue) -> Never:
+        raise PipelineAbort(
+            issue.rule.code,
+            issue.step_id,
+            issue.plugin_id,
+            issue.rule.field,
+            issue.rule.message,
+        )
 
 
 def _internal_names(reserved: set[str]) -> Iterator[str]:
@@ -495,6 +515,9 @@ def _reserve_names(schema: pl.Schema, steps: tuple[_EngineStep, ...]) -> Iterato
     for step in steps:
         if isinstance(step, _ResolvedColumns):
             reserved.update(step.operation.targets)
+        elif isinstance(step, _ResolvedRecords):
+            if isinstance(step.operation, _Mark):
+                reserved.add(step.operation.output)
         else:
             reserved.add(step.output)
     return _internal_names(reserved)
@@ -515,6 +538,11 @@ def _compile_steps(
         if isinstance(step, _ResolvedColumns):
             projection, frame, schema = _compile_columns(frame, step, schema)
             compiled_steps.append(projection)
+        elif isinstance(step, _ResolvedRecords):
+            schema = step.schema(schema)
+            records = _CompiledRecords(step.id, step.operation)
+            frame = records.apply(frame)
+            compiled_steps.append(records)
         else:
             expression, frame, schema = _compile_expression(
                 frame, step, schema, names, include_raw=include_raw, batch_size=batch_size
@@ -558,7 +586,12 @@ class Pipeline:
             _check_parquet_type(name, dtype)
         resolved_steps = tuple(self._resolve(step) for step in self.config.steps)
         names = _reserve_names(schema, resolved_steps)
-        reject_index = next(names) if settings.action is _Action.REJECT_ROW else None
+        removes_duplicates = any(
+            isinstance(step, _ResolvedRecords) and isinstance(step.operation, _Remove)
+            for step in resolved_steps
+        )
+        staged_checks = removes_duplicates or settings.action is _Action.REJECT_ROW
+        reject_index = next(names) if staged_checks else None
         indexed_source = frame
         if reject_index is not None:
             indexed_source = frame.with_row_index(reject_index).with_columns(
@@ -576,7 +609,9 @@ class Pipeline:
         issues = [issue for step_plan in compiled_steps for issue in step_plan.issues]
         reject = None
         if reject_index is not None:
-            reject = _RejectPlan(indexed_source, compiled_steps, reject_index, tuple(schema))
+            reject = _RejectPlan(
+                indexed_source, compiled_steps, reject_index, tuple(schema), removes_duplicates
+            )
         key = next(names) if issues and reject is None else None
         if not isinstance(sink_config, ParquetSink):
             _check_text_schema(schema, sink_config)
@@ -594,13 +629,14 @@ class Pipeline:
             error,
             source_config.format,
             sink_config,
+            removes_duplicates and settings.action is _Action.ABORT,
         )
         plan._check_source()
         return plan
 
     def _resolve(self, step: Step) -> _EngineStep:
         resolved = self.registry.resolve(step)
-        if isinstance(resolved, _ResolvedColumns):
+        if isinstance(resolved, (_ResolvedColumns, _ResolvedRecords)):
             return resolved
         manifest = resolved.manifest
         is_batch = isinstance(resolved, ResolvedPythonBatch)
@@ -617,7 +653,7 @@ class Pipeline:
         ):
             raise StepValidationError(
                 f"step {step.id!r}, plugin {step.plugin!r}: the engine requires "
-                f"a row-preserving, streamable expression or a Core column operation (got "
+                f"a row-preserving, streamable expression or a bundled pipeline operation (got "
                 f"{manifest.kind}/{manifest.backend}, "
                 f"row_preserving={manifest.row_preserving}, "
                 f"streamable={manifest.streamable})"

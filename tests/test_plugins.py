@@ -427,6 +427,8 @@ def test_pipeline_combines_core_and_approved_plugin(
     registry = PluginRegistry.with_core(allowed_external_ids={name})
     assert calls == [name]
     assert registry.plugin_ids == (
+        "contact.email.normalize",
+        "contact.phone.normalize",
         "core.cast",
         "core.columns.rename",
         "core.columns.select",
@@ -461,8 +463,15 @@ def test_pipeline_combines_core_and_approved_plugin(
         "core.validate.range",
         "core.validate.regex",
         "core.validate.required",
+        "country.normalize",
+        "dedup.mark",
         name,
+        "math.calculate",
+        "privacy.anonymize",
+        "privacy.mask",
+        "records.deduplicate",
         "reference.rust.increment",
+        "units.convert",
     )
 
     source, target = tmp_path / "input.parquet", tmp_path / "output.parquet"

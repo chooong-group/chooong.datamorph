@@ -1,0 +1,24 @@
+[build-system]
+requires = ["uv_build==0.11.21"]
+build-backend = "uv_build"
+
+[project]
+name = "chooong.datamorph-domains"
+version = "0.1.0"
+description = "Offline banking and commerce plugins for DataMorph"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["chooong.datamorph==0.1.0", "polars>=1.44,<2", "pydantic>=2.12,<3"]
+
+[project.entry-points."chooong.datamorph.plugins"]
+"banking.iban.normalize" = "chooong.datamorph_domains.banking:IBAN_NORMALIZE"
+"banking.iban.validate" = "chooong.datamorph_domains.banking:IBAN_VALIDATE"
+"banking.bic.validate" = "chooong.datamorph_domains.banking:BIC_VALIDATE"
+"commerce.gtin.validate" = "chooong.datamorph_domains.commerce:GTIN_VALIDATE"
+"commerce.gtin.normalize" = "chooong.datamorph_domains.commerce:GTIN_NORMALIZE"
+"commerce.sku.lookup" = "chooong.datamorph_domains.commerce:SKU_LOOKUP"
+
+[tool.uv.build-backend]
+module-name = "chooong.datamorph_domains"
