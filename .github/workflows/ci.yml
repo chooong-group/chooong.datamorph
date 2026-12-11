@@ -24,10 +24,11 @@ jobs:
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" integrations/p1
+          uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" integrations/p2
           uv pip install --no-deps "$RUNNER_TEMP"/plugin-wheel/*.whl
-      - run: uv run --frozen --no-sync ruff check src integrations/p1/src tests
-      - run: uv run --frozen --no-sync ruff format --check src integrations/p1/src tests
-      - run: uv run --frozen --no-sync mypy src integrations/p1/src tests
+      - run: uv run --frozen --no-sync ruff check src integrations/p1/src integrations/p2/src tests
+      - run: uv run --frozen --no-sync ruff format --check src integrations/p1/src integrations/p2/src tests
+      - run: uv run --frozen --no-sync mypy src integrations/p1/src integrations/p2/src tests
       - run: uv run --frozen --no-sync pytest --cov --cov-report=term-missing
       - run: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
       - run: cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
@@ -89,10 +90,11 @@ jobs:
             uv pip check --python "$test_python"
             (cd "$RUNNER_TEMP" && "$test_python" -I -c "from chooong.datamorph import Pipeline, PipelineConfig; from chooong.datamorph.plugins import PluginRegistry, Step; import chooong.datamorph.rust")
           done
-      - name: Test plugin backends and P1 plugins from installed wheels
+      - name: Test plugin backends and domain plugins from installed wheels
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" integrations/p1
+          uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" integrations/p2
           uv run --frozen --no-sync twine check --strict "$RUNNER_TEMP"/plugin-wheel/*.whl
           test_dir="$PWD/tests"
           for index in 32 64; do
@@ -107,7 +109,7 @@ jobs:
             uv pip check --python "$test_python"
             (cd "$RUNNER_TEMP" && POLARS_FORCE_PKG="$index" POLARS_MAX_THREADS=4 \
               "$test_python" -I -m pytest -q "$test_dir/test_plugin_backends.py" \
-                "$test_dir/test_standard_plugins.py")
+                "$test_dir/test_standard_plugins.py" "$test_dir/test_specialized_plugins.py")
           done
       - name: Test Windows publication and path handling
         if: runner.os == 'Windows'

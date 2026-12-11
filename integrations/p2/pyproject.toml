@@ -1,0 +1,28 @@
+[build-system]
+requires = ["uv_build==0.11.21"]
+build-backend = "uv_build"
+
+[project]
+name = "chooong.datamorph-specialized"
+version = "0.1.0"
+description = "Offline tax, geospatial and EDIFACT plugins for DataMorph"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = [
+    "chooong.datamorph==0.1.0",
+    "polars>=1.44,<2",
+    "pydantic>=2.12,<3",
+    "python-stdnum==2.2",
+]
+
+[project.entry-points."chooong.datamorph.plugins"]
+"tax.vat.validate" = "chooong.datamorph_specialized.tax:VAT_VALIDATE"
+"geo.coordinates.validate" = "chooong.datamorph_specialized.geo:COORDINATES_VALIDATE"
+"geo.distance.haversine" = "chooong.datamorph_specialized.geo:DISTANCE_HAVERSINE"
+"geo.geojson.point" = "chooong.datamorph_specialized.geo:GEOJSON_POINT"
+"industry.edifact.orders.parse" = "chooong.datamorph_specialized.industry:ORDERS_PARSE"
+
+[tool.uv.build-backend]
+module-name = "chooong.datamorph_specialized"
