@@ -434,6 +434,7 @@ def test_pipeline_combines_core_and_approved_plugin(
         "core.conditional.when",
         "core.currency.normalize",
         "core.date.add",
+        "core.date.convert_calendar",
         "core.date.diff",
         "core.date.extract",
         "core.date.format",

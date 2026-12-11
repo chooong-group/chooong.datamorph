@@ -5,6 +5,7 @@ from chooong.datamorph.plugins.columns.projection import PLUGINS as PROJECTION_P
 from chooong.datamorph.plugins.columns.structure import PLUGINS as STRUCTURE_PLUGINS
 from chooong.datamorph.plugins.conditional import PLUGINS as CONDITIONAL_PLUGINS
 from chooong.datamorph.plugins.date.calendar import PLUGINS as CALENDAR_PLUGINS
+from chooong.datamorph.plugins.date.convert import PLUGINS as CALENDAR_CONVERSION_PLUGINS
 from chooong.datamorph.plugins.date.timezone import PLUGINS as TIMEZONE_PLUGINS
 from chooong.datamorph.plugins.mapping.lookup import PLUGINS as MAPPING_PLUGINS
 from chooong.datamorph.plugins.money.amount import PLUGINS as MONEY_PLUGINS
@@ -21,6 +22,7 @@ BUNDLED_PLUGINS = (
     *STRUCTURE_PLUGINS,
     *CONDITIONAL_PLUGINS,
     *CALENDAR_PLUGINS,
+    *CALENDAR_CONVERSION_PLUGINS,
     *TIMEZONE_PLUGINS,
     *MAPPING_PLUGINS,
     *MONEY_PLUGINS,

@@ -54,6 +54,7 @@ include = [
     {path = "examples/**/*.ndjson", format = "sdist"},
     {path = "tests/**/*.py", format = "sdist"},
     {path = "tests/fixtures/formats/*", format = "sdist"},
+    {path = "tests/fixtures/calendars/*", format = "sdist"},
     {path = "tests/fixtures/batch_plugin/pyproject.toml", format = "sdist"},
     {path = "docs/**/*.md", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},

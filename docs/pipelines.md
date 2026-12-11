@@ -217,6 +217,7 @@ converts `1.234,50 €` to `{amount: 1234.50, currency: "EUR"}`.
 | `core.date.parse` | `String → Date`. Set an explicit `format` containing each of `%Y`, `%m` and `%d` once. The entire input must match, with a four-digit year and two-digit month and day. Invalid Gregorian dates and years outside 0001–9999 report `DATE_INVALID`. |
 | `core.date.format` | `Date → String`. Set a `format` using `%Y`, `%m`, `%d`, literals and `%%` for a percent sign. |
 | `core.date.add` | `Date → Date`. Set signed `months` and/or `days` (default 0). Calendar months are applied first and clamp to the final day of shorter months. |
+| `core.date.convert_calendar` | `String → String` in `YYYY-MM-DD` form. Bind `value` and set `source_calendar` and `target_calendar` to different values from `gregorian` and `persian`. See [calendar conversion](#gregorian-and-persian-calendar-conversion) for the supported period. |
 | `core.date.diff` | `Date, Date → Int64`. Bind `start` and `end`. The output is signed elapsed calendar days, calculated as end minus start. |
 | `core.date.extract` | `Date → Int32`. Set `part` to `year`, `month`, `day`, `quarter`, `iso_year`, `iso_week` or `weekday` (Monday is 1). |
 | `core.datetime.parse` | `String → Datetime("us")`. Set a complete date format plus `%H`, `%M`, and `%S` once each. Optional `%.3f` or `%.6f` immediately after seconds requires exactly that many fractional digits. A final `%:z` requires `Z` or an explicit `±HH:MM` offset and returns UTC. An omitted offset directive produces a naive timestamp. Leap seconds and the unknown offset `-00:00` report `DATETIME_INVALID`, as do other malformed timestamps. |
@@ -224,9 +225,37 @@ converts `1.234,50 €` to `{amount: 1234.50, currency: "EUR"}`.
 | `core.timezone.convert` | Aware `Datetime →` aware `Datetime`. Set the target IANA `timezone` to change the local representation while preserving the instant and precision. |
 
 Nulls propagate. Formatting, adding and extracting report `DATE_OUT_OF_RANGE`
-for dates outside years 0001–9999. Calendar operations use the Gregorian
+for dates outside years 0001–9999. The `Date` operations use the Gregorian
 calendar. For example, localizing `2026-12-31 15:30:00` to `Europe/Berlin`
 and converting the result to `UTC` yields `2026-12-31 14:30:00Z`.
+
+##### Gregorian and Persian calendar conversion
+
+`core.date.convert_calendar` uses the modern Iranian Solar Hijri (Jalali)
+calendar. The supported interval is Persian `1304-01-01` through
+`1498-12-30`, corresponding to Gregorian `1925-03-21` through `2120-03-20`,
+both inclusive. Input and output use ASCII digits and zero-padded months
+and days. For example, Gregorian `2025-03-20` becomes Persian `1403-12-30`.
+
+Null passes through. Malformed or impossible source dates report
+`DATE_INVALID`. Dates outside the supported interval report
+`DATE_OUT_OF_RANGE`. For Persian years outside the interval, only the
+fixed month/day limits can be checked, so a structurally valid Esfand 30
+reports `DATE_OUT_OF_RANGE`.
+
+The bundled extension uses [ICU4X `icu_calendar` 2.4.0](https://docs.rs/crate/icu_calendar/2.4.0)
+to supply New Year boundaries at pipeline compilation. Polars converts
+dates by applying exact day offsets within those years. The verification
+test compares every supported day in both directions against dates and
+leap flags published by the University of Tehran Calendar Center.
+The [CC0 transcription](https://github.com/roozbehp/persiancalendar/blob/bc1a519a68b5b0cc78c1d74b6fdb41825c677a65/kabise.txt)
+was cross-checked with the independent
+[astronomical year table](https://github.com/Goudarz/PersianCalendar/blob/ee6173408c8169ba5a86ee61da57571b3380e915/data/years.csv),
+including the following New Year used as the exclusive upper boundary.
+Conversion requires no network access.
+
+Run the [calendar conversion example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/date/convert_calendar.py)
+from the repository root.
 
 #### Text, mappings and structure
 

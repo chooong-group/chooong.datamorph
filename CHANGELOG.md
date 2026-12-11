@@ -28,6 +28,8 @@
 - Add Core plugins for exact regional decimals and money, Gregorian date
   operations, explicit time-zone policies, inline reference data, conditional
   selection, text cleanup, structural transforms and cross-field validation.
+- Add `core.date.convert_calendar` for Gregorian ↔ Persian dates in the
+  officially verified range, using pinned ICU4X year boundaries.
 - Add a standalone script under `examples/plugins/` for each Core plugin
   and both reference backends.
 - Bundled native Polars expression `reference.rust.increment` for checked
@@ -44,6 +46,8 @@
 
 ### Fixed
 
+- Keep the calendar-enabled release wheel importable on macOS 27 by avoiding
+  rustc's Mach-O strip pass.
 - Text readers cap batches by input bytes as well as row count. Parquet
   results and checkpoints from text sources size row groups by data width.
 - CSV and NDJSON results enforce the serialized record limit before publication.
