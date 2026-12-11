@@ -46,6 +46,8 @@
 
 ### Fixed
 
+- Keep the calendar-enabled release wheel importable on macOS 27 by avoiding
+  rustc's Mach-O strip pass.
 - Text readers cap batches by input bytes as well as row count. Parquet
   results and checkpoints from text sources size row groups by data width.
 - CSV and NDJSON results enforce the serialized record limit before publication.

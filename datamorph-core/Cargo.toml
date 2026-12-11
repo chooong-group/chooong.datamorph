@@ -18,3 +18,8 @@ polars-core = { version = "=0.55.1", default-features = false, features = ["allo
 polars-ffi = { version = "=0.55.1", default-features = false }
 polars-parquet-format = "=0.1.0"
 pyo3 = { version = "=0.30.1", features = ["abi3-py312"] }
+
+[profile.release]
+# rustc's strip pass can misalign Mach-O string tables on macOS 27.
+# https://github.com/rust-lang/rust/issues/157750
+strip = "none"
