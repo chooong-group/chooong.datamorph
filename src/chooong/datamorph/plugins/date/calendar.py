@@ -7,12 +7,13 @@ from enum import StrEnum
 from typing import Annotated, Final
 
 import polars as pl
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from chooong.datamorph.core.plugin_api import (
     ExpressionPlugin,
     ExpressionResult,
     InputDType,
+    IssueRule,
     _PluginBindingError,
 )
 from chooong.datamorph.core.schema import _string
@@ -20,6 +21,7 @@ from chooong.datamorph.plugins.common import (
     _STRING_INPUT,
     _VALUE,
     _checked,
+    _IsoDate,
     _manifest,
     _NoParams,
     _Params,
@@ -27,6 +29,8 @@ from chooong.datamorph.plugins.common import (
 from chooong.datamorph.plugins.date.timezone import _supported_datetime
 
 _DATE_INPUT = (InputDType(_VALUE, pl.Date()),)
+_DATE_PAIR = (InputDType("start", pl.Date()), InputDType("end", pl.Date()))
+_WEEK_DAYS: Final = 7
 
 _EPOCH = date(1970, 1, 1)
 
@@ -55,6 +59,31 @@ class _FormatParams(_Params):
 class _AddParams(_Params):
     months: Annotated[int, Field(ge=-120_000, le=120_000)] = 0
     days: Annotated[int, Field(ge=-3_652_059, le=3_652_059)] = 0
+
+
+class _BusinessDaysParams(_Params):
+    weekend: Annotated[list[Annotated[int, Field(ge=1, le=_WEEK_DAYS)]], Field(max_length=7)] = (
+        Field(default_factory=lambda: [6, 7])
+    )
+    holidays: list[_IsoDate] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _calendar(self) -> "_BusinessDaysParams":
+        if len(set(self.weekend)) != len(self.weekend) or len(self.weekend) == _WEEK_DAYS:
+            raise ValueError("weekend requires unique ISO weekdays and at least one working day")
+        if len(set(self.holidays)) != len(self.holidays):
+            raise ValueError("holidays must contain unique dates")
+        return self
+
+
+class _YearLabel(StrEnum):
+    START = "start"
+    END = "end"
+
+
+class _FiscalPeriodParams(_Params):
+    start_month: Annotated[int, Field(ge=1, le=12)]
+    year_label: Annotated[_YearLabel, Field(strict=False)]
 
 
 class _DatePart(StrEnum):
@@ -202,6 +231,57 @@ def _extract_date(inputs: Mapping[str, pl.Expr], params: _ExtractParams) -> Expr
     )
 
 
+def _supported_date_issue(source: pl.Expr, invalid: pl.Expr) -> IssueRule:
+    return IssueRule(
+        invalid.fill_null(False),
+        _IssueCode.DATE_OUT_OF_RANGE,
+        "Date or fiscal year is outside years 0001 through 9999",
+        source.meta.output_name(),
+    )
+
+
+def _business_days(inputs: Mapping[str, pl.Expr], params: _BusinessDaysParams) -> ExpressionResult:
+    start, end = inputs["start"], inputs["end"]
+    present = start.is_not_null() & end.is_not_null()
+    start_ok, end_ok = _supported_date(start), _supported_date(end)
+    valid = present & start_ok & end_ok
+    reverse = start > end
+    lower = pl.when(valid).then(pl.when(reverse).then(end).otherwise(start))
+    upper = pl.when(valid).then(pl.when(reverse).then(start).otherwise(end))
+    weekend = frozenset(params.weekend)
+    count = pl.business_day_count(
+        lower,
+        upper,
+        week_mask=tuple(day not in weekend for day in range(1, _WEEK_DAYS + 1)),
+        holidays=sorted(params.holidays),
+    ).cast(pl.Int64)
+    return ExpressionResult(
+        pl.when(reverse).then(-count).otherwise(count),
+        (
+            _supported_date_issue(start, present & ~start_ok),
+            _supported_date_issue(end, present & ~end_ok),
+        ),
+    )
+
+
+def _fiscal_period(inputs: Mapping[str, pl.Expr], params: _FiscalPeriodParams) -> ExpressionResult:
+    source = inputs[_VALUE]
+    safe = pl.when(_supported_date(source)).then(source)
+    month = safe.dt.month()
+    period = (month - params.start_month + 12) % 12 + 1
+    label_at_end = params.year_label is _YearLabel.END and params.start_month != 1
+    fiscal_year = safe.dt.year() - (month < params.start_month).cast(pl.Int32) + int(label_at_end)
+    valid = fiscal_year.is_between(date.min.year, date.max.year).fill_null(False)
+    value = pl.when(valid).then(
+        pl.struct(
+            fiscal_year.alias("fiscal_year"),
+            ((period - 1) // 3 + 1).cast(pl.Int8).alias("quarter"),
+            period.cast(pl.Int8).alias("period"),
+        )
+    )
+    return ExpressionResult(value, (_supported_date_issue(source, source.is_not_null() & ~valid),))
+
+
 class _IssueCode(StrEnum):
     DATE_INVALID = "DATE_INVALID"
     DATE_OUT_OF_RANGE = "DATE_OUT_OF_RANGE"
@@ -226,13 +306,32 @@ PLUGINS = (
             "core.date.diff",
             _NoParams,
             input_roles=("start", "end"),
-            input_dtypes=(InputDType("start", pl.Date()), InputDType("end", pl.Date())),
+            input_dtypes=_DATE_PAIR,
         ),
         _diff_date,
     ),
     ExpressionPlugin(
         _manifest("core.date.extract", _ExtractParams, input_dtypes=_DATE_INPUT, emits_issues=True),
         _extract_date,
+    ),
+    ExpressionPlugin(
+        _manifest(
+            "core.date.business_days",
+            _BusinessDaysParams,
+            input_roles=("start", "end"),
+            input_dtypes=_DATE_PAIR,
+            emits_issues=True,
+        ),
+        _business_days,
+    ),
+    ExpressionPlugin(
+        _manifest(
+            "core.date.fiscal_period",
+            _FiscalPeriodParams,
+            input_dtypes=_DATE_INPUT,
+            emits_issues=True,
+        ),
+        _fiscal_period,
     ),
     ExpressionPlugin(
         _manifest(

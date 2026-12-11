@@ -22,6 +22,11 @@ from chooong.datamorph.plugins.common import (
     _Params,
 )
 from chooong.datamorph.plugins.money.currency import _Code
+from chooong.datamorph.plugins.money.fixed_point import (
+    _from_coefficient,
+    _round_coefficient,
+    _Rounding,
+)
 from chooong.datamorph.plugins.number.decimal import (
     _DecimalParams,
     _parse_fixed_point,
@@ -37,11 +42,6 @@ _CURRENCY = "currency"
 class _Placement(StrEnum):
     PREFIX = "prefix"
     SUFFIX = "suffix"
-
-
-class _Rounding(StrEnum):
-    HALF_TO_EVEN = "half_to_even"
-    HALF_AWAY_FROM_ZERO = "half_away_from_zero"
 
 
 class _MoneyFormatParams(_RegionalParams):
@@ -140,24 +140,8 @@ def _round_money(
 
     # Round the unscaled integer first so a carry never creates a 39-digit
     # intermediate Decimal at the input scale.
-    coefficient = source.to_physical()
-    divisor = pl.lit(10 ** (scale - params.scale), dtype=pl.Int128)
-    magnitude = coefficient.abs()
-    quotient = magnitude // divisor
-    remainder = magnitude % divisor
-    half = divisor // 2
-    ties_up = quotient % 2 == 1 if params.mode is _Rounding.HALF_TO_EVEN else pl.lit(True)
-    round_up = (remainder > half) | ((remainder == half) & ties_up)
-    digits = (quotient + round_up.cast(pl.Int128)).cast(pl.String)
-    if params.scale:
-        padded = digits.str.pad_start(params.scale + 1, "0")
-        digits = pl.concat_str(
-            padded.str.slice(0, padded.str.len_bytes() - params.scale),
-            pl.lit("."),
-            padded.str.slice(-params.scale),
-        )
-    sign = pl.when(coefficient < 0).then(pl.lit("-")).otherwise(pl.lit(""))
-    return ExpressionResult(pl.concat_str(sign, digits).cast(target))
+    coefficient = _round_coefficient(source.to_physical(), scale - params.scale, params.mode)
+    return ExpressionResult(_from_coefficient(coefficient, target))
 
 
 class _IssueCode(StrEnum):
