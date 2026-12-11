@@ -479,3 +479,67 @@ for rows in 250000 4000000; do
     p0_run 512m measure "/data/$rows/with" --rows "$rows" --diagnostics
 done
 ```
+
+## P1 Finance historical rates
+
+The benchmark runs the exponent lookup, amount validation and historical
+conversion through an installed Finance wheel. It uses a full inline
+snapshot of 16,384 synthetic directed quotes for 128 codes over 128 days.
+The Linux ARM64 worker used Polars 1.44.2 with UInt32 indices, one Polars
+thread, a 512 MiB cgroup memory limit and zero swap. The generated inputs
+contain no wide payload columns. The 10-million-row input occupied
+171,691,121 bytes. Dataset creation ran separately from measurement.
+
+| Rows | Missing rate frequency | Diagnostic sink | Time | cgroup peak | Sampled peak staging bytes |
+| --- | --- | --- | --- | --- | --- |
+| 100,000 | Every 997th | Off | 0.454 s | 135.6 MiB | 900,175 |
+| 100,000 | Every 997th | Parquet | 0.452 s | 133.5 MiB | 798,527 |
+| 1,000,000 | Every 997th | Off | 2.854 s | 187.5 MiB | 9,274,653 |
+| 1,000,000 | Every 997th | Parquet | 2.897 s | 195.4 MiB | 9,669,145 |
+| 1,000,000 | Every 5th | Off | 2.679 s | 196.4 MiB | 9,420,316 |
+| 1,000,000 | Every 5th | Parquet | 3.948 s | 187.1 MiB | 9,571,215 |
+| 10,000,000 | Every 997th | Off | 25.886 s | 468.5 MiB | 96,184,657 |
+| 10,000,000 | Every 997th | Parquet | 26.750 s | 477.8 MiB | 96,817,106 |
+
+Each run verified counts, preserved order, amount, date and snapshot
+version against an independent Decimal reference. The large input
+produced 10,031 rejected rows. The Parquet diagnostic file contained
+10,031 distinct original record indices with `FX_RATE_MISSING`.
+The timer includes compilation, snapshot binding and output publication.
+The cgroup peak includes filesystem cache. Staging sizes are logical file
+sizes sampled every 10 ms.
+
+Extend the `datamorph-bench:local` image built from the current checkout
+as described under [Reproduce the limited runs](#reproduce-the-limited-runs).
+
+```bash
+docker build -t datamorph-finance-bench:local - <<'DOCKERFILE'
+FROM datamorph-bench:local
+RUN uv build --wheel --out-dir /tmp/finance-wheel integrations/finance && \
+    uv pip install --no-deps --python .venv/bin/python /tmp/finance-wheel/*.whl
+DOCKERFILE
+
+scratch=$(mktemp -d)
+finance_run() {
+    local memory=$1
+    shift
+    docker run --rm --network none --memory "$memory" --memory-swap "$memory" \
+      -e POLARS_FORCE_PKG=32 -e POLARS_MAX_THREADS=1 \
+      -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
+      -e POLARS_MEMORY_PREFETCH=no_prefetch \
+      --mount "type=bind,source=$scratch,target=/data" --workdir /app \
+      --entrypoint /app/.venv/bin/python datamorph-finance-bench:local \
+      -m benchmarks.finance_plugins "$@"
+}
+
+for profile in 100000:997 1000000:997 1000000:5 10000000:997; do
+    rows=${profile%:*}
+    interval=${profile#*:}
+    data="/data/$rows-$interval"
+    finance_run 2g generate "$data" --rows "$rows" --invalid-every "$interval"
+    finance_run 512m measure "$data/without" --input "$data/input.parquet" \
+      --rows "$rows" --invalid-every "$interval"
+    finance_run 512m measure "$data/with" --input "$data/input.parquet" \
+      --rows "$rows" --invalid-every "$interval" --diagnostics
+done
+```
