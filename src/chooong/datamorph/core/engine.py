@@ -653,7 +653,7 @@ class Pipeline:
         ):
             raise StepValidationError(
                 f"step {step.id!r}, plugin {step.plugin!r}: the engine requires "
-                f"a row-preserving, streamable expression or a bundled pipeline operation (got "
+                f"a row-preserving, streamable expression or a Core column operation (got "
                 f"{manifest.kind}/{manifest.backend}, "
                 f"row_preserving={manifest.row_preserving}, "
                 f"streamable={manifest.streamable})"
