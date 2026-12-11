@@ -68,6 +68,8 @@ exclude = [".data/**", "AGENTS.md", "**/__pycache__/**"]
 
 [dependency-groups]
 dev = [
+    "certifi>=2026.11.20",  # Match the trust store used by the VIES client tests.
+    "lxml==6.2.1",  # Match the schema validator used by the P2 wheel tests.
     "mkdocs>=1.6,<2",
     "mypy>=1.10,<3",
     "pre-commit>=4,<5",
@@ -76,6 +78,7 @@ dev = [
     "python-stdnum==2.2",  # Match the VAT backend used by the P2 wheel tests.
     "ruff>=0.16.3",
     "twine>=5.1,<8",
+    "types-lxml==2026.2.16",
 ]
 
 [tool.ruff]

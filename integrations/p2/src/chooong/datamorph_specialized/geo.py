@@ -1,13 +1,14 @@
-"""WGS 84 positions and spherical great-circle distances."""
+"""WGS 84 positions, spherical distances and Web Mercator reprojection."""
 
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Annotated, Final, Self
 
 import polars as pl
-from chooong.datamorph_specialized.common import NoParams, manifest
+from chooong.datamorph_specialized.common import NoParams, Params, manifest
+from pydantic import Field, model_validator
 
 from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, IssueRule
 
@@ -19,6 +20,14 @@ _MAX_LONGITUDE: Final = 180.0
 _MAX_LATITUDE: Final = 90.0
 _MEAN_RADIUS_METRES: Final = 6_371_008.8
 _RAD_PER_DEGREE: Final = math.pi / 180
+_MERCATOR_RADIUS: Final = 6_378_137.0
+_MERCATOR_LATITUDE_LIMIT: Final = 85.06
+_MERCATOR_EASTING_LIMIT: Final = math.pi * _MERCATOR_RADIUS
+_MERCATOR_NORTHING_LIMIT: Final = (
+    math.asinh(math.tan(_MERCATOR_LATITUDE_LIMIT * _RAD_PER_DEGREE)) * _MERCATOR_RADIUS
+)
+_X: Final = "x"
+_Y: Final = "y"
 
 
 class _IssueCode(StrEnum):
@@ -38,20 +47,22 @@ class _Point:
         )
 
 
-def _check_axis(axis: pl.Expr, present: pl.Expr, limit: float) -> tuple[IssueRule, IssueRule]:
+def _check_axis(
+    axis: pl.Expr, present: pl.Expr, limit: float, description: str = "WGS 84"
+) -> tuple[IssueRule, IssueRule]:
     finite = axis.is_finite().fill_null(False)
     field = axis.meta.output_name()
     return (
         IssueRule(
             present & ~finite,
             _IssueCode.INVALID,
-            "WGS 84 coordinate must be finite",
+            f"{description} coordinate must be finite",
             field,
         ),
         IssueRule(
             (present & finite & ~axis.is_between(-limit, limit)).fill_null(False),
             _IssueCode.OUT_OF_RANGE,
-            "WGS 84 coordinate is outside the permitted range",
+            f"{description} coordinate is outside the permitted range",
             field,
         ),
     )
@@ -116,6 +127,91 @@ def _distance(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResu
     )
 
 
+class _Crs(StrEnum):
+    WGS84 = "EPSG:4326"
+    WEB_MERCATOR = "EPSG:3857"
+
+
+class _Axes(StrEnum):
+    LON_LAT = "longitude_latitude"
+    LAT_LON = "latitude_longitude"
+    EAST_NORTH = "easting_northing"
+    NORTH_EAST = "northing_easting"
+
+
+class _Unit(StrEnum):
+    DEGREE = "degree"
+    METRE = "metre"
+
+
+class _CoordinateSystem(Params):
+    crs: Annotated[_Crs, Field(strict=False)]
+    axis_order: Annotated[_Axes, Field(strict=False)]
+    unit: Annotated[_Unit, Field(strict=False)]
+
+    @model_validator(mode="after")
+    def check_axes_and_unit(self) -> Self:
+        if self.crs is _Crs.WGS84:
+            if (
+                self.axis_order not in (_Axes.LON_LAT, _Axes.LAT_LON)
+                or self.unit is not _Unit.DEGREE
+            ):
+                raise ValueError("EPSG:4326 requires geographic axes and degree units")
+        elif (
+            self.axis_order not in (_Axes.EAST_NORTH, _Axes.NORTH_EAST)
+            or self.unit is not _Unit.METRE
+        ):
+            raise ValueError("EPSG:3857 requires projected axes and metre units")
+        return self
+
+    def reverse_axes(self) -> bool:
+        return self.axis_order in (_Axes.LAT_LON, _Axes.NORTH_EAST)
+
+
+class _TransformParams(Params):
+    source: _CoordinateSystem
+    target: _CoordinateSystem
+
+    @model_validator(mode="after")
+    def check_pair(self) -> Self:
+        if self.source.crs is self.target.crs:
+            raise ValueError("Configure a transformation between EPSG:4326 and EPSG:3857")
+        return self
+
+
+def _transform(inputs: Mapping[str, pl.Expr], params: _TransformParams) -> ExpressionResult:
+    first, second = inputs[_X], inputs[_Y]
+    east, north = (second, first) if params.source.reverse_axes() else (first, second)
+    present = first.is_not_null() & second.is_not_null()
+    if params.source.crs is _Crs.WGS84:
+        description = "WGS 84 to Web Mercator"
+        rules = (
+            *_check_axis(east, present, _MAX_LONGITUDE, description),
+            *_check_axis(north, present, _MERCATOR_LATITUDE_LIMIT, description),
+        )
+        # Keep projected boundary coordinates inside the inverse domain across libm variants.
+        easting = ((east * _RAD_PER_DEGREE) * _MERCATOR_RADIUS).clip(
+            -_MERCATOR_EASTING_LIMIT, _MERCATOR_EASTING_LIMIT
+        )
+        northing = ((north * _RAD_PER_DEGREE).tan().arcsinh() * _MERCATOR_RADIUS).clip(
+            -_MERCATOR_NORTHING_LIMIT, _MERCATOR_NORTHING_LIMIT
+        )
+    else:
+        description = "Web Mercator"
+        rules = (
+            *_check_axis(east, present, _MERCATOR_EASTING_LIMIT, description),
+            *_check_axis(north, present, _MERCATOR_NORTHING_LIMIT, description),
+        )
+        easting = ((east / _MERCATOR_RADIUS) / _RAD_PER_DEGREE).clip(
+            -_MAX_LONGITUDE, _MAX_LONGITUDE
+        )
+        northing = ((north / _MERCATOR_RADIUS).sinh().arctan() / _RAD_PER_DEGREE).clip(
+            -_MERCATOR_LATITUDE_LIMIT, _MERCATOR_LATITUDE_LIMIT
+        )
+    x, y = (northing, easting) if params.target.reverse_axes() else (easting, northing)
+    return _result(pl.struct(x.alias(_X), y.alias(_Y)), present, rules)
+
+
 COORDINATES_VALIDATE = ExpressionPlugin(
     manifest("geo.coordinates.validate", NoParams, _POINT_ROLES, pl.Float64()), _validate
 )
@@ -124,4 +220,7 @@ DISTANCE_HAVERSINE = ExpressionPlugin(
 )
 GEOJSON_POINT = ExpressionPlugin(
     manifest("geo.geojson.point", NoParams, _POINT_ROLES, pl.Float64()), _geojson
+)
+COORDINATES_TRANSFORM = ExpressionPlugin(
+    manifest("geo.coordinates.transform", _TransformParams, (_X, _Y), pl.Float64()), _transform
 )

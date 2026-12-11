@@ -5,13 +5,15 @@ build-backend = "uv_build"
 [project]
 name = "chooong.datamorph-specialized"
 version = "0.1.0"
-description = "Offline tax, geospatial and EDIFACT plugins for DataMorph"
+description = "Tax, geospatial, EDIFACT and XML integrations for DataMorph"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE-UBL-2.1.txt"]
 dependencies = [
+    "certifi>=2026.11.20",
     "chooong.datamorph==0.1.0",
+    "lxml==6.2.1",
     "polars>=1.44,<2",
     "pydantic>=2.12,<3",
     "python-stdnum==2.2",
@@ -19,10 +21,14 @@ dependencies = [
 
 [project.entry-points."chooong.datamorph.plugins"]
 "tax.vat.validate" = "chooong.datamorph_specialized.tax:VAT_VALIDATE"
+"tax.vat.vies.validate" = "chooong.datamorph_specialized.vies:VAT_VIES_VALIDATE"
 "geo.coordinates.validate" = "chooong.datamorph_specialized.geo:COORDINATES_VALIDATE"
+"geo.coordinates.transform" = "chooong.datamorph_specialized.geo:COORDINATES_TRANSFORM"
 "geo.distance.haversine" = "chooong.datamorph_specialized.geo:DISTANCE_HAVERSINE"
 "geo.geojson.point" = "chooong.datamorph_specialized.geo:GEOJSON_POINT"
 "industry.edifact.orders.parse" = "chooong.datamorph_specialized.industry:ORDERS_PARSE"
+"industry.xml.validate" = "chooong.datamorph_specialized.xml_order:XML_VALIDATE"
+"industry.xml.extract" = "chooong.datamorph_specialized.xml_order:XML_EXTRACT"
 
 [tool.uv.build-backend]
 module-name = "chooong.datamorph_specialized"

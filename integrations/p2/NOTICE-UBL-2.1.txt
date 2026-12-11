@@ -1,0 +1,19 @@
+OASIS Universal Business Language (UBL) 2.1, OASIS Standard, 4 November 2013
+Copyright (c) OASIS Open 2001-2013. All Rights Reserved.
+
+The optional specialized wheel includes ubl_order_2_1.zip. This is a subset
+of the official release archive below consisting of its UBL Order runtime
+schema and transitive XSD imports. Each included XSD is byte-for-byte unchanged
+with its original notices. The schema bundle includes the OASIS UBL library,
+UN/CEFACT CCTS data types, W3C XML Signature and ETSI XAdES schemas as provided
+by that release. The project's Apache-2.0 license covers the DataMorph code.
+The included XSD files retain their upstream terms.
+
+Specification and notices:
+https://docs.oasis-open.org/ubl/os-UBL-2.1/UBL-2.1.html#S-NOTICES
+Official release archive:
+https://docs.oasis-open.org/ubl/os-UBL-2.1/UBL-2.1.zip
+SHA-256 of the official archive:
+60b80d76394a8a2add90723ecb8e0e2e9d826775de9749df37a72d60703f86ed
+SHA-256 of the bundled subset:
+09c23fbc84cd0dad3f9c5ea6e30fa846ea6d8bb78605fdc0c50a4f4e80ea7e09
