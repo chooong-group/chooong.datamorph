@@ -429,3 +429,53 @@ rm "$big/out.parquet" "$big/errors.parquet"
 For comparison with counts alone, reuse `"$q/input.parquet"`. Run
 `measure reject-counts` and `verify-reject reject-counts` with the same
 memory and minimum-input-size arguments. Remove their result after verification.
+
+## P0 business calendars and currency conversion
+
+A Linux ARM64 container on macOS ARM64 ran the four Core operations in one
+Parquet pipeline with `reject_row`. Each input contains a unique 128-byte
+payload per row and uses 1,024 synthetic directed rates. Every 997th row
+uses an unknown currency. The worker had one Polars 1.44.2 thread, UInt32
+indices, a 512 MiB cgroup limit and zero swap. The 4-million-row input file
+was 600,881,964 bytes. Dataset creation ran separately from measurement.
+
+| Input rows | Diagnostic sink | Time | cgroup peak | Sampled peak staging bytes |
+| --- | --- | --- | --- | --- |
+| 250,000 | Off | 0.508 s | 184.9 MiB | 2,292,351 |
+| 250,000 | Parquet | 0.625 s | 185.2 MiB | 2,403,758 |
+| 4,000,000 | Off | 8.263 s | 512.0 MiB | 40,441,073 |
+| 4,000,000 | Parquet | 8.639 s | 512.0 MiB | 39,772,118 |
+
+The verifier checked every result against independent Gregorian and Decimal
+reference values, including order and payload. The large result kept
+3,995,987 of 4,000,000 rows. The Parquet diagnostic file contained 4,013
+distinct original row positions with code `CURRENCY_UNKNOWN`.
+The cgroup includes filesystem cache. Process RSS also counts resident
+memory-mapped pages and peaked at about 553 MiB in the large runs.
+The reported peak staging bytes are logical file sizes sampled every 10 ms.
+
+Build `datamorph-bench:local` from the current checkout as described under
+[Reproduce the limited runs](#reproduce-the-limited-runs). The following
+commands generate separate inputs and start each worker in a new cgroup.
+
+```bash
+scratch=$(mktemp -d)
+p0_run() {
+    local memory=$1
+    shift
+    docker run --rm --network none --memory "$memory" --memory-swap "$memory" \
+      -e POLARS_FORCE_PKG=32 -e POLARS_MAX_THREADS=1 \
+      -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
+      -e POLARS_MEMORY_PREFETCH=no_prefetch \
+      --mount "type=bind,source=$scratch,target=/data" --workdir /app \
+      --entrypoint /app/.venv/bin/python datamorph-bench:local -m benchmarks.p0_plugins "$@"
+}
+
+for rows in 250000 4000000; do
+    mkdir -p "$scratch/$rows"/{without,with}
+    p0_run 2g generate "/data/$rows/without" --rows "$rows"
+    ln "$scratch/$rows/without/input.parquet" "$scratch/$rows/with/input.parquet"
+    p0_run 512m measure "/data/$rows/without" --rows "$rows"
+    p0_run 512m measure "/data/$rows/with" --rows "$rows" --diagnostics
+done
+```

@@ -109,7 +109,8 @@ jobs:
             uv pip check --python "$test_python"
             (cd "$RUNNER_TEMP" && POLARS_FORCE_PKG="$index" POLARS_MAX_THREADS=4 \
               "$test_python" -I -m pytest -q "$test_dir/test_plugin_backends.py" \
-                "$test_dir/test_standard_plugins.py" "$test_dir/test_specialized_plugins.py")
+                "$test_dir/test_p0_completion.py" "$test_dir/test_standard_plugins.py" \
+                "$test_dir/test_specialized_plugins.py")
           done
       - name: Test Windows publication and path handling
         if: runner.os == 'Windows'

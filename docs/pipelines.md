@@ -203,6 +203,8 @@ first and check the text format's scalar type support.
 | `core.money.format` | `Decimal → String` for one configured currency. Set the same separators and affix as for parsing. All fractional digits at the input scale are shown. Grouping is applied when configured. |
 | `core.money.round` | `Decimal → Decimal(38, scale)`. Set the output `scale` at or below the input scale and an explicit `mode` of `half_to_even` or `half_away_from_zero`. Rounding and carry use exact integer arithmetic over the decimal coefficient. |
 | `core.currency.normalize` | `String → String`. Configure `aliases` such as `{"€": "EUR", "US Dollar": "USD"}`. Recognizes the configured codes themselves as well. Keys are stripped and uppercased, and conflicting aliases fail compilation. Unknown non-null values report `CURRENCY_UNKNOWN`. |
+| `core.currency.minor_units` | Bind `value`. Select one `currency` from the `currencies` snapshot. `direction: "to_minor"` maps `Decimal → Int64` exactly. `direction: "to_major"` maps `Int64 → Decimal(precision, exponent)` with explicit `precision`. |
+| `core.currency.convert` | Bind `amount: Decimal` and `source_currency: String`. Set `target_currency`, `precision`, and the rounding `mode`. Supply `currencies` and `rates` snapshots. The output is `Decimal(precision, target_exponent)`. |
 
 These operations preserve nulls. The money affix and currency aliases are
 pipeline configuration. Currency symbols, codes and decimal scale carry the
@@ -210,6 +212,58 @@ meaning assigned by that configuration. For example, `core.money.parse`
 with `decimal_separator: ","`, `grouping_separator: "."`, `precision: 10`,
 `scale: 2`, `currency: "EUR"`, `symbol: "€"` and `placement: "suffix"`
 converts `1.234,50 €` to `{amount: 1234.50, currency: "EUR"}`.
+
+##### Currency snapshots and exact conversion
+
+Supply `currencies` with `source`, `version` and `entries`. Each entry has a
+three-letter uppercase `code` and an integer `exponent` from 0 to 4, or
+`null` for undefined minor units. Supply the ISO 4217 snapshot applicable
+to the data. A configured currency needs defined minor units. [ISO 4217 Maintenance Agency](https://www.six-group.com/en/products-services/financial-information/market-reference-data/data-standards.html)
+
+The `rates` snapshot declares `source`, `version`, `as_of` (`YYYY-MM-DD`)
+and `entries`. Each entry contains `source_currency`, `target_currency` and
+a positive fixed-point `rate` as a string. One source unit equals `rate`
+target units. Each directed pair appears at most once. Same-currency
+conversion requires an explicit `"1"` rate. The compiled step uses the
+chosen target and snapshot for every row. Each row with a missing operand
+produces a null result.
+
+```json
+{
+  "target_currency": "EUR",
+  "precision": 18,
+  "mode": "half_to_even",
+  "currencies": {
+    "source": "synthetic example",
+    "version": "example-1",
+    "entries": [{"code": "USD", "exponent": 2}, {"code": "EUR", "exponent": 2}]
+  },
+  "rates": {
+    "source": "synthetic example",
+    "version": "example-1",
+    "as_of": "2026-12-11",
+    "entries": [{"source_currency": "USD", "target_currency": "EUR", "rate": "1.005"}]
+  }
+}
+```
+
+Conversion multiplies exact integer coefficients and rounds once to
+the target exponent using `half_to_even` or `half_away_from_zero`. For the
+chosen target, the compiler aligns rates to their largest fractional scale
+after removing trailing fractional zeros. The largest aligned rate
+coefficient times the input schema's maximum Decimal coefficient must fit
+in signed Int128. An unsupported precision/rate combination fails
+compilation. Configure `precision` from 1 to 38, at least as large as the
+target exponent. A value exceeding the output range after rounding reports
+`CURRENCY_AMOUNT_OVERFLOW`.
+
+`core.currency.convert` reports `CURRENCY_UNKNOWN` for an unmapped source
+code, `CURRENCY_MINOR_UNITS_UNDEFINED` for a known source with undefined
+minor units and `CURRENCY_RATE_MISSING` for a missing directed pair.
+`core.currency.minor_units` reports `CURRENCY_AMOUNT_INEXACT` if a major
+amount would require a fractional minor unit and
+`CURRENCY_AMOUNT_OVERFLOW` if conversion exceeds its output range.
+`precision` is required for `to_major` and omitted for `to_minor`.
 
 #### Dates and time zones
 
@@ -220,13 +274,16 @@ converts `1.234,50 €` to `{amount: 1234.50, currency: "EUR"}`.
 | `core.date.add` | `Date → Date`. Set signed `months` and/or `days` (default 0). Calendar months are applied first and clamp to the final day of shorter months. |
 | `core.date.convert_calendar` | `String → String` in `YYYY-MM-DD` form. Bind `value` and set `source_calendar` and `target_calendar` to different values from `gregorian` and `persian`. See [calendar conversion](#gregorian-and-persian-calendar-conversion) for the supported period. |
 | `core.date.diff` | `Date, Date → Int64`. Bind `start` and `end`. The output is signed elapsed calendar days, calculated as end minus start. |
+| `core.date.business_days` | `start: Date, end: Date → Int64`. Counts workdays in the half-open ascending interval and negates the count for reversed inputs. Set `weekend` to distinct ISO weekdays (default `[6, 7]`) and `holidays` to distinct ISO dates (default empty). Equal dates give zero and a missing endpoint gives null. |
+| `core.date.fiscal_period` | `Date → Struct` with `fiscal_year: Int32`, `quarter: Int8` and `period: Int8`. Set `start_month` (1–12) and `year_label` (`start` or `end`). Period 1 starts on the first day of the configured month. Each quarter has three periods. |
 | `core.date.extract` | `Date → Int32`. Set `part` to `year`, `month`, `day`, `quarter`, `iso_year`, `iso_week` or `weekday` (Monday is 1). |
 | `core.datetime.parse` | `String → Datetime("us")`. Set a complete date format plus `%H`, `%M`, and `%S` once each. Optional `%.3f` or `%.6f` immediately after seconds requires exactly that many fractional digits. A final `%:z` requires `Z` or an explicit `±HH:MM` offset and returns UTC. An omitted offset directive produces a naive timestamp. Leap seconds and the unknown offset `-00:00` report `DATETIME_INVALID`, as do other malformed timestamps. |
 | `core.timezone.localize` | Naive `Datetime →` aware `Datetime` at the same precision. Set an IANA `timezone`, `ambiguous` (`error`, `null`, `earliest`, `latest`) and `nonexistent` (`error`, `null`). The earliest/latest options choose the earlier/later instant during a repeated hour. `error` reports `LOCAL_TIME_INVALID`; `null` keeps the record with a null result. UTC instants outside the supported years or the input precision's range report `DATETIME_OUT_OF_RANGE`. |
 | `core.timezone.convert` | Aware `Datetime →` aware `Datetime`. Set the target IANA `timezone` to change the local representation while preserving the instant and precision. |
 
-Nulls propagate. Formatting, adding and extracting report `DATE_OUT_OF_RANGE`
-for dates outside years 0001–9999. The `Date` operations use the Gregorian
+Nulls propagate. Formatting, adding, extracting and the business and fiscal
+calendar operations report `DATE_OUT_OF_RANGE` for dates outside years
+0001–9999. The fiscal operation also checks the selected year label. The `Date` operations use the Gregorian
 calendar. For example, localizing `2026-12-31 15:30:00` to `Europe/Berlin`
 and converting the result to `UTC` yields `2026-12-31 14:30:00Z`.
 
