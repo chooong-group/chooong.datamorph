@@ -1,0 +1,103 @@
+"""Offline national checks for canonical EU and Northern Ireland VAT IDs."""
+
+from enum import StrEnum
+from typing import Final
+
+import polars as pl
+from chooong.datamorph_specialized.common import NoParams, manifest
+from stdnum.eu import vat
+from stdnum.exceptions import InvalidChecksum, ValidationError
+
+from chooong.datamorph.plugins import (
+    BatchInput,
+    BatchIssue,
+    BatchResult,
+    PluginBackend,
+    PythonBatchPlugin,
+)
+
+_VALUE: Final = "value"
+_COUNTRIES: Final = frozenset(
+    [
+        "AT",
+        "BE",
+        "BG",
+        "CY",
+        "CZ",
+        "DE",
+        "DK",
+        "EE",
+        "EL",
+        "ES",
+        "FI",
+        "FR",
+        "HR",
+        "HU",
+        "IE",
+        "IT",
+        "LT",
+        "LU",
+        "LV",
+        "MT",
+        "NL",
+        "PL",
+        "PT",
+        "RO",
+        "SE",
+        "SI",
+        "SK",
+        "XI",
+    ]
+)
+_CANONICAL: Final = r"\A[A-Z]{2}[A-Z0-9]{2,13}\z"
+
+
+class _IssueCode(StrEnum):
+    FORMAT = "VAT_FORMAT_INVALID"
+    COUNTRY = "VAT_COUNTRY_UNSUPPORTED"
+    CHECKSUM = "VAT_CHECKSUM_INVALID"
+
+
+_ISSUES: Final = (
+    BatchIssue(_IssueCode.FORMAT, "Expected a canonical VAT ID for its country"),
+    BatchIssue(_IssueCode.COUNTRY, "VAT country is outside the supported EU and XI prefixes"),
+    BatchIssue(_IssueCode.CHECKSUM, "VAT check digit does not match"),
+)
+
+
+def _check(value: str | None) -> _IssueCode | None:
+    if value is None:
+        return None
+    if value[:2] not in _COUNTRIES:
+        return _IssueCode.COUNTRY
+    try:
+        # Validate national checks and require the complete canonical form.
+        compact: str = vat.validate(value)
+    except InvalidChecksum:
+        return _IssueCode.CHECKSUM
+    except ValidationError:
+        return _IssueCode.FORMAT
+    return None if compact == value else _IssueCode.FORMAT
+
+
+def _validate(batch: BatchInput, params: NoParams) -> BatchResult:
+    values = batch.frame[_VALUE]
+    malformed = (~values.str.contains(_CANONICAL)).fill_null(False)
+    failures = [_check(value) for value in values.set(malformed, None)]
+    format_mask, country_mask, checksum_mask = (
+        pl.Series([failure == issue.code for failure in failures], dtype=pl.Boolean())
+        for issue in _ISSUES
+    )
+    return BatchResult(
+        batch.row_ids, values, (malformed | format_mask, country_mask, checksum_mask)
+    )
+
+
+VAT_VALIDATE = PythonBatchPlugin(
+    manifest(
+        "tax.vat.validate", NoParams, (_VALUE,), pl.String(), backend=PluginBackend.PYTHON_BATCH
+    ),
+    pl.String(),
+    _validate,
+    _ISSUES,
+)

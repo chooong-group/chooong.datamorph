@@ -11,9 +11,11 @@ uv sync --frozen
 uv lock --check
 uv build --wheel --out-dir dist/domains integrations/p1
 uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
-uv run --frozen --no-sync ruff check src integrations/p1/src tests
-uv run --frozen --no-sync ruff format --check src integrations/p1/src tests
-uv run --frozen --no-sync mypy src integrations/p1/src tests
+uv build --wheel --out-dir dist/specialized integrations/p2
+uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
+uv run --frozen --no-sync ruff check src integrations/p1/src integrations/p2/src tests
+uv run --frozen --no-sync ruff format --check src integrations/p1/src integrations/p2/src tests
+uv run --frozen --no-sync mypy src integrations/p1/src integrations/p2/src tests
 uv run --frozen --no-sync pytest --cov --cov-report=term-missing
 cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
 cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
