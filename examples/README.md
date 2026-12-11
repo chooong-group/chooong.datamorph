@@ -86,6 +86,26 @@ uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 | `records.deduplicate` | [plugins/records/deduplicate.py](plugins/records/deduplicate.py) |
 | `units.convert` | [plugins/units/convert.py](plugins/units/convert.py) |
 
+### P2 specialized plugins
+
+Install the specialized wheel in the development environment. The examples
+approve their own plugin ID. The VAT and EDIFACT examples enable Python batch
+execution explicitly.
+
+```bash
+uv build --wheel --out-dir dist/specialized integrations/p2
+uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
+uv run --frozen --no-sync python examples/integrations/industry/edifact_orders.py
+```
+
+| Plugin ID | Example |
+| --- | --- |
+| `geo.coordinates.validate` | [integrations/geo/coordinates_validate.py](integrations/geo/coordinates_validate.py) |
+| `geo.distance.haversine` | [integrations/geo/distance_haversine.py](integrations/geo/distance_haversine.py) |
+| `geo.geojson.point` | [integrations/geo/geojson_point.py](integrations/geo/geojson_point.py) |
+| `industry.edifact.orders.parse` | [integrations/industry/edifact_orders.py](integrations/industry/edifact_orders.py) |
+| `tax.vat.validate` | [integrations/tax/vat_validate.py](integrations/tax/vat_validate.py) |
+
 ## Integration examples
 
 ```bash

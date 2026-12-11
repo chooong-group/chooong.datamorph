@@ -43,6 +43,9 @@
   host-keyed HMAC pseudonymization. Reports include `duplicate_rows_removed`.
 - Add the optional `chooong.datamorph-domains` wheel for IBAN, BIC, GTIN and
   versioned supplier SKU lookups, with individual host approval and examples.
+- Add the optional `chooong.datamorph-specialized` wheel with EU and XI VAT
+  checks, WGS 84 point validation, Haversine distance, GeoJSON points and
+  a bounded UN/EDIFACT ORDERS D.96A profile with typed order lines.
 
 ### Changed
 
