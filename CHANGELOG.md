@@ -38,6 +38,11 @@
   explicit execution opt-in and validation of row IDs, values and issue masks.
 - Runnable examples for Core transformations, file formats, diagnostics,
   DataSift interoperability and Polars, Rust and Python batch plugins.
+- Add P1 standard plugins for arithmetic, countries, contact data, units,
+  exact duplicate detection and removal, masking, field suppression and
+  host-keyed HMAC pseudonymization. Reports include `duplicate_rows_removed`.
+- Add the optional `chooong.datamorph-domains` wheel for IBAN, BIC, GTIN and
+  versioned supplier SKU lookups, with individual host approval and examples.
 
 ### Changed
 

@@ -1,0 +1,46 @@
+"""Normalize IBAN spelling before validation."""
+
+# ruff: noqa: T201
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+
+def main() -> None:
+    source = pl.DataFrame({"value": ["de89 3704 0044 0532 0130 00", "DE89-123", None]})
+    step = {
+        "id": "p1",
+        "plugin": "banking.iban.normalize",
+        "inputs": {"value": "value"},
+        "output": "iban",
+    }
+    with TemporaryDirectory() as workdir:
+        root = Path(workdir)
+        input_file = root / "input.parquet"
+        source.write_parquet(input_file)
+        errors = root / "issues.ndjson"
+        config = PipelineConfig.model_validate(
+            {
+                "schema_version": 1,
+                "source": {"format": "parquet", "path": input_file},
+                "steps": [step],
+                "sink": {"format": "parquet", "path": root / "output.parquet"},
+                "error_handling": {
+                    "action": "reject_row",
+                    "sink": {"format": "ndjson", "path": errors},
+                },
+            }
+        )
+        registry = PluginRegistry.with_core(allowed_external_ids={"banking.iban.normalize"})
+        report = Pipeline(config, registry=registry).compile().run()
+        print(pl.read_parquet(report.output_file))
+        print(errors.read_text(encoding="utf-8"), end="")
+
+
+if __name__ == "__main__":
+    main()

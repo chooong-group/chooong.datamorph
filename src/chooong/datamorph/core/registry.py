@@ -77,11 +77,21 @@ class PluginRegistry:
         object.__setattr__(self, "_plugins", MappingProxyType(registered))
 
     @classmethod
-    def with_core(cls, *, allowed_external_ids: Iterable[str] = ()) -> Self:
+    def with_core(
+        cls,
+        *,
+        allowed_external_ids: Iterable[str] = (),
+        pseudonymization_key: bytes | None = None,
+    ) -> Self:
         """Build a snapshot of bundled plugins and explicitly approved entry points."""
         from chooong.datamorph.plugins.builtin import BUNDLED_PLUGINS
 
-        return cls(BUNDLED_PLUGINS, allowed_external_ids=allowed_external_ids)
+        plugins: tuple[_Plugin, ...] = BUNDLED_PLUGINS
+        if pseudonymization_key is not None:
+            from chooong.datamorph.plugins.privacy import _pseudonymize_plugin
+
+            plugins = (*plugins, _pseudonymize_plugin(pseudonymization_key))
+        return cls(plugins, allowed_external_ids=allowed_external_ids)
 
     @property
     def plugin_ids(self) -> tuple[str, ...]:

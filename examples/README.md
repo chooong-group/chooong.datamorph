@@ -56,6 +56,36 @@ Install the fixture package before running the
 | `reference.python_batch.increment` | [reference/python_batch/increment.py](plugins/reference/python_batch/increment.py) |
 | `reference.rust.increment` | [reference/rust/increment.py](plugins/reference/rust/increment.py) |
 
+### P1 standard plugins
+
+The Banking and Commerce examples use the optional wheel. Install it once in
+the development environment. Each example approves its own plugin ID.
+
+```bash
+uv build --wheel --out-dir dist/domains integrations/p1
+uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
+uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
+```
+
+| Plugin ID | Example |
+| --- | --- |
+| `banking.bic.validate` | [integrations/banking/bic_validate.py](integrations/banking/bic_validate.py) |
+| `banking.iban.normalize` | [integrations/banking/iban_normalize.py](integrations/banking/iban_normalize.py) |
+| `banking.iban.validate` | [integrations/banking/iban_validate.py](integrations/banking/iban_validate.py) |
+| `commerce.gtin.normalize` | [integrations/commerce/gtin_normalize.py](integrations/commerce/gtin_normalize.py) |
+| `commerce.gtin.validate` | [integrations/commerce/gtin_validate.py](integrations/commerce/gtin_validate.py) |
+| `commerce.sku.lookup` | [integrations/commerce/sku_lookup.py](integrations/commerce/sku_lookup.py) |
+| `contact.email.normalize` | [plugins/contact/email.py](plugins/contact/email.py) |
+| `contact.phone.normalize` | [plugins/contact/phone.py](plugins/contact/phone.py) |
+| `country.normalize` | [plugins/country/normalize.py](plugins/country/normalize.py) |
+| `dedup.mark` | [plugins/dedup/mark.py](plugins/dedup/mark.py) |
+| `math.calculate` | [plugins/math/calculate.py](plugins/math/calculate.py) |
+| `privacy.anonymize` | [plugins/privacy/anonymize.py](plugins/privacy/anonymize.py) |
+| `privacy.mask` | [plugins/privacy/mask.py](plugins/privacy/mask.py) |
+| `privacy.pseudonymize` | [plugins/privacy/pseudonymize.py](plugins/privacy/pseudonymize.py) |
+| `records.deduplicate` | [plugins/records/deduplicate.py](plugins/records/deduplicate.py) |
+| `units.convert` | [plugins/units/convert.py](plugins/units/convert.py) |
+
 ## Integration examples
 
 ```bash

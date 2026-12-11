@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
-from typing import ClassVar, Final
+from typing import ClassVar, Final, Never
 
 import polars as pl
 import polars.selectors as cs
@@ -16,6 +16,7 @@ from polars.io.partition import SinkedPathsCallbackArgs
 from chooong.datamorph.core.config import _ErrorFormat
 from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
 from chooong.datamorph.core.plugin_api import IssueRule, PluginExecutionError
+from chooong.datamorph.plugins.records import _RecordsOperation
 
 _RAW_VALUE_CHARS: Final = 256
 _ERROR_SCHEMA: Final = pl.Schema(
@@ -96,7 +97,17 @@ class _CompiledColumns:
         return frame.select(self.columns)
 
 
-type _CompiledStep = _CompiledExpression | _CompiledColumns
+@dataclass(frozen=True, slots=True)
+class _CompiledRecords:
+    id: str
+    operation: _RecordsOperation
+    issues: ClassVar[tuple[_BoundIssue, ...]] = ()
+
+    def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
+        return self.operation.apply(frame)
+
+
+type _CompiledStep = _CompiledExpression | _CompiledColumns | _CompiledRecords
 
 
 def _scan(path: Path) -> pl.LazyFrame:
@@ -138,6 +149,7 @@ class _Rejections:
     output_rows: int
     rejected_rows: int
     by_code: Counter[str]
+    duplicate_rows_removed: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,7 +160,9 @@ class _Checkpoint:
     def rejected(self) -> pl.Expr:
         return pl.any_horizontal(pl.col(issue.alias) for issue in self.issues)
 
-    def count(self, by_code: Counter[str]) -> int:
+    def count(
+        self, by_code: Counter[str], abort: Callable[[_BoundIssue], Never] | None = None
+    ) -> int:
         # Keep sums wide even when using the default (UInt32) Polars runtime.
         totals = self.frame.select(
             self.rejected().cast(pl.UInt64).sum().alias("rejected_rows"),
@@ -171,12 +185,25 @@ class _Checkpoint:
             hits: int = totals[issue.alias].item()
             if hits:
                 by_code[issue.rule.code] += hits
-        return int(totals.item(0, 0))
+        rejected = int(totals.item(0, 0))
+        if abort is not None and rejected:
+            abort(self._first_issue())
+        return rejected
 
     def valid(self) -> pl.LazyFrame:
         private = [issue.alias for issue in self.issues]
         private.extend(issue.raw_alias for issue in self.issues if issue.raw_alias is not None)
         return self.frame.filter(~self.rejected()).drop(private)
+
+    def _first_issue(self) -> _BoundIssue:
+        flags = (
+            self.frame.filter(self.rejected())
+            .select(pl.col(issue.alias) for issue in self.issues)
+            .head(1)
+            .collect(engine="streaming")
+            .row(0)
+        )
+        return next(issue for flag, issue in zip(flags, self.issues, strict=True) if flag)
 
     def events(self, index: str) -> pl.LazyFrame:
         rejected = self.frame.filter(self.rejected())
@@ -217,6 +244,7 @@ class _RejectPlan:
     steps: tuple[_CompiledStep, ...]
     index: str
     output_columns: tuple[str, ...]
+    removes_duplicates: bool = False
 
     def _stages(self) -> Iterator[_RejectStage]:
         for number, step in enumerate(self.steps):
@@ -238,6 +266,8 @@ class _RejectPlan:
     def explain(self, output: Path, label: str, diagnostics: _Diagnostics | None) -> str:
         route = self._diagnostic_route(enabled=diagnostics is not None)
         lines = ["Planned logical I/O (physical device traffic is measured separately)"]
+        if self.removes_duplicates:
+            lines.append("  Count original source rows for duplicate-removal reporting")
         for stage in self._stages():
             lines.append(f"  Evaluate step {stage.step.id!r}")
             if stage.checkpoint is not None:
@@ -270,6 +300,7 @@ class _RejectPlan:
         write_result: Callable[[pl.LazyFrame, Path], int],
         *,
         write_checkpoint: Callable[[pl.LazyFrame, Path], int],
+        abort: Callable[[_BoundIssue], Never] | None = None,
     ) -> _Rejections:
         frame = self.source
         route = self._diagnostic_route(enabled=diagnostics is not None)
@@ -288,7 +319,7 @@ class _RejectPlan:
                 checkpoint_path.unlink()
             checkpoint_path = path
             checkpoint = _Checkpoint(_scan(path), step.issues)
-            rejected_rows += checkpoint.count(by_code)
+            rejected_rows += checkpoint.count(by_code, abort)
             if diagnostics is not None:
                 events = checkpoint.events(self.index)
                 if route is _DiagnosticRoute.DIRECT:
@@ -306,4 +337,10 @@ class _RejectPlan:
             diagnostics.write(pl.concat([_scan(path) for path in fragments], parallel=False))
         elif diagnostics is not None and route is _DiagnosticRoute.EMPTY:
             diagnostics.write(pl.LazyFrame(schema=_ERROR_SCHEMA))
-        return _Rejections(rows, rejected_rows, by_code)
+        return _Rejections(rows, rejected_rows, by_code, self._duplicate_count(rows, rejected_rows))
+
+    def _duplicate_count(self, output_rows: int, rejected_rows: int) -> int:
+        if not self.removes_duplicates:
+            return 0
+        source_rows = int(self.source.select(pl.len()).collect(engine="streaming").item())
+        return source_rows - output_rows - rejected_rows
