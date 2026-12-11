@@ -53,6 +53,9 @@
 - Add the optional `chooong.datamorph-finance` wheel with currency exponent
   lookup, exact amount scale validation and dated FX conversion with
   snapshot provenance.
+- Extend the specialized wheel with EPSG:4326 ↔ EPSG:3857 reprojection,
+  local UBL 2.1 Order XML validation and extraction, and explicit online VIES
+  checks with reproducible pipeline replay.
 
 ### Changed
 

@@ -113,8 +113,8 @@ plugins and prints the rate date, snapshot version and row diagnostics.
 ### P2 specialized plugins
 
 Install the specialized wheel in the development environment. The examples
-approve their own plugin ID. The VAT and EDIFACT examples enable Python batch
-execution explicitly.
+approve their own plugin ID. The offline VAT, EDIFACT and XML examples enable
+Python batch execution explicitly.
 
 ```bash
 uv build --wheel --out-dir dist/specialized integrations/p2
@@ -125,10 +125,17 @@ uv run --frozen --no-sync python examples/integrations/industry/edifact_orders.p
 | Plugin ID | Example |
 | --- | --- |
 | `geo.coordinates.validate` | [integrations/geo/coordinates_validate.py](integrations/geo/coordinates_validate.py) |
+| `geo.coordinates.transform` | [integrations/geo/coordinates_transform.py](integrations/geo/coordinates_transform.py) |
 | `geo.distance.haversine` | [integrations/geo/distance_haversine.py](integrations/geo/distance_haversine.py) |
 | `geo.geojson.point` | [integrations/geo/geojson_point.py](integrations/geo/geojson_point.py) |
 | `industry.edifact.orders.parse` | [integrations/industry/edifact_orders.py](integrations/industry/edifact_orders.py) |
+| `industry.xml.validate` | [integrations/industry/xml_validate.py](integrations/industry/xml_validate.py) |
+| `industry.xml.extract` | [integrations/industry/xml_extract.py](integrations/industry/xml_extract.py) |
 | `tax.vat.validate` | [integrations/tax/vat_validate.py](integrations/tax/vat_validate.py) |
+| `tax.vat.vies.validate` | [integrations/tax/vies_validate.py](integrations/tax/vies_validate.py) |
+
+The VIES example replays a synthetic snapshot by default. Pass `--live-test`
+to submit the documented synthetic IDs to the European Commission test service.
 
 ## Integration examples
 

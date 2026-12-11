@@ -6,6 +6,12 @@ exception terms are reproduced where applicable. Build scripts and procedural
 macros are listed for completeness; they are not all linked into the wheel.
 Python development dependencies and Maturin are installed separately.
 
+The optional chooong.datamorph-specialized wheel uses lxml 6.2.1 for XSD
+validation. lxml and its native libraries are installed separately and carry
+their own licenses. The VIES client uses the separately installed Certifi
+CA bundle (MPL-2.0). The optional wheel also carries NOTICE-UBL-2.1.txt and
+the original XSD notices in its local UBL 2.1 Order schema catalog.
+
 Rust standard-library notices for Rust 1.95.0 are retained verbatim in
 licenses/rust-std.html, extracted from the official component archive:
 https://static.rust-lang.org/dist/rustc-1.95.0-aarch64-apple-darwin.tar.xz
