@@ -2,15 +2,28 @@
 
 DataMorph compiles JSON pipeline configurations and streams local CSV, NDJSON
 and Parquet files through Polars expressions. The source and result formats
-are configured independently. Core plugins transform text, fill nulls, select
-and rename columns, and validate required values and numeric ranges. A pipeline
-can reject individual rows, count their issues and write diagnostics to a
-separate NDJSON or Parquet file.
+are configured independently. Core plugins cover text, regional decimals and
+money, Gregorian dates and time zones, reference mappings, and validation.
+A pipeline can reject individual rows, count their issues and write diagnostics
+to a separate NDJSON or Parquet file.
 The wheel includes a native Rust expression. The registry also supports
 separately installed Python batch plugins with host approval and execution opt-in.
 
-See the [pipeline guide](docs/pipelines.md) for examples and the
-[plugin API](docs/plugins.md) for expression contracts and entry points.
+Run a [standalone example for any plugin](examples/README.md#standalone-plugin-examples).
+The [pipeline guide](docs/pipelines.md) covers file and error handling. The
+[plugin API](docs/plugins.md) covers plugin contracts and entry points.
+
+## Package layout
+
+- `core/` contains pipeline execution, configuration, file I/O, the plugin
+  registry, and diagnostics.
+- `plugins/` groups bundled operations by domain, including `text/`, `date/`,
+  `number/`, `money/`, `mapping/`, `validate/`, and `columns/`.
+- `integrations/` discovers separately installed plugins that the host has
+  approved. Domain-specific extension packages use the plugin entry point.
+
+Import pipeline types from `chooong.datamorph` and plugin types from
+`chooong.datamorph.plugins`.
 
 ## Development
 

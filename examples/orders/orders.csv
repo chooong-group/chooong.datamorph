@@ -1,0 +1,7 @@
+order_id;customer;region;quantity
+1001;  straße  ;DE; 2
+1002; Ada ;NL;MISSING
+1003; Noor ;BE;12x
+1004;MISSING;FR;4
+1005; Lin ;CH;11
+1006; Kai ;AT;10

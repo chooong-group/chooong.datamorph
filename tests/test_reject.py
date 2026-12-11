@@ -23,10 +23,10 @@ from chooong.datamorph import (
     PartialPublicationError,
     Pipeline,
     PipelineConfig,
-    _engine,
 )
-from chooong.datamorph._publication import _publication_lock
-from chooong.datamorph._reject import _Diagnostics
+from chooong.datamorph.core import engine
+from chooong.datamorph.core.publication import _publication_lock
+from chooong.datamorph.core.reject import _Diagnostics
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
     ExpressionPlugin,
@@ -349,7 +349,7 @@ def test_error_target_occupied_before_staging(
     plan = _pipeline(source, output, error).compile()
     error.write_bytes(b"existing error")
     stage = Mock(side_effect=AssertionError("staging must not start"))
-    monkeypatch.setattr("chooong.datamorph._engine.TemporaryDirectory", stage)
+    monkeypatch.setattr("chooong.datamorph.core.engine.TemporaryDirectory", stage)
     with pytest.raises(FileExistsError) as exc:
         plan.run()
     assert exc.value.filename == error
@@ -534,7 +534,7 @@ def _publish_child(source: Path, output: Path, channel: _Pipe, *, hold: bool) ->
     hook = (
         patch.object(Path, "replace", pause_replace)
         if hold
-        else patch.object(_engine, "_publication_lock", competing_lock)
+        else patch.object(engine, "_publication_lock", competing_lock)
     )
     with channel, hook:
         try:

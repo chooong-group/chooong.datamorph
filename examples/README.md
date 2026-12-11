@@ -1,0 +1,144 @@
+# DataMorph examples
+
+Run the examples from the repository root after `uv sync --frozen`. Each script
+uses a few rows, prints its results, and removes its temporary output files
+when it exits.
+
+## Standalone plugin examples
+
+Each file contains its own sample data and one plugin step. Run the file
+directly and edit its `source` or `step` to try other values. Scripts that
+reject rows also print the NDJSON diagnostics.
+
+```bash
+uv run --frozen --no-sync python examples/plugins/money/parse.py
+```
+
+Install the fixture package before running the
+[Python batch example](#run-rust-and-python-batch-plugins).
+
+| Plugin ID | Example |
+| --- | --- |
+| `core.cast` | [cast.py](plugins/cast.py) |
+| `core.columns.rename` | [columns/rename.py](plugins/columns/rename.py) |
+| `core.columns.select` | [columns/select.py](plugins/columns/select.py) |
+| `core.columns.split` | [columns/split.py](plugins/columns/split.py) |
+| `core.conditional.when` | [conditional/when.py](plugins/conditional/when.py) |
+| `core.currency.normalize` | [currency/normalize.py](plugins/currency/normalize.py) |
+| `core.date.add` | [date/add.py](plugins/date/add.py) |
+| `core.date.diff` | [date/diff.py](plugins/date/diff.py) |
+| `core.date.extract` | [date/extract.py](plugins/date/extract.py) |
+| `core.date.format` | [date/format.py](plugins/date/format.py) |
+| `core.date.parse` | [date/parse.py](plugins/date/parse.py) |
+| `core.datetime.parse` | [datetime/parse.py](plugins/datetime/parse.py) |
+| `core.fill_null` | [fill_null.py](plugins/fill_null.py) |
+| `core.lookup` | [lookup.py](plugins/lookup.py) |
+| `core.mapping.replace` | [mapping/replace.py](plugins/mapping/replace.py) |
+| `core.money.format` | [money/format.py](plugins/money/format.py) |
+| `core.money.parse` | [money/parse.py](plugins/money/parse.py) |
+| `core.money.round` | [money/round.py](plugins/money/round.py) |
+| `core.null.normalize` | [null/normalize.py](plugins/null/normalize.py) |
+| `core.number.parse_decimal` | [number/parse_decimal.py](plugins/number/parse_decimal.py) |
+| `core.struct.field` | [struct/field.py](plugins/struct/field.py) |
+| `core.text.concat` | [text/concat.py](plugins/text/concat.py) |
+| `core.text.lower` | [text/lower.py](plugins/text/lower.py) |
+| `core.text.normalize` | [text/normalize.py](plugins/text/normalize.py) |
+| `core.text.replace` | [text/replace.py](plugins/text/replace.py) |
+| `core.text.strip` | [text/strip.py](plugins/text/strip.py) |
+| `core.text.upper` | [text/upper.py](plugins/text/upper.py) |
+| `core.timezone.convert` | [timezone/convert.py](plugins/timezone/convert.py) |
+| `core.timezone.localize` | [timezone/localize.py](plugins/timezone/localize.py) |
+| `core.validate.compare` | [validate/compare.py](plugins/validate/compare.py) |
+| `core.validate.range` | [validate/range.py](plugins/validate/range.py) |
+| `core.validate.regex` | [validate/regex.py](plugins/validate/regex.py) |
+| `core.validate.required` | [validate/required.py](plugins/validate/required.py) |
+| `reference.python_batch.increment` | [reference/python_batch/increment.py](plugins/reference/python_batch/increment.py) |
+| `reference.rust.increment` | [reference/rust/increment.py](plugins/reference/rust/increment.py) |
+
+## Integration examples
+
+```bash
+uv run --frozen --no-sync python examples/orders/run.py
+uv run --frozen --no-sync python examples/error_handling.py
+uv run --frozen --no-sync python examples/formats/run.py
+uv run --frozen --no-sync python examples/datasift_export.py
+uv run --frozen --no-sync python examples/custom_expression.py
+```
+
+### Clean an order export
+
+[orders.csv](orders/orders.csv) contains six orders. The JSON
+[pipeline](orders/pipeline.json) combines Core plugins to trim and uppercase
+customer names, build labels, parse quantities, fill missing quantities, and
+select and rename the columns for the Parquet result. Required labels and the
+inclusive quantity range `0…10` are checked along the way.
+
+| order_id | customer_label | units (`Int64`) |
+| --- | --- | ---: |
+| 1001 | STRASSE / DE | 2 |
+| 1002 | ADA / NL | 0 |
+| 1006 | KAI / AT | 10 |
+
+The NDJSON diagnostics show one event each for `CAST_INVALID`,
+`REQUIRED_VALUE_MISSING` and `VALUE_OUT_OF_RANGE`. A diagnostic's zero-based
+`record_index` points to the original CSV data row, excluding the header.
+For example, the invalid quantity `12x` is on record index `2`. Raw values
+are explicitly enabled for this synthetic dataset. Add `--explain` to the
+command to see the compiled steps, streaming mode and planned I/O.
+
+### Choose how invalid quantities are handled
+
+[error_handling.py](error_handling.py) runs the same Parquet input through four
+configurations.
+
+| Configuration | What happens to `12x` |
+| --- | --- |
+| Strict cast with the default `abort` action | Raises `PipelineAbort` with `CAST_INVALID`. The previous result remains `[99]`, even with `overwrite: true`. |
+| `reject_row` with no error sink | Keeps `[2, null]` and reports one error in memory. |
+| `reject_row` with a Parquet error sink | Keeps `[2, null]` and writes an issue for record index `1`. The raw value is `null` because raw values are disabled by default. |
+| Cast with `strict: false` | Keeps all three rows as `[2, null, null]`. |
+
+### Convert invoices between file formats
+
+[formats/run.py](formats/run.py) converts three [invoices](formats/invoices.ndjson)
+from NDJSON to Parquet, then to semicolon-delimited CSV and back to NDJSON.
+The script prints the Parquet schema and the intermediate CSV. The explicit
+text schema preserves a `UInt128` identifier, a `Decimal(38,4)` amount and the
+nanosecond instant. The text writer renders the instant in UTC. The CSV's
+`MISSING` marker keeps null distinct from the empty note on invoice `2`.
+
+### Transform a DataSift export
+
+[datasift_export.py](datasift_export.py) reads the repository's checked-in flat
+DataSift NDJSON export into Parquet. It casts `ID` to `Int64` and keeps the
+comma-decimal `Amount` values as text. Use a matching explicit schema for your
+own flat export. See the [format guide](../docs/pipelines.md#datasift-exports)
+for the DataSift export modes and their limits.
+
+### Add a Polars expression plugin
+
+[custom_expression.py](custom_expression.py) registers a local plugin that checks
+the per-order limit and available stock. It uses typed input roles and a
+Pydantic parameter model. The first order passes. The second order is rejected
+once and produces two events, `ORDER_LIMIT_EXCEEDED` and `INSUFFICIENT_STOCK`.
+
+## Run Rust and Python batch plugins
+
+The bundled Rust plugin requires Polars **1.44.2**, pinned by `uv.lock`. Build
+and install the external Python example into the same environment first.
+
+```bash
+uv build --wheel --out-dir dist/plugin-example tests/fixtures/batch_plugin
+uv pip install --no-deps dist/plugin-example/datamorph_batch_example-0.1.0-py3-none-any.whl
+uv run --frozen --no-sync python examples/plugins/reference/python_batch/increment.py
+```
+
+For the 64-bit Polars index runtime, use `uv sync --frozen --extra big-index`
+for the initial sync and then run the same plugin setup and example.
+
+[plugin_backends.py](plugin_backends.py) runs both plugins on the same input.
+Each increments `0` to `1`, preserves null and rejects the maximum `Int64` with
+`INT64_OVERFLOW`. The host approves the installed entry point by ID and the
+pipeline opts into Python batches with a maximum of two rows per callback.
+Read the [batch callback](../tests/fixtures/batch_plugin/src/datamorph_batch_example/__init__.py)
+and the [plugin API](../docs/plugins.md) to build your own.
