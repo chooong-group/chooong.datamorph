@@ -79,6 +79,9 @@
 
 ### Fixed
 
+- Preserve extended access ACLs when replacing output and diagnostic files
+  on macOS and Windows. Protect staging ancestors from inherited ACLs.
+
 - Route invalid CSV and NDJSON field values through `reject_row` before
   evaluating pipeline steps. Keep the original record indices.
 - Preserve existing POSIX output and diagnostic file permissions on overwrite.

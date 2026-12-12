@@ -20,6 +20,7 @@ import polars.selectors as cs
 from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
+from chooong.datamorph.core.acl import _secure_workspace
 from chooong.datamorph.core.batch import _build_batch
 from chooong.datamorph.core.config import (
     ParquetSink,
@@ -432,6 +433,7 @@ class ExecutionPlan:
 
         with ExitStack() as staged:
             try:
+                _secure_workspace(path)
                 staged.enter_context(_hold_workspace(path))
             except BaseException:
                 cleanup()

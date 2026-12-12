@@ -1,0 +1,146 @@
+"""Verify publication ACLs using native platform inspection tools."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from chooong.datamorph import ExecutionPlan, ExecutionReport, Pipeline, PipelineConfig
+from chooong.datamorph.core.reject import _Diagnostics
+
+pytestmark = pytest.mark.skipif(
+    sys.platform not in ("darwin", "win32"), reason="macOS and Windows ACL regression"
+)
+
+
+def _plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
+    source = parent / "source.csv"
+    source.write_text("id\n1\nbad\n2\n", encoding="utf-8")
+    return Pipeline(
+        PipelineConfig.model_validate(
+            {
+                "schema_version": 1,
+                "source": {
+                    "format": "csv",
+                    "path": source,
+                    "schema": [{"name": "id", "dtype": "Int64"}],
+                },
+                "steps": [],
+                "sink": {
+                    "format": "parquet",
+                    "path": parent / "output.parquet",
+                    "overwrite": overwrite,
+                },
+                "error_handling": {
+                    "action": "reject_row",
+                    "sink": {
+                        "format": "ndjson",
+                        "path": parent / "errors.ndjson",
+                        "overwrite": overwrite,
+                    },
+                },
+            }
+        ),
+    ).compile()
+
+
+def _mac_acl(path: Path) -> list[str]:
+    result = subprocess.run(
+        ["/bin/ls", "-lde", str(path)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    return result.stdout.splitlines()[1:]
+
+
+def _win_read_acl(path: Path, command: str) -> str:
+    # Quote a literal PowerShell path and never evaluate the file's contents.
+    literal = "'" + str(path).replace("'", "''") + "'"
+    result = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            f"$ErrorActionPreference='Stop'; $acl = Get-Acl -LiteralPath {literal}; {command}",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    return result.stdout.strip()
+
+
+def _access_acl(path: Path) -> list[str]:
+    return (
+        _mac_acl(path)
+        if sys.platform == "darwin"
+        else _win_read_acl(path, "$acl.GetSecurityDescriptorSddlForm('Access')").splitlines()
+    )
+
+
+def _set_acl(path: Path) -> None:
+    if sys.platform == "darwin":
+        args = ["/bin/chmod", "+a", "everyone allow read", str(path)]
+    else:
+        args = ["icacls.exe", str(path), "/inheritance:d", "/grant:r", "*S-1-5-32-545:(R)"]
+    subprocess.run(args, check=True, capture_output=True, timeout=10)
+
+
+def _assert_private(path: Path) -> None:
+    if sys.platform == "darwin":
+        assert _mac_acl(path) == []
+    else:
+        principals = _win_read_acl(
+            path,
+            "$acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])"
+            " | ForEach-Object { $_.IdentityReference.Value }",
+        )
+        assert set(principals.splitlines()) == {"S-1-3-4", "S-1-5-18"}
+
+
+def test_new_files_and_staging_do_not_inherit_public_acl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if sys.platform == "darwin":
+        args = [
+            "/bin/chmod",
+            "+a",
+            "everyone allow read,file_inherit,directory_inherit",
+            str(tmp_path),
+        ]
+    else:
+        args = ["icacls.exe", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"]
+    subprocess.run(args, check=True, capture_output=True, timeout=10)
+    write = ExecutionPlan._write
+
+    def inspect(
+        plan: ExecutionPlan, staged: Path, diagnostics: _Diagnostics | None, scratch: Path | None
+    ) -> ExecutionReport:
+        _assert_private(staged.parent)
+        assert diagnostics is not None
+        _assert_private(diagnostics.path.parent)
+        return write(plan, staged, diagnostics, scratch)
+
+    monkeypatch.setattr(ExecutionPlan, "_write", inspect)
+    report = _plan(tmp_path).run()
+    assert report.error_file is not None
+    _assert_private(report.output_file)
+    _assert_private(report.error_file)
+
+
+def test_overwrite_preserves_explicit_result_and_diagnostic_acls(tmp_path: Path) -> None:
+    output = tmp_path / "output.parquet"
+    error = tmp_path / "errors.ndjson"
+    for path in (output, error):
+        path.write_text("previous result", encoding="utf-8")
+        _set_acl(path)
+    expected = [_access_acl(output), _access_acl(error)]
+    assert all(expected)
+    report = _plan(tmp_path, overwrite=True).run()
+    assert [_access_acl(output), _access_acl(error)] == expected
+    assert (report.input_rows, report.rejected_rows) == (3, 1)

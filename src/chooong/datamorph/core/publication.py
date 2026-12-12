@@ -9,6 +9,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from chooong.datamorph.core.acl import _set_extended_acl
+
 if sys.platform == "win32":
     from ctypes import WinDLL, WinError
     from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPVOID
@@ -42,11 +44,13 @@ def _set_publication_permissions(
     staged: Path, previous: os.stat_result | None, destination: Path
 ) -> None:
     if os.name != "posix":
+        _set_extended_acl(staged, destination if previous is not None else None)
         return
     if previous is None:
         if sys.platform == "linux":
             _set_linux_acl(staged, None)
         staged.chmod(0o600)
+        _set_extended_acl(staged, None)
         return
     current = staged.stat()
     if (current.st_uid, current.st_gid) != (previous.st_uid, previous.st_gid):
@@ -55,6 +59,7 @@ def _set_publication_permissions(
         _set_linux_acl(staged, destination)
     # A data artifact has no use for setuid, setgid or sticky bits.
     staged.chmod(stat.S_IMODE(previous.st_mode) & 0o777)
+    _set_extended_acl(staged, destination)
 
 
 @contextmanager

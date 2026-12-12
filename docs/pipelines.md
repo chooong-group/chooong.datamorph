@@ -71,8 +71,13 @@ removed on failure, and an existing destination remains intact.
 On POSIX, new results and diagnostic files publish with mode `0600`.
 Overwrites preserve the destination's owner, group and read, write and execute
 permissions. Linux also preserves POSIX access ACLs on supported filesystems.
-Windows output access is governed by the destination and staging
-directory ACLs. Use an access-controlled output directory for sensitive runs.
+On macOS, DataMorph removes inherited ACLs from staging and preserves an
+overwritten file's extended ACL. On Windows, the private staging directory
+grants access to the owner and SYSTEM. Overwrites preserve the destination's
+owner and discretionary access entries. DataMorph protects the copied ACL
+against inheritance from staging. Future inheritance changes in the
+destination directory therefore require updating overwritten files explicitly.
+Use filesystems that support the platform's ACLs for sensitive runs.
 
 For CSV intended for spreadsheets, set `"spreadsheet_safe": true` in the
 sink. DataMorph adds the literal prefix `text: ` to formula-leading headers
