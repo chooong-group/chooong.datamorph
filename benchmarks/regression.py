@@ -24,6 +24,7 @@ class Workload(BaseModel):
     model_config = ConfigDict(strict=True, frozen=True)
 
     format: Literal["csv", "ndjson"]
+    action: Literal["abort", "reject_row"] | None = None
     input_rows: int
     reject_every: int
     output_rows: int
@@ -32,6 +33,7 @@ class Workload(BaseModel):
     output_sha256: Digest
     error_sha256: Digest | None
     python: str
+    pydantic: str | None = None
     polars: str
     platform: str
     cpu_model: str | None
@@ -46,6 +48,8 @@ class Sample(Workload):
     revision: Annotated[str, Field(min_length=1)]
     seconds: Positive
     process_peak_bytes: Annotated[int, Field(gt=0)]
+    device_read_bytes: Annotated[int, Field(ge=0)] | None = None
+    device_written_bytes: Annotated[int, Field(ge=0)] | None = None
     extra_staging_peak_bytes_sampled: Annotated[int, Field(ge=0)]
     exit_status: Literal[0]
     oom_kills: Literal[0] | None
@@ -111,6 +115,12 @@ def compare(baseline: list[Sample], candidate: list[Sample]) -> tuple[Comparison
     return timing, memory
 
 
+def median_or_none(values: list[int | None]) -> float | None:
+    if any(value is None for value in values):
+        return None
+    return median(value for value in values if value is not None)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -130,7 +140,21 @@ def main() -> None:
                 "candidate_revision": candidate[0].revision,
                 "repeats": len(baseline) - 1,
                 "seconds": asdict(timing),
+                "baseline_rows_s": baseline[0].input_rows / timing.baseline.median,
+                "candidate_rows_s": candidate[0].input_rows / timing.candidate.median,
                 "process_peak_bytes": asdict(memory),
+                "baseline_median_device_read_bytes": median_or_none(
+                    [sample.device_read_bytes for sample in baseline[1:]]
+                ),
+                "candidate_median_device_read_bytes": median_or_none(
+                    [sample.device_read_bytes for sample in candidate[1:]]
+                ),
+                "baseline_median_device_written_bytes": median_or_none(
+                    [sample.device_written_bytes for sample in baseline[1:]]
+                ),
+                "candidate_median_device_written_bytes": median_or_none(
+                    [sample.device_written_bytes for sample in candidate[1:]]
+                ),
                 "baseline_median_scratch_bytes": median(
                     sample.extra_staging_peak_bytes_sampled for sample in baseline[1:]
                 ),

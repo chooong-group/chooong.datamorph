@@ -6,12 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 BENCHMARKS = Path(__file__).resolve().parents[1] / "benchmarks"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="benchmark resource counters use POSIX")
 def test_text_benchmark_checks_results_before_comparing_performance(tmp_path: Path) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "output.ndjson"
     text = [sys.executable, str(BENCHMARKS / "text_formats.py")]

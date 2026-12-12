@@ -43,12 +43,19 @@ P90. With `--check`, a candidate P10 more than 5% above the baseline P90
 for time, or 10% for peak RSS, fails the gate. Overlapping ranges need more
 measurements on a quiet machine. Keep each accepted baseline explicitly.
 
+The CI performance job builds its pinned baseline and the candidate on the
+same runner, compares 100,000-row CSV and NDJSON workloads in both error modes
+and retains the JSONL
+samples. Update the baseline commit explicitly when accepting a change.
+
 The reported process RSS includes imports. Linux workers in a private
 cgroup v2 also record CPU quota, memory and swap limits, cgroup peak,
 OOM kills and device I/O counters observed during execution. Cgroup memory
 includes file cache. Linux RSS is converted from KiB and macOS RSS is
-already in bytes. Missing counters appear as JSON null. These workers use
-POSIX resource counters. Windows needs its own process and I/O sampler.
+already in bytes. On Windows the text benchmark reads the process peak
+working set in bytes. Linux-specific counters appear as JSON null when
+they are unavailable.
+[Windows process memory counters](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-process_memory_counters)
 An unsuccessful worker exits nonzero and produces no verified sample.
 Retain its exit status and stderr alongside the JSONL.
 

@@ -8,7 +8,6 @@ import hashlib
 import json
 import os
 import platform
-import resource
 import shutil
 import subprocess
 import sys
@@ -554,6 +553,8 @@ def measure(
     require_limit: bool,
     errors: Path | None = None,
 ) -> None:
+    import resource
+
     if mode.reject:
         run = reject_driver(source, output, mode, errors)
     else:

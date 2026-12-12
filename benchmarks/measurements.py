@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
-import resource
 import sys
 from dataclasses import dataclass
 from importlib.metadata import version
@@ -13,6 +12,44 @@ from pathlib import Path
 from time import perf_counter, process_time
 
 import polars as pl
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    def peak_rss() -> int:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        current = kernel.GetCurrentProcess
+        current.argtypes = []
+        current.restype = wintypes.HANDLE
+        memory = kernel.K32GetProcessMemoryInfo
+        memory.argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessMemoryCounters), wintypes.DWORD]
+        memory.restype = wintypes.BOOL
+        counters = ProcessMemoryCounters()
+        counters.cb = ctypes.sizeof(counters)
+        if not memory(current(), ctypes.byref(counters), counters.cb):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return int(counters.PeakWorkingSetSize)
+else:
+    import resource
+
+    def peak_rss() -> int:
+        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        return peak if sys.platform == "darwin" else peak * 1024
 
 
 def digest(path: Path) -> str:
@@ -105,16 +142,17 @@ class Measurement:
         seconds = perf_counter() - self.started
         cpu = process_time() - self.cpu
         group = self.group
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        peak = peak_rss()
         group_peak = read(group, "memory.peak")
         return {
             "seconds": seconds,
             "rows_s": rows / seconds,
             "process_cpu_seconds": cpu,
-            "process_peak_bytes": peak if sys.platform == "darwin" else peak * 1024,
+            "process_peak_bytes": peak,
             "revision": os.getenv("DATAMORPH_BENCHMARK_REVISION"),
             "datamorph": version("chooong.datamorph"),
             "python": platform.python_version(),
+            "pydantic": version("pydantic"),
             "platform": platform.platform(),
             "machine": platform.machine(),
             "cpu_model": os.getenv("DATAMORPH_BENCHMARK_CPU") or cpu_model(),

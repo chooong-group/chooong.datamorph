@@ -100,6 +100,44 @@ jobs:
             cargo test --manifest-path datamorph-core/Cargo.toml --locked
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Change this SHA explicitly when replacing the qualified baseline.
+      PERFORMANCE_BASELINE: b9c4d3a2eed3928dceb1e165e27aeafd5604d196
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/tooling
+      - name: Build both revisions against the same toolchain
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/performance-base" "$PERFORMANCE_BASELINE"
+          python="$PWD/.venv/bin/python"
+          for variant in baseline candidate; do
+            tree="$PWD"
+            if [ "$variant" = baseline ]; then tree="$RUNNER_TEMP/performance-base"; fi
+            wheels="$RUNNER_TEMP/performance-$variant-wheels"
+            uv build --wheel --python "$python" --out-dir "$wheels" "$tree"
+            uv pip install --python "$python" --no-deps \
+              --target "$RUNNER_TEMP/performance-$variant" "$wheels"/*.whl
+          done
+      - name: Verify ordered results and compare paired measurements
+        run: |
+          bash benchmarks/compare_text.sh "$PWD/.venv/bin/python" \
+            "$RUNNER_TEMP/performance-baseline" "$PERFORMANCE_BASELINE" \
+            "$RUNNER_TEMP/performance-candidate" "$(git rev-parse HEAD)" \
+            "$RUNNER_TEMP/performance-results"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: performance-samples
+          path: |
+            ${{ runner.temp }}/performance-results/*.json*
+          if-no-files-found: ignore
+          retention-days: 7
   wheel:
     strategy:
       fail-fast: false
@@ -195,6 +233,11 @@ jobs:
           test_python="$RUNNER_TEMP/wheel-3.13/Scripts/python.exe"
           uv pip install --python "$test_python" 'pytest>=8.2,<10'
           "$test_python" -I -m pytest -q -s tests/test_reject.py -k 'overwrite_lock_across_processes or free_case_variant_targets'
+      - name: Verify text readers and benchmark counters on the installed Windows wheel
+        if: runner.os == 'Windows'
+        run: |
+          test_python="$RUNNER_TEMP/wheel-3.13/Scripts/python.exe"
+          "$test_python" -I -m pytest -q tests/test_formats.py tests/test_benchmark_regression.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.target }}
