@@ -145,6 +145,27 @@ def test_overwrite_preserves_explicit_result_and_diagnostic_acls(tmp_path: Path)
     assert (report.input_rows, report.rejected_rows) == (3, 1)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows inherited access ACL")
+def test_windows_overwrite_preserves_inherited_access_entries(tmp_path: Path) -> None:
+    subprocess.run(
+        ["icacls.exe", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    output = tmp_path / "output.parquet"
+    output.write_text("previous result", encoding="utf-8")
+    entries = (
+        "$acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])"
+        " | ForEach-Object { '{0}:{1}:{2}' -f $_.IdentityReference.Value,"
+        " $_.AccessControlType, [int]$_.FileSystemRights }"
+    )
+    expected = _win_read_acl(output, entries).splitlines()
+    assert any(line.startswith("S-1-5-32-545:Allow:") for line in expected)
+    _plan(tmp_path, overwrite=True).run()
+    assert _win_read_acl(output, entries).splitlines() == expected
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS generation ACL")
 def test_generation_manifest_preserves_macos_acl(tmp_path: Path) -> None:
     manifest = tmp_path / "latest.json"

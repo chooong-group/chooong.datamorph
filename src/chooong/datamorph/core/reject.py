@@ -15,6 +15,7 @@ from polars.io.partition import SinkedPathsCallbackArgs
 
 from chooong.datamorph.core.config import _ErrorFormat
 from chooong.datamorph.core.diagnostics import _DiagnosticValue
+from chooong.datamorph.core.errors import ErrorContext, ErrorOperation
 from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
 from chooong.datamorph.core.plugin_api import IssueRule, PluginExecutionError
 from chooong.datamorph.plugins.records import _RecordsOperation
@@ -44,7 +45,10 @@ class _BoundIssue:
     def null_mask(self) -> PluginExecutionError:
         return PluginExecutionError(
             f"step {self.step_id!r}, plugin {self.plugin_id!r}: "
-            f"issue {self.rule.code!r} produced a null mask value"
+            f"issue {self.rule.code!r} produced a null mask value",
+            context=ErrorContext(
+                ErrorOperation.RUN, step_id=self.step_id, plugin_id=self.plugin_id
+            ),
         )
 
     def raw_expression(self) -> tuple[pl.Expr, ...]:

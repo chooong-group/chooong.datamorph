@@ -101,6 +101,9 @@ Use [generation publication](docs/pipelines.md#publishing-complete-generations)
 on supported POSIX filesystems when readers need one commit for the result,
 diagnostics and row counts.
 
+Use `PipelineConfig.from_json()` and catch `DataMorphError` when reporting
+structured failures from an application. See the [Python error reference](docs/python-api.md#errors).
+
 ## Choose a plugin
 
 | Task | Start with |
