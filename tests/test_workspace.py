@@ -1,0 +1,57 @@
+"""Verify that workspace cleanup distinguishes active and foreign directories."""
+
+import os
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from chooong.datamorph import RunInterrupted, cancel_on_sigterm, cleanup_workspaces
+from chooong.datamorph.core.workspace import _hold_workspace
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX workspace locks")
+def test_cleanup_after_hard_kill(tmp_path: Path) -> None:
+    directory = tmp_path.resolve()
+    foreign = directory / ".datamorph-run-foreign0"
+    foreign.mkdir(mode=0o700)
+    scratch = directory / ".datamorph-run-crashed0"
+    scratch.mkdir(mode=0o700)
+    script = """
+import sys
+import time
+from pathlib import Path
+from chooong.datamorph.core.workspace import _hold_workspace
+with _hold_workspace(Path(sys.argv[1])):
+    print("locked", flush=True)
+    time.sleep(20)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script, str(scratch)],
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as worker:
+        assert worker.stdout is not None
+        try:
+            assert worker.stdout.readline().strip() == "locked"
+            assert cleanup_workspaces(directory, min_age_seconds=0) == ()
+        finally:
+            worker.kill()
+            worker.wait(timeout=10)
+    assert cleanup_workspaces(directory, min_age_seconds=0) == (scratch,)
+    assert foreign.is_dir()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX workspace locks")
+def test_retention_and_signal_handler(tmp_path: Path) -> None:
+    scratch = tmp_path.resolve() / ".datamorph-run-retain00"
+    scratch.mkdir(mode=0o700)
+    with _hold_workspace(scratch):
+        pass
+    assert cleanup_workspaces(scratch.parent) == ()
+    previous = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(RunInterrupted, match="SIGTERM"), cancel_on_sigterm():
+        signal.raise_signal(signal.SIGTERM)
+    assert signal.getsignal(signal.SIGTERM) is previous

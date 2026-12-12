@@ -97,6 +97,10 @@ with an integer. `compile()` checks the configuration and the schema at
 each step. `run()` writes the result. `record_index` starts at zero and the
 CSV header is excluded, so `1` identifies the second data row.
 
+Use [generation publication](docs/pipelines.md#publishing-complete-generations)
+on supported POSIX filesystems when readers need one commit for the result,
+diagnostics and row counts.
+
 ## Choose a plugin
 
 | Task | Start with |

@@ -1,6 +1,7 @@
 """Process-owned publication locks and destination name checks."""
 
 import os
+import stat
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -12,6 +13,19 @@ if sys.platform == "win32":
     from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPVOID
 else:
     from fcntl import LOCK_EX, flock
+
+
+def _set_publication_permissions(staged: Path, previous: os.stat_result | None) -> None:
+    if os.name != "posix":
+        return
+    if previous is None:
+        staged.chmod(0o600)
+        return
+    current = staged.stat()
+    if (current.st_uid, current.st_gid) != (previous.st_uid, previous.st_gid):
+        os.chown(staged, previous.st_uid, previous.st_gid)
+    # A data artifact has no use for setuid, setgid or sticky bits.
+    staged.chmod(stat.S_IMODE(previous.st_mode) & 0o777)
 
 
 @contextmanager

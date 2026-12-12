@@ -6,7 +6,9 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from chooong.datamorph.core.diagnostics import DiagnosticRule
 from chooong.datamorph.core.plugin_api import Step
+from chooong.datamorph.core.spreadsheet import _escape_label
 
 
 def _local_path(value: object) -> str:
@@ -105,6 +107,13 @@ class CsvSink(_CsvOptions):
     format: Literal[_Format.CSV]
     path: _LocalPath
     overwrite: bool = False
+    spreadsheet_safe: bool = False
+
+    @model_validator(mode="after")
+    def _spreadsheet_null_marker(self) -> Self:
+        if self.spreadsheet_safe and _escape_label(self.null_marker) != self.null_marker:
+            raise ValueError("the CSV null marker starts with an unsafe spreadsheet prefix")
+        return self
 
 
 class NdjsonSink(_Config):
@@ -129,17 +138,30 @@ class _ErrorHandling(_Config):
     action: Annotated[_Action, Field(strict=False)] = _Action.ABORT
     include_raw_value: bool = False
     sink: _ErrorSink | None = None
+    raw_value_rules: Annotated[tuple[DiagnosticRule, ...], Field(strict=False)] = ()
 
     @model_validator(mode="after")
     def _reject_options(self) -> Self:
         if self.action is _Action.ABORT and (self.include_raw_value or self.sink is not None):
             raise ValueError("the error sink and raw values require action 'reject_row'")
+        if self.raw_value_rules and self.sink is None:
+            raise ValueError("diagnostic value policies require an error sink")
+        if len({rule.field for rule in self.raw_value_rules}) != len(self.raw_value_rules):
+            raise ValueError("diagnostic value policies must have distinct fields")
         return self
 
 
 class _Execution(_Config):
     allow_python_batch: bool = False
     python_batch_size: Annotated[int, Field(ge=1, le=65_536)] = 16_384
+    scratch_directory: _LocalPath | None = None
+
+
+class PublicationConfig(_Config):
+    """Commit a complete result generation through one manifest in the sink directory."""
+
+    manifest: _LocalPath
+    overwrite: bool = False
 
 
 class PipelineConfig(_Config):
@@ -151,6 +173,7 @@ class PipelineConfig(_Config):
     sink: Annotated[_SinkConfig, Field(discriminator="format")]
     error_handling: _ErrorHandling = Field(default_factory=_ErrorHandling)
     execution: _Execution = Field(default_factory=_Execution)
+    publication: PublicationConfig | None = None
 
     @model_validator(mode="after")
     def _unique_steps(self) -> Self:

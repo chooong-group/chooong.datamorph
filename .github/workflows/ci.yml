@@ -10,6 +10,24 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
+  dependency-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tooling
+      - name: Audit locked Python dependencies
+        run: |
+          uv export --locked --format requirements-txt --all-extras --all-groups \
+            --no-emit-project --no-hashes > "$RUNNER_TEMP/audit-requirements.txt"
+          uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
+            --no-deps --requirement "$RUNNER_TEMP/audit-requirements.txt"
+      - name: Audit the Rust lockfile
+        run: |
+          cargo install cargo-audit --version 0.22.1 --locked --root "$RUNNER_TEMP/rustsec"
+          "$RUNNER_TEMP/rustsec/bin/cargo-audit" audit --file datamorph-core/Cargo.lock
   quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

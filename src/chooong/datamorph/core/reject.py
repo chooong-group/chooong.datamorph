@@ -14,11 +14,11 @@ import polars.selectors as cs
 from polars.io.partition import SinkedPathsCallbackArgs
 
 from chooong.datamorph.core.config import _ErrorFormat
+from chooong.datamorph.core.diagnostics import _DiagnosticValue
 from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
 from chooong.datamorph.core.plugin_api import IssueRule, PluginExecutionError
 from chooong.datamorph.plugins.records import _RecordsOperation
 
-_RAW_VALUE_CHARS: Final = 256
 _ERROR_SCHEMA: Final = pl.Schema(
     {
         "record_index": pl.UInt64,
@@ -39,6 +39,7 @@ class _BoundIssue:
     plugin_id: str
     rule: IssueRule
     raw_alias: str | None = None
+    diagnostic_value: _DiagnosticValue | None = None
 
     def null_mask(self) -> PluginExecutionError:
         return PluginExecutionError(
@@ -47,10 +48,10 @@ class _BoundIssue:
         )
 
     def raw_expression(self) -> tuple[pl.Expr, ...]:
-        if self.raw_alias is None or self.rule.raw_value is None:
+        if self.raw_alias is None or self.rule.raw_value is None or self.diagnostic_value is None:
             return ()
         value = pl.when(pl.col(self.alias)).then(self.rule.raw_value)
-        return (value.cast(pl.String).str.slice(0, _RAW_VALUE_CHARS).alias(self.raw_alias),)
+        return (self.diagnostic_value.expression(value).alias(self.raw_alias),)
 
     def event(self) -> pl.Expr:
         raw = pl.col(self.raw_alias) if self.raw_alias is not None else pl.lit(None, pl.String)
@@ -107,7 +108,17 @@ class _CompiledRecords:
         return self.operation.apply(frame)
 
 
-type _CompiledStep = _CompiledExpression | _CompiledColumns | _CompiledRecords
+@dataclass(frozen=True, slots=True)
+class _CompiledSource:
+    issues: tuple[_BoundIssue, ...]
+    id: ClassVar[str] = "source"
+
+    def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
+        # A text reader attaches the validation flags while parsing the record.
+        return frame
+
+
+type _CompiledStep = _CompiledExpression | _CompiledColumns | _CompiledRecords | _CompiledSource
 
 
 def _scan(path: Path) -> pl.LazyFrame:
@@ -301,6 +312,7 @@ class _RejectPlan:
         *,
         write_checkpoint: Callable[[pl.LazyFrame, Path], int],
         abort: Callable[[_BoundIssue], Never] | None = None,
+        scratch: Path | None = None,
     ) -> _Rejections:
         frame = self.source
         route = self._diagnostic_route(enabled=diagnostics is not None)
@@ -308,13 +320,16 @@ class _RejectPlan:
         fragments: list[Path] = []
         by_code: Counter[str] = Counter()
         rejected_rows = 0
+        source_rows = None
         for stage in self._stages():
             step = stage.step
             frame = step.apply(frame)
             if stage.checkpoint is None:
                 continue
-            path = output.parent / stage.checkpoint
-            write_checkpoint(frame, path)
+            path = (scratch or output.parent) / stage.checkpoint
+            checkpoint_rows = write_checkpoint(frame, path)
+            if isinstance(step, _CompiledSource):
+                source_rows = checkpoint_rows
             if checkpoint_path is not None:
                 checkpoint_path.unlink()
             checkpoint_path = path
@@ -325,7 +340,7 @@ class _RejectPlan:
                 if route is _DiagnosticRoute.DIRECT:
                     diagnostics.write(events)
                 elif stage.fragment is not None:
-                    fragment = diagnostics.path.parent / stage.fragment
+                    fragment = (scratch or diagnostics.path.parent) / stage.fragment
                     _write_parquet(events, fragment)
                     fragments.append(fragment)
             frame = checkpoint.valid()
@@ -333,14 +348,25 @@ class _RejectPlan:
         rows = write_result(frame.select(cs.by_name(*self.output_columns)), output)
         if checkpoint_path is not None:
             checkpoint_path.unlink()
-        if diagnostics is not None and route is _DiagnosticRoute.FRAGMENTS:
-            diagnostics.write(pl.concat([_scan(path) for path in fragments], parallel=False))
-        elif diagnostics is not None and route is _DiagnosticRoute.EMPTY:
-            diagnostics.write(pl.LazyFrame(schema=_ERROR_SCHEMA))
-        return _Rejections(rows, rejected_rows, by_code, self._duplicate_count(rows, rejected_rows))
+        if diagnostics is not None:
+            self._finish_diagnostics(diagnostics, route, fragments)
+        removed = self._duplicate_count(rows, rejected_rows, source_rows)
+        return _Rejections(rows, rejected_rows, by_code, removed)
 
-    def _duplicate_count(self, output_rows: int, rejected_rows: int) -> int:
+    @staticmethod
+    def _finish_diagnostics(
+        diagnostics: _Diagnostics, route: _DiagnosticRoute, fragments: list[Path]
+    ) -> None:
+        if route is _DiagnosticRoute.FRAGMENTS:
+            diagnostics.write(pl.concat([_scan(path) for path in fragments], parallel=False))
+        elif route is _DiagnosticRoute.EMPTY:
+            diagnostics.write(pl.LazyFrame(schema=_ERROR_SCHEMA))
+
+    def _duplicate_count(
+        self, output_rows: int, rejected_rows: int, source_rows: int | None
+    ) -> int:
         if not self.removes_duplicates:
             return 0
-        source_rows = int(self.source.select(pl.len()).collect(engine="streaming").item())
+        if source_rows is None:
+            source_rows = int(self.source.select(pl.len()).collect(engine="streaming").item())
         return source_rows - output_rows - rejected_rows

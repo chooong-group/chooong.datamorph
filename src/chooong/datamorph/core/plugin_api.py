@@ -26,6 +26,8 @@ from pydantic import (
     model_validator,
 )
 
+from chooong.datamorph.core.errors import PluginError
+
 PLUGIN_API_VERSION: Final = 1
 ENTRY_POINT_GROUP: Final = "chooong.datamorph.plugins"
 
@@ -44,16 +46,22 @@ class PluginBackend(StrEnum):
     PYTHON_BATCH = "python_batch"
 
 
-class StepValidationError(ValueError):
+class StepValidationError(PluginError, ValueError):
     """The step's plugin, fields or parameters are invalid."""
 
+    code = "STEP_VALIDATION_ERROR"
 
-class PluginRegistrationError(ValueError):
+
+class PluginRegistrationError(PluginError, ValueError):
     """An approved plugin cannot be registered."""
 
+    code = "PLUGIN_REGISTRATION_ERROR"
 
-class PluginExecutionError(RuntimeError):
+
+class PluginExecutionError(PluginError, RuntimeError):
     """Plugin code failed or violated its result contract."""
+
+    code = "PLUGIN_EXECUTION_ERROR"
 
 
 class _PluginBindingError(ValueError):

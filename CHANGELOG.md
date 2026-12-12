@@ -4,6 +4,14 @@
 
 ### Added
 
+- Add POSIX generation publication with an atomic manifest, row counts,
+  SHA-256 digests and recovery verification.
+- Add a host-supplied Linux filesystem allowlist and separate scratch storage
+  for reject checkpoints. Clean up marked, inactive POSIX workspaces.
+- Add field-level diagnostic masking, exclusion and keyed pseudonymization.
+- Add an opt-in CSV spreadsheet export that prefixes formula-leading text with
+  `text: ` and preserves typed numeric values.
+
 - Importable `chooong.datamorph` package and `chooong.datamorph.rust` native module
   within the shared `chooong` namespace.
 - Locked Python/Rust development tooling, quality checks, native wheel builds
@@ -70,6 +78,12 @@
   external integrations. Public imports and plugin IDs stay compatible.
 
 ### Fixed
+
+- Route invalid CSV and NDJSON field values through `reject_row` before
+  evaluating pipeline steps. Keep the original record indices.
+- Preserve existing POSIX output and diagnostic file permissions on overwrite.
+  New files publish with mode `0600`.
+- Repair direct execution of the email and phone plugin examples.
 
 - Keep the calendar-enabled release wheel importable on macOS 27 by avoiding
   rustc's Mach-O strip pass.

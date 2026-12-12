@@ -165,7 +165,15 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 branch = true
-source = ["chooong.datamorph"]
+source_pkgs = [
+    "chooong.datamorph",
+    "chooong.datamorph_automotive",
+    "chooong.datamorph_domains",
+    "chooong.datamorph_electronics",
+    "chooong.datamorph_finance",
+    "chooong.datamorph_insurance",
+    "chooong.datamorph_specialized",
+]
 
 [tool.coverage.report]
 fail_under = 80

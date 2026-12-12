@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hmac
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -54,6 +55,39 @@ _CAST: Final = {
     "params": {"dtype": "Int64"},
 }
 _FIXTURES: Final = Path(__file__).parent / "fixtures" / "formats"
+
+
+@pytest.mark.parametrize(
+    ("delimiter", "enabled"),
+    [
+        (",", False),
+        *((char, True) for char in "\t" + "".join(map(chr, range(32, 127))) if char != '"'),
+    ],
+)
+def test_spreadsheet_csv_export(tmp_path: Path, delimiter: str, enabled: bool) -> None:
+    source = tmp_path / "source.parquet"
+    output = tmp_path / "result.csv"
+    dangerous = ["=1+1", '  +A"\n1', "-7", "@A1", "\tstart", "\rstart", "\nstart", "　＝1"]
+    values = [*dangerous, "plain", None]
+    null_marker = "y" if delimiter == "x" else "x"
+    pl.DataFrame({"@label": values, "number": [-7] * len(values)}).write_parquet(source)
+    Pipeline(
+        _config(
+            {"format": "parquet", "path": source},
+            {
+                "format": "csv",
+                "path": output,
+                "delimiter": delimiter,
+                "spreadsheet_safe": enabled,
+                "null_marker": null_marker,
+            },
+        )
+    ).compile().run()
+    with output.open(encoding="utf-8", newline="") as file:
+        rows = list(csv.reader(file, delimiter=delimiter, strict=True))
+    expected = [f"text: {value}" if enabled else value for value in dangerous]
+    assert rows[0] == ["text: @label" if enabled else "@label", "number"]
+    assert rows[1:] == [[value, "-7"] for value in (*expected, "plain", null_marker)]
 
 
 def _schema(names: tuple[str, ...], dtypes: tuple[str, ...]) -> list[dict[str, str]]:
@@ -343,6 +377,93 @@ def test_reject_uses_logical_source_record_index(tmp_path: Path, source_format: 
     ]
     (event,) = _read_json(error)
     assert (event["record_index"], event["code"], event["raw_value"]) == (1, "CAST_INVALID", "12x")
+
+
+@pytest.mark.parametrize("source_format", _TEXT)
+@pytest.mark.parametrize("include_raw", [False, True])
+def test_source_rejects_bad_fields_before_pipeline_steps(
+    tmp_path: Path, source_format: str, include_raw: bool
+) -> None:
+    source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
+    if source_format == "csv":
+        source.write_bytes(
+            b'id,active,value\r\n"1",true,11\r\nprivate,maybe,xx\r\n3,false,xx\r\n4,true,13\r\n'
+        )
+    else:
+        source.write_bytes(
+            b'{"id":1,"active":true,"value":"11"}\n'
+            b'{"id":"private","active":"maybe","value":"xx"}\n'
+            b'{"id":3,"active":false,"value":"xx"}\n{"id":4,"active":true,"value":"13"}\n'
+        )
+    config = _config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": _schema(("id", "active", "value"), ("Int64", "Boolean", "String")),
+        },
+        {"format": "ndjson", "path": output},
+        cast=True,
+        error=error,
+    )
+    handling = config.error_handling.model_copy(update={"include_raw_value": include_raw})
+    report = Pipeline(config.model_copy(update={"error_handling": handling})).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows, report.error_count) == (
+        4,
+        2,
+        2,
+        3,
+    )
+    assert report.error_counts_by_code == {"SOURCE_VALUE_INVALID": 2, "CAST_INVALID": 1}
+    assert [row["id"] for row in _read_json(output)] == [1, 4]
+    events = _read_json(error)
+    assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
+        (1, "id", "SOURCE_VALUE_INVALID"),
+        (1, "active", "SOURCE_VALUE_INVALID"),
+        (2, "value", "CAST_INVALID"),
+    ]
+    assert [event["raw_value"] for event in events] == (
+        ["private", "maybe", "xx"] if include_raw else [None] * 3
+    )
+
+
+def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Path) -> None:
+    source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
+    source.write_bytes(
+        b'{"masked":"private","value":"bad"}\n'
+        b'{"masked":7,"value":true}\n'
+        b'{"masked":"ok","value":"4"}\n'
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {
+                "format": "ndjson",
+                "path": source,
+                "schema": _schema(("masked", "value"), ("String", "String")),
+            },
+            "steps": [_CAST],
+            "sink": {"format": "parquet", "path": output},
+            "error_handling": {
+                "action": "reject_row",
+                "sink": {"format": "ndjson", "path": error},
+                "raw_value_rules": [
+                    {"field": "masked", "action": "mask"},
+                    {"field": "value", "action": "pseudonymize", "domain": "review"},
+                ],
+            },
+        }
+    )
+    with pytest.raises(ValueError, match="runtime key"):
+        Pipeline(config).compile()
+    key = bytes(32)
+    Pipeline(config, diagnostic_key=key).compile().run()
+    events = _read_json(error)
+    prefix = b"chooong.datamorph/diagnostics/v1\0review\0value\0"
+    assert [event["raw_value"] for event in events] == [
+        "***",
+        hmac.digest(key, prefix + b"True", "sha256").hex(),
+        hmac.digest(key, prefix + b"bad", "sha256").hex(),
+    ]
 
 
 @pytest.mark.parametrize(
