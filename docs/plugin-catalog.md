@@ -78,7 +78,7 @@ key. The Rust reference expression requires its documented Polars version.
 | Plugin ID | Use | Backend | Example |
 | --- | --- | --- | --- |
 | `country.normalize` | Resolve a country name or code to the chosen ISO form. | Polars | [`normalize.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/country/normalize.py) |
-| `contact.email.normalize` | Normalize supported email addresses. | Polars | [`email.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/contact/email.py) |
+| `contact.email.normalize` | Normalize supported email addresses. | Polars | [`normalize_email.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/contact/normalize_email.py) |
 | `contact.phone.normalize` | Normalize international phone syntax. | Polars | [`phone.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/contact/phone.py) |
 | `dedup.mark` | Mark rows belonging to duplicate key groups. | Polars | [`mark.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/dedup/mark.py) |
 | `records.deduplicate` | Keep one row per duplicate key group. | Polars | [`deduplicate.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/records/deduplicate.py) |

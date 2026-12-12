@@ -114,6 +114,9 @@ jobs:
                 "$test_dir/test_p0_completion.py" "$test_dir/test_standard_plugins.py" \
                 "$test_dir/test_specialized_plugins.py" "$test_dir/test_finance_plugins.py" \
                 "$test_dir/test_p2_extensions.py" "$test_dir/test_domain_plugin_packs.py")
+            if [ "$index" = 32 ] && [ "$RUST_TARGET" = x86_64-unknown-linux-gnu ]; then
+              (cd "$RUNNER_TEMP" && POLARS_MAX_THREADS=4 +                "$test_python" -I -m pytest -q "$test_dir/test_examples.py")
+            fi
           done
       - name: Test Windows publication and path handling
         if: runner.os == 'Windows'
