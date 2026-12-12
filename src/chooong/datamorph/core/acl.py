@@ -3,6 +3,9 @@
 import errno
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -54,14 +57,27 @@ if sys.platform == "darwin":
 
 
 if sys.platform == "win32":
-    from ctypes import POINTER, WinDLL, WinError, byref, c_void_p
-    from ctypes.wintypes import BOOL, DWORD, HLOCAL, LPCWSTR
+    from ctypes import POINTER, Structure, WinDLL, WinError, byref, c_void_p, sizeof, string_at
+    from ctypes.wintypes import BOOL, BYTE, DWORD, HLOCAL, LPCWSTR, WORD
 
     _FILE_OBJECT = 1
     _OWNER_INFORMATION = 0x00000001
     _DACL_INFORMATION = 0x00000004
     _PROTECTED_DACL_INFORMATION = 0x80000000
     _SDDL_REVISION = 1
+    _ACL_SIZE_INFORMATION = 2
+    _INHERITED_ACE = 0x10
+
+    class _AclSize(Structure):
+        _fields_ = [("ace_count", DWORD), ("bytes_in_use", DWORD), ("bytes_free", DWORD)]
+
+    class _AceHeader(Structure):
+        _fields_ = [("type", BYTE), ("flags", BYTE), ("size", WORD)]
+
+    @dataclass(frozen=True, slots=True)
+    class _FileSecurity:
+        owner: c_void_p
+        dacl: c_void_p
 
     @cache
     def _windows_security() -> WinDLL:
@@ -104,6 +120,10 @@ if sys.platform == "win32":
             POINTER(BOOL),
         )
         api.GetSecurityDescriptorDacl.restype = BOOL
+        api.GetAclInformation.argtypes = (c_void_p, POINTER(_AclSize), DWORD, DWORD)
+        api.GetAclInformation.restype = BOOL
+        api.GetAce.argtypes = (c_void_p, DWORD, pointer)
+        api.GetAce.restype = BOOL
         return api
 
     @cache
@@ -125,48 +145,61 @@ if sys.platform == "win32":
         if error:
             raise WinError(error)
 
-    def _read_windows_owner(path: Path, descriptor: c_void_p) -> c_void_p:
-        owner = c_void_p()
+    @contextmanager
+    def _windows_file_security(path: Path) -> Iterator[_FileSecurity]:
+        owner, dacl, descriptor = c_void_p(), c_void_p(), c_void_p()
         error = _windows_security().GetNamedSecurityInfoW(
             os.fspath(path),
-            _FILE_OBJECT,
-            _OWNER_INFORMATION,
-            byref(owner),
-            None,
-            None,
-            None,
-            byref(descriptor),
-        )
-        if error:
-            raise WinError(error)
-        return owner
-
-    def _copy_windows_acl(staged: Path, destination: Path) -> None:
-        api = _windows_security()
-        owner, dacl, previous, current = c_void_p(), c_void_p(), c_void_p(), c_void_p()
-        error = api.GetNamedSecurityInfoW(
-            os.fspath(destination),
             _FILE_OBJECT,
             _OWNER_INFORMATION | _DACL_INFORMATION,
             byref(owner),
             None,
             byref(dacl),
             None,
-            byref(previous),
+            byref(descriptor),
         )
         if error:
             raise WinError(error)
         try:
-            staged_owner = _read_windows_owner(staged, current)
-            if not owner or not staged_owner:
+            if not owner or not dacl:
                 raise OSError(
-                    errno.ENOTSUP, "the owner SID of a Windows file is required", destination
+                    errno.ENOTSUP, "a Windows owner and explicit access ACL are required", path
                 )
-            _apply_windows_dacl(staged, dacl, None if api.EqualSid(owner, staged_owner) else owner)
+            yield _FileSecurity(owner, dacl)
         finally:
-            _windows_kernel().LocalFree(previous)
-            if current:
-                _windows_kernel().LocalFree(current)
+            _windows_kernel().LocalFree(descriptor)
+
+    def _access_entries(dacl: c_void_p, *, freeze: bool = False) -> tuple[bytes, ...]:
+        api = _windows_security()
+        info = _AclSize()
+        if not api.GetAclInformation(dacl, byref(info), sizeof(info), _ACL_SIZE_INFORMATION):
+            raise WinError()
+        entries: list[bytes] = []
+        for index in range(info.ace_count):
+            address = c_void_p()
+            if not api.GetAce(dacl, index, byref(address)):
+                raise WinError()
+            assert address.value is not None
+            header = _AceHeader.from_address(address.value)
+            if freeze:
+                # Windows can move entries that still carry inheritance
+                # provenance. Make them explicit without changing their order.
+                header.flags &= ~_INHERITED_ACE
+            entries.append(string_at(address, header.size))
+        return tuple(entries)
+
+    def _copy_windows_acl(staged: Path, destination: Path) -> None:
+        with _windows_file_security(destination) as old, _windows_file_security(staged) as current:
+            expected = _access_entries(old.dacl, freeze=True)
+            owner = None if _windows_security().EqualSid(old.owner, current.owner) else old.owner
+            _apply_windows_dacl(staged, old.dacl, owner)
+            with _windows_file_security(staged) as verified:
+                if _access_entries(verified.dacl) != expected or not _windows_security().EqualSid(
+                    old.owner, verified.owner
+                ):
+                    raise OSError(
+                        errno.EACCES, "Windows did not preserve the access ACL", destination
+                    )
 
     def _private_windows_directory(path: Path) -> None:
         api = _windows_security()
