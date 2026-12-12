@@ -18,6 +18,7 @@ from chooong.datamorph import (
     Pipeline,
     PipelineConfig,
     PublicationDurabilityError,
+    PublicationIOError,
     cleanup_workspaces,
     recover_publication,
 )
@@ -100,8 +101,11 @@ def test_full_disk_before_commit_keeps_previous_generation(
         raise OSError(errno.ENOSPC, "disk full")
 
     monkeypatch.setattr(engine, "_write_manifest", full)
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(PublicationIOError) as failure:
         plan.run()
+    assert failure.value.errno == errno.ENOSPC
+    assert isinstance(failure.value.__cause__, OSError)
+    assert failure.value.__cause__.errno == errno.ENOSPC
     assert marker.read_bytes() == before
     assert recover_publication(marker).generation == first.output_file.parent.name
     assert list(tmp_path.glob("datamorph-generation-*")) == [first.output_file.parent]

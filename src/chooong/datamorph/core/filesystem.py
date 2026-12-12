@@ -6,10 +6,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from platform import system
 
-from chooong.datamorph.core.errors import DataMorphError
+from chooong.datamorph.core.errors import SecurityError
 
 
-class PathPolicyError(DataMorphError, ValueError):
+class PathPolicyError(SecurityError):
     """A local path violates the host's filesystem policy."""
 
     code = "PATH_POLICY_ERROR"

@@ -33,12 +33,17 @@ from chooong.datamorph.core.config import (
 )
 from chooong.datamorph.core.diagnostics import _DiagnosticPolicy
 from chooong.datamorph.core.errors import (
+    ConfigurationError,
     DataMorphError,
+    ErrorContext,
+    ErrorOperation,
+    ExecutionError,
+    PublicationConflictError,
     PublicationError,
     SchemaError,
     SourceChangedError,
     SourceError,
-    SourceRecordError,
+    _file_errors,
 )
 from chooong.datamorph.core.filesystem import FileSystemPolicy, _PathScope
 from chooong.datamorph.core.generation import (
@@ -103,6 +108,7 @@ class PipelineAbort(DataMorphError, RuntimeError):
         self.step_id = step_id
         self.plugin_id = plugin_id
         self.field = field
+        self.context = ErrorContext(ErrorOperation.RUN, step_id=step_id, plugin_id=plugin_id)
         super().__init__(
             f"{code}: step {step_id!r}, plugin {plugin_id!r}, field {field!r}: {message}"
         )
@@ -129,6 +135,7 @@ class PartialPublicationError(PublicationError, RuntimeError):
     def __init__(self, output_file: Path, error_file: Path) -> None:
         self.output_file = output_file
         self.error_file = error_file
+        self.context = ErrorContext(ErrorOperation.PUBLISH, error_file)
         super().__init__(
             f"published output {output_file}; failed to publish error file {error_file}"
         )
@@ -161,8 +168,10 @@ def _same_file(first: Path, second: Path) -> bool:
     return before is not None and after is not None and os.path.samestat(before, after)
 
 
-def _occupied(path: Path) -> FileExistsError:
-    return FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+def _occupied(path: Path) -> PublicationConflictError:
+    failure = PublicationConflictError(errno.EEXIST, os.strerror(errno.EEXIST), path)
+    failure.context = ErrorContext(ErrorOperation.PUBLISH, path)
+    return failure
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +200,10 @@ class _Destination:
     def commit(
         self, staged: Path, expected: _SourceVersion | None, *, durable: bool = False
     ) -> None:
+        with _file_errors(ErrorOperation.PUBLISH, self.path):
+            self._commit(staged, expected, durable=durable)
+
+    def _commit(self, staged: Path, expected: _SourceVersion | None, *, durable: bool) -> None:
         current = None
         if self.overwrite and expected is not None:
             current = _stat(self.path, follow_symlinks=False)
@@ -220,16 +233,17 @@ class _ErrorTarget:
 
 
 def _check_paths(source: Path, output: _Destination, error: _ErrorTarget | None) -> _SourceVersion:
-    source_stat = source.stat()
+    with _file_errors(ErrorOperation.READ_SOURCE, source):
+        source_stat = source.stat()
     if not stat.S_ISREG(source_stat.st_mode):
         raise SourceError(f"source must be a regular file: {source}")
     if _same_file(source, output.path):
-        raise ValueError("source and sink must designate different files")
+        raise ConfigurationError("source and sink must designate different files")
     output.check()
     if error is not None:
         path = error.destination.path
         if _same_file(source, path) or _same_file(output.path, path):
-            raise ValueError("source, result and error sink must designate different files")
+            raise ConfigurationError("source, result and error sink must designate different files")
         error.destination.check()
     return _SourceVersion.from_stat(source_stat)
 
@@ -297,11 +311,20 @@ class ExecutionPlan:
 
     def run(self) -> ExecutionReport:
         """Stream to a private file and publish only after validation succeeds."""
+        with _file_errors(ErrorOperation.RUN):
+            try:
+                return self._run_with_source_errors()
+            except PolarsError as cause:
+                if isinstance(cause, DataMorphError):
+                    raise
+                raise ExecutionError("pipeline execution failed") from cause
+
+    def _run_with_source_errors(self) -> ExecutionReport:
         if self._text is None:
             return self._run()
-        source_error: SourceRecordError | None = None
+        source_error: DataMorphError | None = None
 
-        def capture(failure: SourceRecordError) -> None:
+        def capture(failure: DataMorphError) -> None:
             nonlocal source_error
             source_error = failure
 
@@ -309,7 +332,7 @@ class ExecutionPlan:
         try:
             return execution._run()
         except PolarsError as cause:
-            if source_error is not None and source_error is not cause:
+            if source_error is not None and not isinstance(cause, DataMorphError):
                 raise source_error from cause
             raise
 
@@ -357,7 +380,8 @@ class ExecutionPlan:
             )
             report = self._write(output, diagnostics, self._checkpoint_directory(stack))
             self._check_source()
-            return self._publish_generation(target, expected, output, diagnostics, report)
+            with _file_errors(ErrorOperation.PUBLISH, target.path):
+                return self._publish_generation(target, expected, output, diagnostics, report)
 
     def _publish_generation(
         self,
@@ -415,7 +439,7 @@ class ExecutionPlan:
             and _same_file(output.parent, error.parent)
             and _missing_names_alias(output.parent, output.name, error.name)
         ):
-            raise ValueError("source, result and error sink must designate different files")
+            raise ConfigurationError("source, result and error sink must designate different files")
 
     @staticmethod
     def _stage(stack: ExitStack, parent: Path) -> Path:
@@ -620,7 +644,7 @@ class _TextExecution:
     steps: tuple[_CompiledStep, ...]
 
     def bind(
-        self, plan: ExecutionPlan, report_error: Callable[[SourceRecordError], None]
+        self, plan: ExecutionPlan, report_error: Callable[[DataMorphError], None]
     ) -> ExecutionPlan:
         # A new source callback per run communicates typed read errors across
         # the Python/Polars boundary without shared mutable state or rescanning.
@@ -755,6 +779,10 @@ class Pipeline:
 
     def compile(self) -> ExecutionPlan:
         """Resolve the steps and validate the source and result schemas."""
+        with _file_errors(ErrorOperation.COMPILE):
+            return self._compile()
+
+    def _compile(self) -> ExecutionPlan:
         scope = self._scope()
         source_config = self.config.source
         sink_config = self.config.sink

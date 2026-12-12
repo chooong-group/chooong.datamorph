@@ -12,9 +12,15 @@ from pathlib import Path
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from chooong.datamorph.core.errors import PublicationError
+from chooong.datamorph.core.errors import (
+    ErrorContext,
+    ErrorOperation,
+    PublicationError,
+    PublicationIntegrityError,
+    _file_errors,
+)
 
 _Count = Annotated[int, Field(ge=0)]
 
@@ -39,6 +45,7 @@ class PublicationDurabilityError(PublicationError, OSError):
 
     def __init__(self, manifest: Path) -> None:
         self.manifest = manifest
+        self.context = ErrorContext(ErrorOperation.PUBLISH, manifest)
         super().__init__("publication manifest is visible; directory sync failed")
 
 
@@ -126,7 +133,7 @@ def _read_regular(parent: int, name: str) -> Iterator[BufferedReader]:
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError("publication files must be regular files")
+            raise PublicationIntegrityError("publication files must be regular files")
         with os.fdopen(fd, "rb", closefd=False) as file:
             yield file
     finally:
@@ -136,17 +143,27 @@ def _read_regular(parent: int, name: str) -> Iterator[BufferedReader]:
 def _verify_artifact(parent: int, artifact: PublicationArtifact) -> None:
     with _read_regular(parent, artifact.name) as file:
         if _artifact(file, artifact.name) != artifact:
-            raise ValueError(f"committed artifact {artifact.name!r} failed integrity verification")
+            raise PublicationIntegrityError(
+                f"committed artifact {artifact.name!r} failed integrity verification"
+            )
 
 
 def recover_publication(manifest: Path) -> PublicationManifest:
     """Read the visible commit and verify its files against the recorded checksums."""
+    with _file_errors(ErrorOperation.RECOVER, manifest):
+        return _recover_publication(manifest)
+
+
+def _recover_publication(manifest: Path) -> PublicationManifest:
     if os.name != "posix":
         raise ValueError("generation recovery requires POSIX file descriptors")
     parent = os.open(manifest.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         with _read_regular(parent, manifest.name) as file:
-            record = PublicationManifest.model_validate_json(file.read())
+            try:
+                record = PublicationManifest.model_validate_json(file.read())
+            except ValidationError as cause:
+                raise PublicationIntegrityError("invalid publication manifest") from cause
         generation = os.open(
             record.generation, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
         )

@@ -500,19 +500,54 @@ def test_source_rejects_are_counted_separately_from_duplicate_removal(tmp_path: 
 
 
 @pytest.mark.parametrize(
-    ("source_format", "late", "message"),
+    ("source_format", "late", "message", "code"),
     [
-        ("csv", b'"unclosed', "CSV record 8201: unterminated quoted field"),
-        ("csv", b"42,extra\n", "CSV record 8201: expected 1 fields, found 2"),
-        ("csv", b"\xff\n", "CSV source .* invalid UTF-8"),
-        ("csv", b'"\n' + b"rest\n" * 32, "CSV record 8201:.*48 bytes"),
-        ("ndjson", b'{"value":', "NDJSON record 8201: Expecting value"),
-        ("ndjson", b'{"value":"\xff"}\n', "NDJSON record 8201: invalid UTF-8"),
-        ("ndjson", b'{"value":"' + b"x" * 80 + b'"}', "NDJSON record 8201:.*48 bytes"),
+        (
+            "csv",
+            b'"unclosed',
+            "CSV record 8201: unterminated quoted field",
+            SourceErrorCode.STRUCTURE_INVALID,
+        ),
+        (
+            "csv",
+            b"42,extra\n",
+            "CSV record 8201: expected 1 fields, found 2",
+            SourceErrorCode.STRUCTURE_INVALID,
+        ),
+        ("csv", b"\xff\n", "CSV source .* invalid UTF-8", SourceErrorCode.STRUCTURE_INVALID),
+        (
+            "csv",
+            b'"\n' + b"rest\n" * 32,
+            "CSV record 8201:.*48 bytes",
+            SourceErrorCode.RESOURCE_LIMIT,
+        ),
+        (
+            "ndjson",
+            b'{"value":',
+            "NDJSON record 8201: Expecting value",
+            SourceErrorCode.STRUCTURE_INVALID,
+        ),
+        (
+            "ndjson",
+            b'{"value":"\xff"}\n',
+            "NDJSON record 8201: invalid UTF-8",
+            SourceErrorCode.STRUCTURE_INVALID,
+        ),
+        (
+            "ndjson",
+            b'{"value":"' + b"x" * 80 + b'"}',
+            "NDJSON record 8201:.*48 bytes",
+            SourceErrorCode.RESOURCE_LIMIT,
+        ),
     ],
 )
 def test_late_text_failure_keeps_both_targets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_format: str, late: bytes, message: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source_format: str,
+    late: bytes,
+    message: str,
+    code: SourceErrorCode,
 ) -> None:
     monkeypatch.setattr(text_io, "_MAX_TEXT_RECORD_BYTES", 48)
     source, output, error = (tmp_path / name for name in ("input", "result", "errors.ndjson"))
@@ -536,7 +571,7 @@ def test_late_text_failure_keeps_both_targets(
     with pytest.raises(SourceRecordError, match=message) as failure:
         plan.run()
     assert isinstance(failure.value, ComputeError)
-    assert failure.value.code is SourceErrorCode.STRUCTURE_INVALID
+    assert failure.value.code is code
     assert failure.value.record_index == 8200
     assert failure.value.field is None
     assert output.read_bytes() == b"old result"

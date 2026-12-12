@@ -4,9 +4,10 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from chooong.datamorph.core.diagnostics import DiagnosticRule
+from chooong.datamorph.core.errors import ConfigurationError
 from chooong.datamorph.core.plugin_api import Step
 from chooong.datamorph.core.spreadsheet import _escape_label
 
@@ -180,6 +181,14 @@ class PipelineConfig(_Config):
     publication: PublicationConfig | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @classmethod
+    def from_json(cls, data: str | bytes | bytearray) -> Self:
+        """Parse pipeline JSON with a stable DataMorph configuration error."""
+        try:
+            return cls.model_validate_json(data)
+        except ValidationError as cause:
+            raise ConfigurationError("invalid pipeline configuration") from cause
 
     @model_validator(mode="after")
     def _unique_steps(self) -> Self:

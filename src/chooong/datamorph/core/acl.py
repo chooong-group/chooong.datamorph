@@ -158,6 +158,10 @@ if sys.platform == "win32":
             raise WinError(error)
         try:
             staged_owner = _read_windows_owner(staged, current)
+            if not owner or not staged_owner:
+                raise OSError(
+                    errno.ENOTSUP, "the owner SID of a Windows file is required", destination
+                )
             _apply_windows_dacl(staged, dacl, None if api.EqualSid(owner, staged_owner) else owner)
         finally:
             _windows_kernel().LocalFree(previous)

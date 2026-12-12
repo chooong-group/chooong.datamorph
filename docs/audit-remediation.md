@@ -22,7 +22,7 @@ qualification and release approval have separate evidence.
 | A06 / F07 | Open | Enforce operating-system and pipeline resource budgets. | Phase 2. |
 | A07 / F06 | In progress | Raw values had a single boolean switch. `core/diagnostics.py` and `test_formats.py` add field exclusion, masking and HMAC in parser and plugin diagnostics. | Audit error paths for accidental disclosure and qualify retention. |
 | A08 | Complete | Formula-leading strings and headers were emitted verbatim. `core/spreadsheet.py` adds an opt-in text prefix, and `test_formats.py` checks every supported delimiter and typed negative numbers. The default format is unchanged. | |
-| A09 | In progress | Public error classes previously had independent roots. `core/errors.py` adds shared categories and structured text source errors with original record positions. | Configuration, resource and I/O translation, and CLI parity. |
+| A09 | In progress | `core/errors.py` exposes typed configuration, runtime, security, resource, I/O and publication errors. `test_errors.py` and the format and publication tests verify context, record positions, compatibility with existing exception types, chaining and sanitized public messages. | Connect CLI output to these types in Phase 5. |
 | A10 | Complete | Text field conversion previously aborted the run before the reject engine. `core/text_io.py` and `core/reject.py` preserve logical record indices and reject field violations before plugin steps. Independently parsed NDJSON results and row balance assertions cover source rejects, plugin rejects and duplicate removal. Parquet uses its stored schema and pipeline rules. | New format and type combinations are tracked under A11–A13. |
 | A11 | Open | General controlled casting. | Phase 2. |
 | A12 | Open | Complete CSV and NDJSON compatibility. | Phase 2. |
@@ -63,9 +63,8 @@ All 17 selected filesystem, publication and workspace tests passed on
 Linux ARM64 in a network-isolated container capped at one vCPU, 1 GiB RAM
 and zero swap.
 
-The additional `mypy --platform win32` check reports platform-specific POSIX
-APIs in the new filesystem code and tests. Windows runtime and filesystem
-qualification remain open.
+The installed-wheel matrix in [PR #16](https://github.com/chooong-group/chooong.datamorph/pull/16)
+executes the access ACL regressions on Windows and macOS.
 
 ## Advisory references
 

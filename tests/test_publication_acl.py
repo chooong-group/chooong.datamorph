@@ -14,35 +14,34 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
+def _plan(parent: Path, *, overwrite: bool = False, manifest: Path | None = None) -> ExecutionPlan:
     source = parent / "source.csv"
     source.write_text("id\n1\nbad\n2\n", encoding="utf-8")
-    return Pipeline(
-        PipelineConfig.model_validate(
-            {
-                "schema_version": 1,
-                "source": {
-                    "format": "csv",
-                    "path": source,
-                    "schema": [{"name": "id", "dtype": "Int64"}],
-                },
-                "steps": [],
-                "sink": {
-                    "format": "parquet",
-                    "path": parent / "output.parquet",
-                    "overwrite": overwrite,
-                },
-                "error_handling": {
-                    "action": "reject_row",
-                    "sink": {
-                        "format": "ndjson",
-                        "path": parent / "errors.ndjson",
-                        "overwrite": overwrite,
-                    },
-                },
-            }
-        ),
-    ).compile()
+    raw: dict[str, object] = {
+        "schema_version": 1,
+        "source": {
+            "format": "csv",
+            "path": source,
+            "schema": [{"name": "id", "dtype": "Int64"}],
+        },
+        "steps": [],
+        "sink": {
+            "format": "parquet",
+            "path": parent / "output.parquet",
+            "overwrite": overwrite,
+        },
+        "error_handling": {
+            "action": "reject_row",
+            "sink": {
+                "format": "ndjson",
+                "path": parent / "errors.ndjson",
+                "overwrite": overwrite,
+            },
+        },
+    }
+    if manifest is not None:
+        raw["publication"] = {"manifest": manifest, "overwrite": overwrite}
+    return Pipeline(PipelineConfig.model_validate(raw)).compile()
 
 
 def _mac_acl(path: Path) -> list[str]:
@@ -144,3 +143,15 @@ def test_overwrite_preserves_explicit_result_and_diagnostic_acls(tmp_path: Path)
     report = _plan(tmp_path, overwrite=True).run()
     assert [_access_acl(output), _access_acl(error)] == expected
     assert (report.input_rows, report.rejected_rows) == (3, 1)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS generation ACL")
+def test_generation_manifest_preserves_macos_acl(tmp_path: Path) -> None:
+    manifest = tmp_path / "latest.json"
+    first = _plan(tmp_path, manifest=manifest).run()
+    _assert_private(first.output_file)
+    _assert_private(manifest)
+    _set_acl(manifest)
+    expected = _mac_acl(manifest)
+    _plan(tmp_path, overwrite=True, manifest=manifest).run()
+    assert _mac_acl(manifest) == expected

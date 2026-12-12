@@ -8,6 +8,8 @@ from typing import Annotated, Final, Self
 import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from chooong.datamorph.core.errors import ConfigurationError
+
 _RAW_VALUE_CHARS: Final = 256
 _MIN_KEY_BYTES: Final = 32
 
@@ -73,7 +75,7 @@ class _DiagnosticPolicy:
         if any(rule.action is DiagnosticAction.PSEUDONYMIZE for rule in self.rules) and (
             not isinstance(self.key, bytes) or len(self.key) < _MIN_KEY_BYTES
         ):
-            raise ValueError(
+            raise ConfigurationError(
                 "diagnostic pseudonymization requires a runtime key of at least 32 bytes"
             )
 

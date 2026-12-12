@@ -51,7 +51,12 @@ jobs:
       - run: uv run --frozen --no-sync pytest --cov --cov-report=term-missing
       - run: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
       - run: cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path datamorph-core/Cargo.toml --locked
+      - name: Run Rust tests with the configured Python runtime
+        run: |
+          python_libdir=$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
+          LD_LIBRARY_PATH="$python_libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            PYO3_PYTHON="$PWD/.venv/bin/python" \
+            cargo test --manifest-path datamorph-core/Cargo.toml --locked
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
   wheel:

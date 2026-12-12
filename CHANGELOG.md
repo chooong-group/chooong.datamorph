@@ -9,6 +9,8 @@
 - Add a host-supplied Linux filesystem allowlist and separate scratch storage
   for reject checkpoints. Clean up marked, inactive POSIX workspaces.
 - Add field-level diagnostic masking, exclusion and keyed pseudonymization.
+- Expose structured configuration, I/O, resource and publication errors.
+  Add `PipelineConfig.from_json()` for callers that use DataMorph errors.
 - Add an opt-in CSV spreadsheet export that prefixes formula-leading text with
   `text: ` and preserves typed numeric values.
 
