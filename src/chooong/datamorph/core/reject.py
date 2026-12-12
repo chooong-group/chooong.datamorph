@@ -126,6 +126,18 @@ class Checkpoint:
     def rejected(self) -> pl.Expr:
         return pl.any_horizontal(pl.col(issue.alias) for issue in self.issues)
 
+    def needs_validation(self) -> pl.Expr:
+        # A null mask is a technical error even when another rule matched.
+        return pl.any_horizontal(pl.col(issue.alias).fill_null(True) for issue in self.issues)
+
+    def issue_columns(self) -> list[str]:
+        return [
+            name
+            for issue in self.issues
+            for name in (issue.alias, issue.raw_alias)
+            if name is not None
+        ]
+
     def count(
         self, by_code: Counter[str], abort: Callable[[BoundIssue], Never] | None = None
     ) -> int:
@@ -157,9 +169,7 @@ class Checkpoint:
         return rejected
 
     def valid(self) -> pl.LazyFrame:
-        private = [issue.alias for issue in self.issues]
-        private.extend(issue.raw_alias for issue in self.issues if issue.raw_alias is not None)
-        return self.frame.filter(~self.rejected()).drop(private)
+        return self.frame.filter(~self.rejected()).drop(self.issue_columns())
 
     def first_issue(self) -> BoundIssue:
         flags = (

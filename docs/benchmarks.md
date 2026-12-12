@@ -1,5 +1,78 @@
 # Pipeline performance and qualification
 
+## Compare two revisions
+
+Use the same Python, Polars runtime, thread count, machine and filesystem
+for both revisions. Install each wheel in its own environment. Generate a
+shared input once. Use a fresh process and output directory for each run, with
+one warm-up pair and at least ten measured pairs. Alternate execution order
+to reduce the effect of warming caches and system load.
+
+```bash
+scratch=$(mktemp -d)
+export POLARS_MAX_THREADS=1 POLARS_FORCE_PKG=32
+"$baseline_python" benchmarks/text_formats.py generate ndjson "$scratch/input.ndjson" \
+  --rows 2000000 --reject-every 100
+for repeat in {0..10}; do
+  order=(baseline candidate)
+  if (( repeat % 2 )); then order=(candidate baseline); fi
+  for name in "${order[@]}"; do
+    if [[ $name == baseline ]]; then
+      python=$baseline_python
+      revision=$baseline_revision
+    else
+      python=$candidate_python
+      revision=$candidate_revision
+    fi
+    output=$(mktemp -d "$scratch/output.XXXXXX")
+    DATAMORPH_BENCHMARK_REVISION="$revision" "$python" benchmarks/text_formats.py \
+      measure ndjson "$scratch/input.ndjson" "$output/result.ndjson" \
+      --rows 2000000 --reject-every 100 >> "$scratch/$name.jsonl"
+  done
+done
+"$candidate_python" benchmarks/regression.py \
+  "$scratch/baseline.jsonl" "$scratch/candidate.jsonl" --check
+```
+
+Set the four shell variables for the two installed interpreters and their
+commit SHAs. The worker verifies every published row and diagnostic, and
+records input, result and diagnostic SHA-256 digests. The comparator
+requires matching digests, row counts, runtimes and limits. It omits the
+first sample per file and reports the median, standard deviation, P10 and
+P90. With `--check`, a candidate P10 more than 5% above the baseline P90
+for time, or 10% for peak RSS, fails the gate. Overlapping ranges need more
+measurements on a quiet machine. Keep each accepted baseline explicitly.
+
+The CI performance job builds its pinned baseline and the candidate on the
+same runner, compares 100,000-row CSV and NDJSON workloads in both error modes
+and retains the JSONL
+samples. Update the baseline commit explicitly when accepting a change.
+
+The reported process RSS includes imports. Linux workers in a private
+cgroup v2 also record CPU quota, memory and swap limits, cgroup peak,
+OOM kills and device I/O counters observed during execution. Cgroup memory
+includes file cache. Linux RSS is converted from KiB and macOS RSS is
+already in bytes. On Windows the text benchmark reads the process peak
+working set in bytes. Linux-specific counters appear as JSON null when
+they are unavailable.
+[Windows process memory counters](https://learn.microsoft.com/windows/win32/api/psapi/ns-psapi-process_memory_counters)
+An unsuccessful worker exits nonzero and produces no verified sample.
+Retain its exit status and stderr alongside the JSONL.
+
+### Representative workloads
+
+| Workload | Parameters |
+| --- | --- |
+| Strict text I/O | CSV and NDJSON, 1 million clean records. Include `--reject-row` on clean input and cases with 0.1%, 1%, 10%, 50% and 100% invalid values by setting `--reject-every` to 1000, 100, 10, 2 and 1. Run the high-reject cases on 100,000 rows as well. |
+| Parquet scale and width | Use the Parquet harness below at 1, 10 and 100 million narrow records and a wide binary payload sized above RAM. Pair a reused input with the cold-input cgroup probe. |
+| Plugin evaluation | Compare increment at 100,000 and 5 million rows. Use both benchmark scopes, two Python batch sizes, and the same thread settings across backends. P0, Finance and Industry workloads cover multi-step Decimal, lookup, XML/UBL and EDIFACT processing. |
+| Stateful operations | Qualify duplicate marking and removal with repeated keys across row groups, fixed `source.max_rows` or RAM limits, and ordered row counts. |
+| Host and runtime | Run each comparison on one host. Repeat selected cases on ARM64 and x86-64, UInt32 and UInt64, and with one, two, four and eight Polars threads. For parallel throughput, use private destinations and fixed CPU and memory allocations. |
+
+The direct Polars readers below are clean-input throughput references. Use
+the same DataMorph strict reader at the baseline revision for comparisons
+that require duplicate-key detection, exact type checks and row diagnostics.
+
 ## Checked increment plugin backends
 
 On macOS 27.2.1 ARM64 with an Apple M5 Pro, CPython 3.13.14 and Polars 1.44.2
@@ -33,13 +106,25 @@ in the [plugin guide](plugins.md#external-python-batches).
 ```bash
 bench_dir=$(mktemp -d)
 export POLARS_MAX_THREADS=4 POLARS_FORCE_PKG=32
-python -I benchmarks/plugin_backends.py generate "$bench_dir/input.parquet"
+python benchmarks/plugin_backends.py generate "$bench_dir/input.parquet"
 for run in 1 2 3; do
   for backend in benchmark.polars.increment reference.rust.increment reference.python_batch.increment; do
-    python -I benchmarks/plugin_backends.py measure "$bench_dir/input.parquet" "$backend"
+    python benchmarks/plugin_backends.py measure "$bench_dir/input.parquet" "$backend"
   done
 done
 ```
+
+The default `--scope pipeline` measures compile, read, reject and publication.
+Use `--scope compute` on an input that fits in memory to measure the compiled
+value and mask expressions on preloaded data. Both scopes verify the overflow
+mask and nullable result. Vary `--batch-size` for the Python backends.
+
+To compare `benchmark.isolated.increment`, place
+`benchmarks/increment_worker.py` at `/increment.py` in a dedicated Python
+runtime tree. Pass `--bubblewrap`, `--runtime`, `--cgroup` and, if needed,
+`--worker-python`. The [sandbox guide](plugins.md#isolated-batch-plugins)
+describes the Linux namespace and cgroup requirements. The compute
+measurement includes IPC serialization and worker launch.
 
 ## Earlier engine benchmarks
 

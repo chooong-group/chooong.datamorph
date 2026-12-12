@@ -7,8 +7,6 @@ import argparse
 import hashlib
 import json
 import os
-import platform
-import resource
 import shutil
 import subprocess
 import sys
@@ -20,7 +18,6 @@ from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from time import perf_counter
 from typing import Final
 
 import polars as pl
@@ -463,17 +460,6 @@ def bytes_or_none(path: Path) -> int | None:
     return None if text == "max" else int(text)
 
 
-def io() -> tuple[int, int]:
-    path = CGROUP / "io.stat"
-    if not path.is_file():
-        return 0, 0
-    values = [token for line in path.read_text().splitlines() for token in line.split()[1:]]
-    return (
-        sum(int(token.removeprefix("rbytes=")) for token in values if token.startswith("rbytes=")),
-        sum(int(token.removeprefix("wbytes=")) for token in values if token.startswith("wbytes=")),
-    )
-
-
 def execute(
     run: Callable[[Path, Path], int], source: Path, output: Path, *, expect_abort: bool
 ) -> Run:
@@ -554,6 +540,11 @@ def measure(
     require_limit: bool,
     errors: Path | None = None,
 ) -> None:
+    if __package__:
+        from benchmarks.measurements import Measurement, device_bytes, difference, digest
+    else:
+        from measurements import Measurement, device_bytes, difference, digest
+
     if mode.reject:
         run = reject_driver(source, output, mode, errors)
     else:
@@ -567,51 +558,51 @@ def measure(
     swap = bytes_or_none(CGROUP / "memory.swap.max")
     if require_limit:
         cold_input(source, limit, swap)
-    before_read, before_written = io()
-    with sample_staging(output, errors, enabled=require_limit) as staging:
-        start = perf_counter()
+    with sample_staging(output, errors, enabled=True) as staging:
+        measurement = Measurement.start()
         result = run()
-        elapsed = perf_counter() - start
+        metrics = measurement.finish(result.rows + result.rejected_rows)
     sampled = staging()
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    if sys.platform != "darwin":
-        peak *= 1024
     if expect_abort:
         check_abort(result, output)
     if require_limit:
         # Flush the published files after timing for device-level write accounting.
         flush_outputs(output, errors)
-    read, written = io()
+    group = measurement.group
+    seconds = metrics["seconds"]
+    assert isinstance(seconds, float)
     output_size = output.stat().st_size if output.exists() else 0
     error_size = errors.stat().st_size if errors is not None else 0
     print(
         json.dumps(
             {
                 "mode": mode,
-                "seconds": elapsed,
-                "process_peak_bytes": peak,
-                "python": platform.python_version(),
-                "machine": platform.machine(),
-                "revision": os.getenv("DATAMORPH_BENCHMARK_REVISION"),
-                "polars": pl.__version__,
-                "index": str(pl.get_index_type()),
-                "threads": pl.thread_pool_size(),
+                **metrics,
                 "rows": result.rows,
                 "rejected_rows": result.rejected_rows,
                 "errors": result.errors,
                 "abort": result.abort,
                 "input_bytes": source_size,
+                "input_mb_s": source_size / seconds / 1e6,
+                "input_sha256": digest(source),
                 "output_bytes": output_size,
+                "output_sha256": digest(output) if output.exists() else None,
                 "error_bytes": error_size,
-                "input_mb_s": source_size / elapsed / 1e6,
-                "rows_s": (result.rows + result.rejected_rows) / elapsed,
+                "error_sha256": digest(errors) if errors is not None else None,
+                "rejected_fraction": (
+                    result.rejected_rows / (result.rows + result.rejected_rows)
+                    if result.rows + result.rejected_rows
+                    else None
+                ),
                 "memory_max_bytes": limit,
                 "swap_max_bytes": swap,
-                "cgroup_peak_bytes": bytes_or_none(CGROUP / "memory.peak"),
-                "cgroup_read_bytes": read - before_read,
-                "cgroup_written_bytes": written - before_written,
+                "cgroup_read_bytes": difference(device_bytes(group, "rbytes"), measurement.reads),
+                "cgroup_written_bytes": difference(
+                    device_bytes(group, "wbytes"), measurement.writes
+                ),
                 "staging_peak_bytes_sampled": max(sampled.total_bytes, output_size + error_size),
                 "extra_staging_peak_bytes_sampled": sampled.extra_bytes,
+                "exit_status": 0,
             }
         )
     )

@@ -12,6 +12,7 @@ from typing import Final
 
 import polars as pl
 
+from benchmarks.measurements import Measurement, digest
 from benchmarks.parquet_engine import CGROUP, bytes_or_none, sample_staging
 from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step
@@ -200,17 +201,14 @@ def measure_run(directory: Path, source: Path, case: Case, diagnostics: bool) ->
     config = make_config(directory, source, case, diagnostics)
     registry = PluginRegistry.with_core(
         allowed_external_ids={step.plugin for step in config.steps},
-        trusted_distributions={
-            "chooong.datamorph-insurance": "0.1.0",
-            "chooong.datamorph-automotive": "0.1.0",
-            "chooong.datamorph-electronics": "0.1.0",
-        },
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
     )
     errors = None if config.error_handling.sink is None else config.error_handling.sink.path
     with sample_staging(config.sink.path, errors, enabled=True) as staged:
-        started = perf_counter()
+        measurement = Measurement.start()
         report = Pipeline(config, registry=registry).compile().run()
-        elapsed = perf_counter() - started
+        elapsed = perf_counter() - measurement.started
+        metrics = measurement.finish(report.input_rows)
     peak = bytes_or_none(CGROUP / "memory.peak")
     if (
         report.input_rows != case.rows
@@ -231,18 +229,23 @@ def measure_run(directory: Path, source: Path, case: Case, diagnostics: bool) ->
     print(  # noqa: T201
         json.dumps(
             {
+                **metrics,
                 **asdict(case),
-                "threads": pl.thread_pool_size(),
                 "diagnostics": diagnostics,
                 "rejected": case.rejected,
                 "utf8_bytes": utf8_bytes,
                 "physical_input_bytes": source.stat().st_size,
+                "input_sha256": digest(source),
                 "elapsed_seconds": elapsed,
                 "rows_per_second": case.rows / elapsed,
                 "utf8_bytes_per_second": utf8_bytes / elapsed,
                 "cgroup_limit_bytes": limit,
                 "cgroup_peak_bytes": peak,
                 "sampled_staging_bytes": staged().total_bytes,
+                "output_bytes": report.output_file.stat().st_size,
+                "output_sha256": digest(report.output_file),
+                "diagnostic_sha256": digest(report.error_file) if report.error_file else None,
+                "exit_status": 0,
             }
         )
     )
