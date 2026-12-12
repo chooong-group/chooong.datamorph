@@ -53,7 +53,7 @@ appends a new one. Row order and other columns are preserved.
 | Plugin | Input | Output | Parameters and null behavior |
 | --- | --- | --- | --- |
 | `core.text.strip` | `String` | `String` | Removes leading and trailing whitespace. Interior whitespace and nulls are preserved. Whitespace-only strings become empty strings. |
-| `core.cast` | `String` | `Int64` | Requires `dtype: "Int64"`. With `strict: true` (default), empty, unreadable and out-of-range non-null values trigger `CAST_INVALID` and follow the configured error action. With `strict: false`, these values become null. Input nulls are valid in both modes. |
+| `core.cast` | `String` in this example | `Int64` | Set `dtype: "Int64"`. See [Casting columns](#casting-columns). |
 
 Steps run in configuration order and have unique IDs. `compile()` reads
 Parquet metadata or the declared text schema and validates each step against
@@ -74,6 +74,28 @@ The [installation guide](installation.md#what-each-package-contains) lists
 the separate integration wheels. Follow the [plugin guide](using-plugins.md)
 to approve installed IDs, pass a registry to the pipeline and enable Python
 batch execution when required.
+
+## Casting columns
+
+Set `params.dtype` to a name from [Type names and text mappings](#type-names-and-text-mappings).
+With the default `strict: true`, an invalid non-null value produces `CAST_INVALID` and follows
+the pipeline's error action. With `strict: false`, that value becomes null. Input nulls stay null.
+Unsupported combinations fail compilation.
+
+| Conversion | Rule |
+| --- | --- |
+| String to scalar | Use the text spelling below. Integers must fit the target width. Decimals accept extra trailing fractional zeros. Binary uses canonical Base64. |
+| String to Float32 or Float64 | The default `float_rounding: "exact"` requires the parsed value to equal the decimal literal. Set `"nearest"` to accept a finite IEEE result. Overflow and rounding a nonzero value to zero produce an issue in both modes. |
+| Integer, Boolean, Decimal and float | Integer widths, integer/Decimal, Decimal scale, integer/float, floating widths and Boolean with integer or float use exact round-trip checks. Only 0 and 1 map to Boolean. Float/Decimal and Boolean/Decimal pairs are unsupported. Integer or Boolean targets reject negative zero. |
+| Date and Datetime | Date to naive Datetime starts at midnight. Naive Datetime to Date requires midnight. Datetime unit changes preserve the instant and fail if the target drops fractional precision or overflows. Two aware timestamp types may have different zones. Use the timezone plugins to localize naive values. |
+| Duration to Duration | Signed ticks must survive the time-unit change exactly. |
+| Scalar to String | Uses the same scalar spelling as the CSV writer, including UTC and Base64. |
+| List and Array | Convert the elements recursively. A fixed-length Array target also requires the declared number of elements. |
+| Struct to Struct | Field names must match. Child types can change and fields can be reordered. |
+| Null | Null is allowed with every supported dtype. A non-null value cannot be represented by the Null target. |
+
+A nested conversion reports a single issue for its column if any child fails. NaN and
+infinity can remain floating-point values in Parquet. Text output rejects non-finite floats.
 
 ## Core transformations and validation
 
@@ -187,10 +209,8 @@ The [example index](https://github.com/chooong-group/chooong.datamorph/blob/main
 links to a runnable script for each plugin.
 
 Expression steps use the `value` input role unless the table specifies other
-roles. Parameters and input types are checked at compile time. Use Parquet
-for native `Date`, naive `Datetime`, and `Struct` outputs. To write these
-results as text, format dates, localize date-times, or extract struct fields
-first and check the text format's scalar type support.
+roles. Parameters and input types are checked at compile time. The [format mappings](#type-names-and-text-mappings) show how to read and write date,
+timestamp and struct values.
 
 #### Decimals and money
 
@@ -577,7 +597,10 @@ writer reports the output position and aborts before publication.
 
 ### CSV
 
-CSV uses UTF-8. An input header must match the declared names and their order.
+CSV defaults to UTF-8. Set `encoding` to `windows-1252` or `iso-8859-1` on
+either endpoint when needed. UTF-8 input accepts an initial byte order mark.
+Set `bom: true` on a UTF-8 sink to emit one. A header must match the names
+and order declared in the read schema.
 Set `delimiter` on either endpoint to a printable ASCII character other than
 a double quote, or to a tab. The default is comma. An input accepts LF, CRLF
 or CR record endings and an optional final record ending. Quoted fields can
@@ -602,51 +625,63 @@ The prefix becomes part of the CSV value. Typed numbers keep their spelling.
 
 ### NDJSON
 
-NDJSON uses UTF-8 and one JSON object per line. Input accepts LF or CRLF and
-an optional final line ending. An absent key and an explicit `null` both
-become null in the declared column. Unknown keys, duplicate keys, blank
-lines, malformed JSON, non-object records and nonstandard constants such as
-`NaN` abort the run. The writer emits every key in pipeline column order
-including keys whose value is null. A zero-byte file represents zero rows.
-The text writers omit a byte order mark and the readers do not strip one.
+NDJSON uses UTF-8, accepts an initial byte order mark and reads one JSON object per line.
+An absent key becomes null by default. Set `missing_fields: "error"` to report a missing
+declared field while still accepting explicit `null`. Set `unknown_fields: "ignore"` to
+ignore undeclared keys. These rules also apply inside declared Struct values.
 
-### Scalar mappings
+Duplicate keys, malformed JSON, blank lines, non-object records and nonstandard constants
+such as `NaN` abort the run. The writer emits every declared key in column order.
 
-CSV examples show the decoded field content. The writer adds CSV quotes.
+### Type names and text mappings
 
-| Declared type | CSV | NDJSON | Parquet |
-| --- | --- | --- | --- |
-| `Int8`–`Int128` and `UInt8`–`UInt128` | `-42` | `-42` as a JSON integer | The declared signed or unsigned width |
-| `Boolean` | `true` or `false` | `true` or `false` as a JSON Boolean | Boolean |
-| `String` | `München` or an empty field | `"München"` or `""` | UTF-8 string |
-| Null in any column, including a dedicated `Null` column | `\N` by default | `null` | Null value of the column's type |
-| `Decimal(38,4)` | `9999999999999999999999999999999999.1234` | `"9999999999999999999999999999999999.1234"` | Decimal with precision 38 and scale 4 |
-| `Datetime(ns, Europe/Berlin)` | `2024-07-01T10:00:00.123456789Z` | `"2024-07-01T10:00:00.123456789Z"` | Nanosecond timestamp with time zone `Europe/Berlin` |
+| Declared type | CSV value before quoting | NDJSON value |
+| --- | --- | --- |
+| `String` | `München` or an empty field | `"München"` or `""` |
+| `Boolean` | `true` or `false` | JSON Boolean |
+| `Int8`, `Int16`, `Int32`, `Int64`, `Int128` and the corresponding `UInt` types | Signed or unsigned integer | JSON integer |
+| `Float32`, `Float64` | `1.25` | Finite JSON number |
+| `Decimal(38,4)` | `1.2500` | Fixed-point string `"1.2500"` |
+| `Date` | `2024-02-29` | ISO date string |
+| `Time` | `10:00:00.123456789` | Time string with up to nine fractional digits |
+| `Datetime(ns, Europe/Berlin)` | `2024-07-01T10:00:00.123456789Z` | ISO timestamp string with an offset |
+| `Datetime(us)` | `2024-07-01T10:00:00.123456` | ISO timestamp string without an offset |
+| `Duration(us)` | Signed ticks | JSON integer ticks |
+| `Binary` | `AQI=` | Canonical Base64 string |
+| `Null` or a null value in any column | `\N` by default | `null` |
+| `List(Int64)`, `Array(Int64,2)`, `Struct({"id":"Int64"})` | JSON string in the cell with `nested: "json"` | JSON array or object |
 
-JSON integer consumers need sufficient precision for the column's range.
-Decimal input uses fixed-point notation, with precision up to 38 digits.
-The fractional digit count must fit the declared scale. The writer includes
-the declared scale in the serialized text. Timestamps require an explicit
-offset, such as `2024-07-01T12:00:00.123456789+02:00` for the instant in the
-table. Their instant must fit the declared `ms`, `us` or `ns` unit exactly and
-fall in UTC years 0001–9999. Text output represents the instant in UTC with
-`Z` and the number of fractional digits for its unit. Supply the intended
-named time zone and unit in the read schema to restore that type.
+Decimal input must fit its precision and scale. The writer includes the declared scale.
+A timestamp or time must fit the declared resolution exactly. Aware timestamps use UTC on
+write and recover the named zone from the read schema. JSON consumers must be able to
+decode integers at the declared width. Floating-point text is rounded to the declared
+IEEE type. Overflow and underflow to zero fail.
 
-The text formats carry scalar values. Unsupported types, including floats,
-nested fields and timezone-naive timestamps, are rejected with the column
-and type. Invalid UTF-8 and malformed records abort the run. Field values
-that violate the declared schema raise `SourceRecordError` in `abort` mode.
-In `reject_row` mode, each invalid field emits `SOURCE_VALUE_INVALID` and
-the record is removed before the first step.
+In CSV, set `nested: "json"` on each source or sink that handles arrays or objects.
+Array widths and Struct field names are validated. In both formats a field that violates
+the schema raises `SourceRecordError` in abort mode. In reject mode it emits
+`SOURCE_VALUE_INVALID` at the original record index. Malformed records abort the run.
+
+Each source accepts optional `min_rows`, `max_rows` and lowercase hex `sha256`.
+Set `min_rows: 1` to require data. Row counts cover the source before rejects and
+deduplication. The digest covers the original file bytes.
+
+### Parquet compatibility
+
+Parquet preserves supported nested values and signed and unsigned integers through
+64 bits. Decimal supports precision up to 38. Polars can read its own Int128 and UInt128
+extensions from older files. The published sink rejects these dtypes during compilation,
+including nested fields. Narrow them with `core.cast` when the values fit or set
+`sink.wide_integers: "string"` to write the exact base-10 spelling. The conversion
+preserves nulls and nesting. Reader support for annotations such as time zones varies.
+[Parquet logical types](https://parquet.apache.org/docs/file-format/types/logicaltypes/)
 
 ### DataSift exports
 
 Flat matched NDJSON from DataSift can be read with a matching text schema.
 The checked-in export from DataSift `8f2c18d` uses `String` fields `ID`,
 `Amount` and `Country`, with values such as `"1234,56"` kept as text.
-Tagged values produced by DataSift conversion rules and the nested rejected
-NDJSON envelope are outside the scalar contract. DataSift's Parquet envelope
+A tagged or nested DataSift NDJSON export needs a schema that matches its actual fields. DataSift's Parquet envelope
 contains `values[].decimal` as `Decimal(76,28)`. DataMorph rejects this type
 at compile time because the Polars runtime cannot decode that precision.
 Parquet files using supported nested types, Decimal precision up to 38,
@@ -773,6 +808,24 @@ volumes for both directories when temporary data must be encrypted.
 workspaces owned by the caller on POSIX. Call it for each staging parent.
 Wrap the run in `cancel_on_sigterm()` in the main thread to run normal cleanup
 when the host signals termination.
+
+## Resource budgets
+
+Set limits under `execution.budgets`. Omit a setting to use the normal engine defaults.
+
+| Settings | Enforcement |
+| --- | --- |
+| `memory_bytes`, `cpu_millicores`, `max_tasks` | The process must already be in a Linux cgroup v2 with at least these restrictions. DataMorph verifies them before compiling and before running. Set `POLARS_MAX_THREADS` before importing Polars. |
+| `wall_seconds` | Checks elapsed time at staging boundaries and before publication. Use a supervisor deadline for a hard limit on native work. |
+| `max_batch_rows`, `max_batch_bytes`, `max_record_bytes` | Bound encoded text reads and batches delivered to Python plugins. A Parquet source with a record limit checks decoded row size. The Polars engine manages its native allocations. |
+| `max_steps`, `max_config_bytes`, `max_parameter_items` | Limit the number of steps, validated configuration size and collection sizes in plugin parameters, including inline lookups. Use `PipelineConfig.from_json(data, max_bytes=...)` to cap the raw document before validation. |
+| `max_json_depth`, `max_json_nodes` | Limit the nesting and object/array contents of each JSON record or CSV JSON cell. |
+| `max_scratch_bytes`, `max_output_bytes`, `max_errors` | Check staged checkpoints and fragments, combined result and diagnostic bytes, and counted diagnostic events. A private disk quota on the staging volumes is needed for a hard disk-usage cap during writes. |
+
+Exact deduplication retains state across records. Inspect `registry.manifest(plugin_id).streamable`
+when selecting plugins. For deduplication, bound input rows or run the pipeline under a hard
+memory cap. Installed plug-in manifests declare streaming behavior and trusted callbacks must
+meet their contract. The [isolated worker](plugins.md#isolated-batch-plugins) has its own limits.
 
 ## Row counts and large inputs
 

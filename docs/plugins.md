@@ -183,11 +183,14 @@ The host approves IDs in application code and builds a snapshot at startup.
 ```python
 from chooong.datamorph.plugins import PluginRegistry
 
-registry = PluginRegistry(allowed_external_ids={"example.quantity"})
+registry = PluginRegistry(
+    allowed_external_ids={"example.quantity"},
+    trusted_distributions={"example-package": "1.2.0"},
+)
 ```
 
 For a snapshot that also contains the Core plugins, use
-`PluginRegistry.with_core(allowed_external_ids={"example.quantity"})`.
+`PluginRegistry.with_core()` with the same arguments.
 All bundled IDs are reserved before loading any approved entry point. An
 approved entry point that announces a bundled ID causes
 `PluginRegistrationError` during collision checking.
@@ -195,7 +198,10 @@ approved entry point that announces a bundled ID causes
 The default allowlist is empty. The registry checks approved entry point names
 and explicit registrations for collisions before loading any approved entry
 point. The loaded instance must match the advertised name and API version.
-Only configure IDs supplied by trusted packages in a controlled environment.
+Approve the exact installed distribution version alongside its IDs. Package names use
+the normalized distribution spelling. `registry.distribution(plugin_id)` reports the
+identity that matched. Review and pin the wheel in the host environment before approval.
+An entry-point name is user-supplied metadata.
 Loading runs third-party Python code with host privileges. The snapshot can be
 shared by concurrent readers. External plugin authors are responsible for
 keeping their callables thread-safe.
@@ -280,7 +286,8 @@ from chooong.datamorph.plugins import PluginRegistry
 
 config = PipelineConfig.model_validate_json(Path("increment.json").read_text())
 registry = PluginRegistry.with_core(
-    allowed_external_ids={"reference.python_batch.increment"}
+    allowed_external_ids={"reference.python_batch.increment"},
+    trusted_distributions={"datamorph-batch-example": "0.1.0"},
 )
 report = Pipeline(config, registry=registry).compile().run()
 ```
@@ -309,3 +316,40 @@ The default cap is 16,384. Actual batch sizes can be smaller. Empty input
 produces typed empty output without calling the plugin. The cap bounds
 callback row counts. Overall memory also depends on row width, Polars
 buffering, concurrency and the callback implementation.
+
+
+## Isolated batch plugins
+
+A host can register a batch contract with `chooong.datamorph.sandbox.isolated_plugin`.
+The plugin executable runs in an isolated process and the host registers its input
+roles, output dtype, parameter model and issue declarations. The worker does not
+need the DataMorph Python package. A native executable can use the same protocol.
+Rust expressions linked into the host Polars process require host trust.
+
+Use `LinuxSandbox` when the host provides Bubblewrap and a delegated cgroup v2 with
+the CPU, memory and PIDs controllers enabled for children. Supply the absolute host
+path to Bubblewrap, the cgroup path, and a dedicated runtime directory containing
+the executable and its dependencies. The runtime becomes the worker's read-only
+root. Its executable path is relative to that root, written as an absolute UNIX
+path such as `/usr/local/bin/python3`. Keep credentials, host mounts and source
+files outside that tree. Only selected batch columns and validated parameters go
+to the worker. Use a nonprivileged service account with permission to create and
+stop its cgroups.
+
+`IsolationLimits` sets per-batch wall time, CPU quota, memory, process and thread count,
+scratch bytes and IPC bytes. The adapter starts the worker in separate Linux
+namespaces, gives it a size-limited `/tmp` and disables external networking.
+An unavailable required host capability fails the batch. One process starts per
+batch, so batch size affects launch overhead. A host with another isolation
+mechanism can supply its own `execute(bytes) -> bytes` transport.
+[Bubblewrap options](https://github.com/containers/bubblewrap/blob/main/bwrap.xml) ·
+[Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+
+The worker reads UTF-8 from stdin. The first line is an object containing
+`version: 1`, `plugin`, `params` and `rows`. It is followed by `rows`
+NDJSON objects keyed by input role, using the [text mappings](pipelines.md#type-names-and-text-mappings).
+The worker writes one JSON object to stdout with `version: 1`, `row_ids`,
+`values` and `masks`. Row IDs are the zero-based sequence from the request.
+The values use the declared output dtype. Each mask is an array of Boolean
+values in input order, with masks in declaration order. A nonzero exit,
+invalid response or timeout fails the pipeline before result publication.

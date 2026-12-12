@@ -4,6 +4,12 @@
 
 ### Added
 
+- Add loss-checked casts, nested NDJSON and CSV JSON cells, additional scalar
+  types, CSV encoding and BOM options, and configurable source checks.
+- Add run budgets and an optional Linux process sandbox for batch plugins
+  using a versioned JSON protocol.
+
+
 - Add POSIX generation publication with an atomic manifest, row counts,
   SHA-256 digests and recovery verification.
 - Add a host-supplied Linux filesystem allowlist and separate scratch storage
@@ -70,6 +76,17 @@
   odometer readings, and electronics parts and declaration metadata.
 
 ### Changed
+
+- Installed plugins now require exact distribution versions in the host's
+  `trusted_distributions` map alongside the existing plugin ID allowlist.
+  Configuration files keep schema version 1.
+- Parquet sinks reject signed and unsigned 128-bit integers, including in
+  nested fields. Use an explicit cast or set `sink.wide_integers: "string"`
+  to retain the full value as decimal text.
+- Stateful duplicate processing requires `source.max_rows` or a hard memory budget.
+- File and process adapters are separate from the core. Integration packages
+  use the exported plugin API and authoring contracts.
+
 
 - Document checkout and wheel installation, plugin activation, and a complete
   run with inputs and outputs. Group all bundled and integration plugins by

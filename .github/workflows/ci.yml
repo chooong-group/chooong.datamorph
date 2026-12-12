@@ -36,6 +36,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/tooling
+        with:
+          # Python 3.14 measures branch coverage in native Polars worker threads.
+          python-version: "3.14"
       - run: uv lock --check
       - run: uv sync --frozen
       - name: Install plugin wheels for tests

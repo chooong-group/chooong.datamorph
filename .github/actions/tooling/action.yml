@@ -1,5 +1,9 @@
 name: Locked Python and Rust tooling
 description: Install the pinned uv version, locked development dependencies and Rust toolchain
+inputs:
+  python-version:
+    description: Python version for the development environment
+    default: "3.13"
 runs:
   using: composite
   steps:
@@ -8,7 +12,9 @@ runs:
         version: "0.11.21"
         enable-cache: false
     - shell: bash
-      run: uv sync --frozen --no-install-project --python 3.13
+      env:
+        TOOLING_PYTHON_VERSION: ${{ inputs.python-version }}
+      run: uv sync --frozen --no-install-project --python "$TOOLING_PYTHON_VERSION"
     - shell: bash
       run: uv run --frozen --no-sync python -c 'import sysconfig; print(sysconfig.get_path("scripts"))' >> "$GITHUB_PATH"
     - shell: bash

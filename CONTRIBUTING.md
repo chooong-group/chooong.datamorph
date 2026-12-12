@@ -7,7 +7,7 @@ local environments or generated build output. Use the versions listed in
 ## Setup and checks
 
 ```bash
-uv sync --frozen
+uv sync --frozen --python 3.14
 uv lock --check
 for package in banking-commerce finance tax-geo-industry insurance automotive electronics; do
   uv build --wheel --out-dir dist/plugins "integrations/$package"
@@ -25,6 +25,9 @@ git diff --check
 ```
 
 Optional local hooks: `uv run --frozen pre-commit install`.
+
+Use Python 3.14 for the coverage run so it includes Python code executed in
+Polars worker threads.
 
 ## Build and validate distributions
 
