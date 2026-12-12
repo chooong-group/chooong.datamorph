@@ -1,11 +1,11 @@
-# P2 specialized plugins
+# Tax, Geo and Industry plugins
 
 The `chooong.datamorph-specialized` wheel adds tax, geospatial, UN/EDIFACT
 and UBL Order XML operations. Install it alongside the matching version of
 `chooong.datamorph`.
 
 ```bash
-uv build --wheel --out-dir dist/specialized integrations/p2
+uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
 uv pip install dist/specialized/chooong_datamorph_specialized-*.whl
 ```
 
@@ -224,5 +224,5 @@ Geo, Tax and Industry omit raw coordinate values, VAT IDs and documents from
 diagnostics even with raw-value capture enabled. XML, EDIFACT and local VAT
 events identify the source record and step through the batch error channel.
 
-[Standalone examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#p2-specialized-plugins)
+[Standalone examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#tax-geo-and-industry-plugins)
 show the pipeline, expected output and diagnostic file for each plugin.

@@ -66,7 +66,7 @@ The Banking and Commerce examples use the optional wheel. Install it once in
 the development environment. Each example approves its own plugin ID.
 
 ```bash
-uv build --wheel --out-dir dist/domains integrations/p1
+uv build --wheel --out-dir dist/domains integrations/banking-commerce
 uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
 uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 ```
@@ -110,14 +110,14 @@ uv run --frozen --no-sync python examples/integrations/finance/reporting.py
 The [reporting pipeline](integrations/finance/reporting.py) combines all three
 plugins and prints the rate date, snapshot version and row diagnostics.
 
-### P2 specialized plugins
+### Tax, Geo and Industry plugins
 
 Install the specialized wheel in the development environment. The examples
 approve their own plugin ID. The offline VAT, EDIFACT and XML examples enable
 Python batch execution explicitly.
 
 ```bash
-uv build --wheel --out-dir dist/specialized integrations/p2
+uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
 uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
 uv run --frozen --no-sync python examples/integrations/industry/edifact_orders.py
 ```

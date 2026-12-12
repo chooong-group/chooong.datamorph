@@ -9,15 +9,15 @@ local environments or generated build output. Use the versions listed in
 ```bash
 uv sync --frozen
 uv lock --check
-uv build --wheel --out-dir dist/domains integrations/p1
+uv build --wheel --out-dir dist/domains integrations/banking-commerce
 uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
-uv build --wheel --out-dir dist/specialized integrations/p2
+uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
 uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
 uv build --wheel --out-dir dist/finance integrations/finance
 uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
 uv run --frozen --no-sync ruff check src integrations tests
 uv run --frozen --no-sync ruff format --check src integrations tests
-uv run --frozen --no-sync mypy src integrations/p1/src integrations/p2/src integrations/finance/src tests
+uv run --frozen --no-sync mypy src integrations/banking-commerce/src integrations/tax-geo-industry/src integrations/finance/src tests
 uv run --frozen --no-sync pytest --cov --cov-report=term-missing
 cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
 cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings

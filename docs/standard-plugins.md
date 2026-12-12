@@ -76,7 +76,7 @@ Build and install the optional wheel from the DataMorph checkout. Install it
 alongside the matching DataMorph version.
 
 ```bash
-uv build --wheel --out-dir dist/domains integrations/p1
+uv build --wheel --out-dir dist/domains integrations/banking-commerce
 uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
 ```
 
