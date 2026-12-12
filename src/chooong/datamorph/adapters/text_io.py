@@ -239,35 +239,56 @@ def raw_field(value: object) -> str | None:
     return str(value)
 
 
-def parse_json(data: str, budget: ResourceBudget) -> object:
-    value: object = json.loads(
-        data, object_pairs_hook=json_object, parse_constant=invalid_constant, parse_float=Decimal
-    )
-    check_json_structure(
-        value, budget.max_json_depth or MAX_JSON_DEPTH, budget.max_json_nodes or MAX_JSON_NODES
-    )
-    return value
+@dataclass(frozen=True, slots=True)
+class JsonRecords:
+    decoder: json.JSONDecoder
+    depth: int
+    nodes: int
+
+    @classmethod
+    def for_budget(cls, budget: ResourceBudget) -> JsonRecords:
+        return cls(
+            json.JSONDecoder(
+                object_pairs_hook=json_object, parse_constant=invalid_constant, parse_float=Decimal
+            ),
+            budget.max_json_depth or MAX_JSON_DEPTH,
+            budget.max_json_nodes or MAX_JSON_NODES,
+        )
+
+    def decode(self, data: str) -> object:
+        value: object = self.decoder.decode(data)
+        # A flat object has one root node and one scalar node per key.
+        if (
+            isinstance(value, dict)
+            and len(value) < self.nodes
+            and not any(type(item) in (dict, list) for item in value.values())
+        ):
+            return value
+        check_json_structure(value, self.depth, self.nodes)
+        return value
 
 
 def read_ndjson(
-    path: Path, source: NdjsonSource, budget: ResourceBudget, limit: int
+    path: Path, source: NdjsonSource, decoder: JsonRecords, limit: int
 ) -> Iterator[TextRecord]:
     names = tuple(column.name for column in source.columns)
     known = frozenset(names)
+    check_unknown = source.unknown_fields is UnknownFields.ERROR
     with path.open("rb") as file:
         for record in count(1):
             line = file.readline(limit + 1)
             if not line or (record == 1 and line == codecs.BOM_UTF8):
                 return
             try:
-                remaining_bytes(len(line), limit, limit)
-                encoding = "utf-8-sig" if record == 1 else "utf-8"
-                value = parse_json(line.decode(encoding), budget)
+                size = len(line)
+                remaining_bytes(size, limit, limit)
+                data = line.removeprefix(codecs.BOM_UTF8) if record == 1 else line
+                value = decoder.decode(data.decode())
                 if not isinstance(value, dict):
                     raise ValueError("expected one JSON object per line")
-                if source.unknown_fields is UnknownFields.ERROR and value.keys() - known:
+                if check_unknown and not known.issuperset(value):
                     raise ValueError("unknown key")
-                yield TextRecord([value.get(name, MISSING) for name in names], len(line))
+                yield TextRecord([value.get(name, MISSING) for name in names], size)
             except UnicodeDecodeError:
                 raise SourceRecordError(
                     SourceErrorCode.STRUCTURE_INVALID,
@@ -343,7 +364,7 @@ class TextReader:
             )
         return CompiledSource(tuple(issues))
 
-    def cell(self, column: Column, value: object, *, csv: bool) -> Cell:
+    def cell(self, column: Column, value: object, decoder: JsonRecords) -> Cell:
         source = self.source
         if isinstance(source, NdjsonSource):
             missing_error = source.missing_fields is MissingFields.ERROR
@@ -359,19 +380,19 @@ class TextReader:
             )
         if isinstance(value, str) and column.dtype.is_nested():
             try:
-                value = parse_json(value, self.budget)
+                value = decoder.decode(value)
             except ResourceLimitError:
                 raise
             except (ValueError, RecursionError, ArithmeticError):
                 raise ValueError("invalid JSON cell") from None
             return column.parse(value, csv=False)
-        return column.parse(value, csv=csv)
+        return column.parse(value, csv=True)
 
-    def parse_record(self, record: TextRecord, index: int, *, csv: bool) -> list[Cell]:
+    def parse_record(self, record: TextRecord, index: int, decoder: JsonRecords) -> list[Cell]:
         row: list[Cell] = []
         for column, value in zip(self.columns, record.values, strict=True):
             try:
-                row.append(self.cell(column, value, csv=csv))
+                row.append(self.cell(column, value, decoder))
             except ResourceLimitError as exc:
                 raise SourceLimitError(
                     SourceErrorCode.RESOURCE_LIMIT, str(exc), index - 1, column.name
@@ -386,12 +407,12 @@ class TextReader:
                 ) from None
         return row
 
-    def parse_rejectable(self, record: TextRecord, index: int, *, csv: bool) -> list[Cell]:
+    def parse_rejectable(self, record: TextRecord, index: int, decoder: JsonRecords) -> list[Cell]:
         row: list[Cell] = []
         flags: list[Cell] = []
         for column, value, issue in zip(self.columns, record.values, self.issues, strict=True):
             try:
-                row.append(self.cell(column, value, csv=csv))
+                row.append(self.cell(column, value, decoder))
             except ResourceLimitError as exc:
                 raise SourceLimitError(
                     SourceErrorCode.RESOURCE_LIMIT, str(exc), index - 1, column.name
@@ -418,17 +439,17 @@ class TextReader:
         if n_rows is not None:
             raise RuntimeError("a DataMorph source scan must read all records")
         source = self.source
-        is_csv = isinstance(source, CsvSource)
         max_bytes = min(MAX_TEXT_BATCH_BYTES, self.budget.max_batch_bytes or MAX_TEXT_BATCH_BYTES)
         limit = min(
             MAX_TEXT_RECORD_BYTES,
             self.budget.max_record_bytes or MAX_TEXT_RECORD_BYTES,
             max_bytes,
         )
+        decoder = JsonRecords.for_budget(self.budget)
         records = (
             read_csv(self.path, source, limit)
             if isinstance(source, CsvSource)
-            else read_ndjson(self.path, source, self.budget, limit)
+            else read_ndjson(self.path, source, decoder, limit)
         )
         small_index = pl.get_index_type() == pl.UInt32
         size = min(
@@ -445,6 +466,7 @@ class TextReader:
         ]
         rows: list[list[Cell]] = []
         batch_bytes = 0
+        parse = self.parse_rejectable if self.issues else self.parse_record
 
         def frame() -> pl.DataFrame:
             nonlocal batch_bytes
@@ -468,12 +490,7 @@ class TextReader:
                 )
             if rows and batch_bytes + record.size > max_bytes:
                 yield frame()
-            row = (
-                self.parse_rejectable(record, index, csv=is_csv)
-                if self.issues
-                else self.parse_record(record, index, csv=is_csv)
-            )
-            rows.append(row)
+            rows.append(parse(record, index, decoder))
             batch_bytes += record.size
             if len(rows) == size:
                 yield frame()
@@ -674,6 +691,12 @@ class NdjsonOutput(BufferedIOBase):
 
     def write(self, b: Buffer, /) -> int:
         data = bytes(b)
+        if self.size + len(data) <= self.limit:
+            # Every complete record fits when the entire chunk and carried bytes fit.
+            end = data.rfind(b"\n")
+            self.record += data.count(b"\n")
+            self.size = len(data) - end - 1 if end >= 0 else self.size + len(data)
+            return self.file.write(data)
         start = 0
         while (end := data.find(b"\n", start)) != -1:
             self.add(end + 1 - start)

@@ -77,6 +77,11 @@
 
 ### Changed
 
+- Reuse the strict JSON decoder across text batches and check NDJSON sink
+  chunks in bulk when their size fits the record limit.
+- Split text-source reject checkpoints into valid rows and the columns needed
+  for diagnostics. A final step with rules can stream valid rows directly into
+  a staged CSV or NDJSON result, reducing scratch usage.
 - Installed plugins now require exact distribution versions in the host's
   `trusted_distributions` map alongside the existing plugin ID allowlist.
   Configuration files keep schema version 1.

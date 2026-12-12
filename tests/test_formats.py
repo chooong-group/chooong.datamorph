@@ -975,3 +975,59 @@ def test_output_budget_leaves_previous_result_in_place(tmp_path: Path) -> None:
         Pipeline(cfg).compile().run()
     assert output.read_bytes() == b"prior result"
     assert not list(tmp_path.glob(".datamorph-run-*"))
+
+
+def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) -> None:
+    source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
+    payloads = [hashlib.shake_256(str(i).encode()).hexdigest(256) for i in range(128)]
+    with source.open("w", encoding="utf-8") as file:
+        for i, payload in enumerate(payloads):
+            file.write(json.dumps({"id": "invalid" if i == 64 else i, "value": payload}) + "\n")
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {
+                "format": "ndjson",
+                "path": source,
+                "schema": output_schema(("id", "value"), ("UInt64", "String")),
+            },
+            "sink": {"format": "ndjson", "path": output},
+            "steps": [],
+            "execution": {"budgets": {"max_scratch_bytes": 4096, "max_batch_rows": 32}},
+            "error_handling": {
+                "action": "reject_row",
+                "sink": {"format": "ndjson", "path": error},
+            },
+        }
+    )
+    assert Pipeline(config).compile().run() == ExecutionReport(
+        128, 127, 1, 1, {"SOURCE_VALUE_INVALID": 1}, output, error
+    )
+    assert read_json(output) == [
+        {"id": i, "value": payload} for i, payload in enumerate(payloads) if i != 64
+    ]
+    assert [(event["record_index"], event["field"]) for event in read_json(error)] == [(64, "id")]
+
+
+def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.ndjson", tmp_path / "output.ndjson"
+    source.write_text('{"value":"ok","unused":0}\n{"value":"ok","unused":[0]}\n', encoding="utf-8")
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {
+                "format": "ndjson",
+                "path": source,
+                "schema": output_schema(("value",), ("String",)),
+                "unknown_fields": "ignore",
+            },
+            "sink": {"format": "ndjson", "path": output},
+            "steps": [],
+            "execution": {"budgets": {"max_json_nodes": 3}},
+        }
+    )
+    with pytest.raises(SourceRecordError, match="depth or node budget") as error:
+        Pipeline(config).compile().run()
+    assert error.value.code is SourceErrorCode.RESOURCE_LIMIT
+    assert error.value.record_index == 1
+    assert not output.exists()

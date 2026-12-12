@@ -256,6 +256,7 @@ class Column:
     name: str
     dtype: pl.DataType
     bounds: IntegerBounds | None
+    is_string: bool
 
     @classmethod
     def from_config(cls, column: TextColumn) -> Column:
@@ -267,7 +268,7 @@ class Column:
                 f"column {column.name!r}: unsupported text type {column.dtype!r}"
             ) from None
         bounds = IntegerBounds.for_type(column.dtype) if dtype.is_integer() else None
-        return cls(column.name, dtype, bounds)
+        return cls(column.name, dtype, bounds, dtype == pl.String)
 
     @property
     def storage_dtype(self) -> pl.DataType | DataTypeClass:
@@ -276,7 +277,11 @@ class Column:
     def parse(
         self, value: object, *, csv: bool, missing_error: bool = False, unknown_error: bool = True
     ) -> Cell:
-        if value is not None and self.bounds is not None:
+        if value is None:
+            return None
+        if self.is_string:
+            return string(value)
+        if self.bounds is not None:
             return self.bounds.parse(value, csv=csv)
         return decode(
             value, self.dtype, csv=csv, missing_error=missing_error, unknown_error=unknown_error
