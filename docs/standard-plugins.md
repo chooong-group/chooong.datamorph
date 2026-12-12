@@ -1,4 +1,4 @@
-# P1 standard plugins
+# Standard plugins
 
 The default registry includes Math, Country, Contact, Units, Dedup, Records
 and the Privacy field transformations. The host supplies a key to register
@@ -72,12 +72,12 @@ original field or remove it with a column projection.
 
 ## Banking and Commerce
 
-Build and install the optional wheel from the DataMorph checkout. Install it
-alongside the matching DataMorph version.
+After [installing DataMorph in the checkout](installation.md#install-from-a-checkout),
+build and install the Banking and Commerce wheel in the same environment.
 
 ```bash
-uv build --wheel --out-dir dist/domains integrations/p1
-uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
+uv build --wheel --out-dir dist/plugins integrations/banking-commerce
+uv pip install --find-links dist/plugins chooong.datamorph-domains==0.1.0
 ```
 
 The host approves individual IDs with
@@ -120,5 +120,5 @@ countries the snapshot covers. The other identifier checks follow
 and the [GS1 check-digit method](https://www.gs1us.org/tools/check-digit-calculator).
 
 Run the scripts in the
-[standalone example index](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#p1-standard-plugins)
+[standalone example index](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#standard-plugins)
 to see the public pipeline calls and diagnostics for each operation.

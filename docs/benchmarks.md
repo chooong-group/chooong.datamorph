@@ -543,3 +543,96 @@ for profile in 100000:997 1000000:997 1000000:5 10000000:997; do
       --rows "$rows" --invalid-every "$interval" --diagnostics
 done
 ```
+
+## XML and EDIFACT orders
+
+The worker reads Parquet and writes Parquet through the installed
+`chooong.datamorph-specialized` wheel. The XML run validates the UBL 2.1
+XSD and then extracts the order. The EDIFACT run parses the D.96A ORDERS
+profile. Each input has one generated order per row. Valid XML documents
+have about 633 bytes with one line or 4,142 bytes with 16 lines. The
+corresponding EDIFACT messages have about 112 or 621 bytes. The rejection
+interval determines how many rows contain a small invalid document.
+
+The Linux ARM64 worker used Python 3.13, Polars 1.44.2 with UInt32 indices,
+and zero swap. The timer includes plan compilation, parsing, output and
+publication. Input generation and result verification run separately from
+the timer. MB/s uses the total UTF-8 bytes from the input column, divided by
+elapsed time and by one million. The cgroup peak includes filesystem cache.
+
+| Format | Rows | Order lines | Reject every | Threads / batch cap | RAM limit | Diagnostics | Seconds | Input MB/s | Peak MiB | Staging bytes |
+| --- | ---: | ---: | ---: | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| XML | 100,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Off | 4.037 | 15.64 | 264.3 | 1,071,530 |
+| XML | 100,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Parquet | 4.062 | 15.54 | 267.6 | 1,002,347 |
+| XML | 1,000,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Off | 39.748 | 15.91 | 512.0 | 10,136,608 |
+| XML | 1,000,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Parquet | 39.843 | 15.87 | 512.0 | 10,142,284 |
+| XML | 10,000,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Parquet | 399.563 | 15.85 | 512.0 | 103,472,843 |
+| XML | 100,000 | 16 | 5 | 1 / 2,048 | 512 MiB | Off | 18.870 | 17.56 | 512.0 | 1,492,565 |
+| XML | 100,000 | 16 | 5 | 1 / 2,048 | 512 MiB | Parquet | 18.832 | 17.60 | 512.0 | 1,524,035 |
+| XML | 100,000 | 16 | 5 | 4 / 257 | 1 GiB | Parquet | 24.271 | 13.65 | 1,024.0 | 1,524,035 |
+| EDIFACT | 100,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Off | 2.327 | 4.76 | 144.5 | 679,307 |
+| EDIFACT | 100,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Parquet | 2.351 | 4.71 | 144.2 | 682,804 |
+| EDIFACT | 1,000,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Off | 23.195 | 4.82 | 320.9 | 7,023,820 |
+| EDIFACT | 1,000,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Parquet | 23.214 | 4.82 | 316.2 | 7,005,934 |
+| EDIFACT | 10,000,000 | 1 | 997 | 1 / 2,048 | 512 MiB | Parquet | 238.085 | 4.74 | 512.0 | 70,972,549 |
+| EDIFACT | 100,000 | 16 | 5 | 1 / 2,048 | 512 MiB | Off | 9.717 | 5.13 | 340.4 | 810,736 |
+| EDIFACT | 100,000 | 16 | 5 | 1 / 2,048 | 512 MiB | Parquet | 9.926 | 5.02 | 351.1 | 841,955 |
+| EDIFACT | 100,000 | 16 | 5 | 4 / 257 | 1 GiB | Parquet | 10.003 | 4.98 | 606.1 | 885,771 |
+
+For both formats, the verifier checks original row positions, order IDs,
+dates, item IDs, quantities and units for every retained row. It checks the
+error codes and every rejected position when the diagnostic sink is enabled.
+The 16-line run rejected exactly 20,000 rows per format. Its output and
+sorted diagnostic records matched across both tested thread and batch
+configurations. The 16-line XML run with four threads and batch cap 257 was
+killed by the cgroup at 512 MiB and completed at 1 GiB. One thread with a
+2,048-row cap completed the same input at 512 MiB.
+The 10-million-row inputs occupied 6,455,365,314 bytes for XML and
+1,249,594,911 bytes for EDIFACT on disk. Each run retained 9,989,969 rows
+and verified 10,031 diagnostic records.
+
+### Run the Industry benchmark
+
+Extend the `datamorph-bench:local` image from
+[Reproduce the limited runs](#reproduce-the-limited-runs). Set `scratch` to
+an empty writable directory on the drive under test.
+
+```bash
+docker build -t datamorph-industry-bench:local - <<'DOCKERFILE'
+FROM datamorph-bench:local
+RUN uv build --wheel --out-dir /tmp/industry-wheel integrations/tax-geo-industry && \
+    uv pip install --python .venv/bin/python /tmp/industry-wheel/*.whl
+DOCKERFILE
+
+scratch=$(mktemp -d)
+industry_run() {
+    local memory=$1 threads=$2
+    shift 2
+    docker run --rm --network none --memory "$memory" --memory-swap "$memory" \
+      -e POLARS_FORCE_PKG=32 -e POLARS_MAX_THREADS="$threads" \
+      -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
+      -e POLARS_MEMORY_PREFETCH=no_prefetch \
+      --mount "type=bind,source=$scratch,target=/data" --workdir /app \
+      --entrypoint /app/.venv/bin/python datamorph-industry-bench:local \
+      -m benchmarks.industry_plugins "$@"
+}
+
+for format in xml edifact; do
+    for profile in 100000:1:997 1000000:1:997 100000:16:5; do
+        IFS=: read -r rows lines interval <<< "$profile"
+        data="/data/$format-$rows-$lines-$interval"
+        args=(--format "$format" --rows "$rows" --lines "$lines" --invalid-every "$interval")
+        industry_run 2g 1 generate "$data" "${args[@]}"
+        industry_run 512m 1 measure "$data/without" --input "$data/input.parquet" "${args[@]}"
+        industry_run 512m 1 measure "$data/with" --input "$data/input.parquet" "${args[@]}" --diagnostics
+        if [ "$lines" = 16 ]; then
+            industry_run 1g 4 measure "$data/parallel" --input "$data/input.parquet" "${args[@]}" \
+              --batch-size 257 --diagnostics
+        fi
+    done
+    data="/data/$format-10000000-1-997"
+    industry_run 2g 1 generate "$data" --format "$format" --rows 10000000
+    industry_run 512m 1 measure "$data/with" --input "$data/input.parquet" \
+      --format "$format" --rows 10000000 --diagnostics
+done
+```

@@ -1,5 +1,9 @@
 # Plugin API v1
 
+Use this reference to implement and register a plugin. For configuring and
+running an existing plugin, see [Use plugins](using-plugins.md) and the
+[plugin catalog](plugin-catalog.md).
+
 Import `Step`, `PluginRegistry`, `PluginManifest`, `PluginKind`, `PluginBackend`,
 `ExpressionPlugin`, `ExpressionResult`, `PipelinePlugin`, `PipelineResult` and
 `IssueRule` from `chooong.datamorph.plugins`. The plugin wrappers pair a

@@ -9,15 +9,13 @@ local environments or generated build output. Use the versions listed in
 ```bash
 uv sync --frozen
 uv lock --check
-uv build --wheel --out-dir dist/domains integrations/p1
-uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
-uv build --wheel --out-dir dist/specialized integrations/p2
-uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
-uv build --wheel --out-dir dist/finance integrations/finance
-uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
+for package in banking-commerce finance tax-geo-industry insurance automotive electronics; do
+  uv build --wheel --out-dir dist/plugins "integrations/$package"
+done
+uv pip install --no-deps dist/plugins/*.whl
 uv run --frozen --no-sync ruff check src integrations tests
 uv run --frozen --no-sync ruff format --check src integrations tests
-uv run --frozen --no-sync mypy src integrations/p1/src integrations/p2/src integrations/finance/src tests
+uv run --frozen --no-sync mypy src integrations tests
 uv run --frozen --no-sync pytest --cov --cov-report=term-missing
 cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
 cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
@@ -55,3 +53,6 @@ Review package contents and update third-party notices when changing native
 dependencies or Rust. Update relevant documentation and `CHANGELOG.md`, and list
 executed checks and platform gaps in the PR. A PR does not authorize a merge,
 tag or publication.
+
+In each integration package README, give every plugin ID a runnable example
+with input data, the pipeline call, and the expected printed output.

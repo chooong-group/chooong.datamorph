@@ -68,14 +68,12 @@ If a strict cast fails, `run()` raises `PipelineAbort` with attributes
 schema and plugin failures surface as technical exceptions. The staged file is
 removed on failure, and an existing destination remains intact.
 
-The default registry contains all Core plugins, the bundled
-[P1 standard plugins](standard-plugins.md) and the bundled Rust reference
-expression. To use them alongside
-approved extensions, build a registry with
-`PluginRegistry.with_core(allowed_external_ids={"example.quantity"})` and pass
-it to `Pipeline(config, registry=registry)`. An explicitly supplied registry
-defines the whole plugin set. See the [plugin API](plugins.md) for entry point
-discovery, Python batch opt-in and issue mask behavior.
+The default registry includes Core transformations, bundled
+[standard plugins](standard-plugins.md) and the Rust reference expression.
+The [installation guide](installation.md#what-each-package-contains) lists
+the separate integration wheels. Follow the [plugin guide](using-plugins.md)
+to approve installed IDs, pass a registry to the pipeline and enable Python
+batch execution when required.
 
 ## Core transformations and validation
 
@@ -146,7 +144,7 @@ assert report.error_counts_by_code == {
 | Plugin | Configuration and behavior |
 | --- | --- |
 | `core.text.upper` | Accepts a String input. Unicode uppercase maps `straße` to `STRASSE`, `iıİ` to `IIİ`, and `e\u0301` to `E\u0301` without normalizing the combining mark. Null and empty strings are preserved. |
-| `core.text.concat` | Reads the String columns in the nonempty `params.columns` list. Set `output` and omit `inputs`. The separator defaults to the empty string. Any null operand yields null. Empty strings participate, so joining `"A"` and `""` with `"-"` yields `"A-"`. |
+| `core.text.concat` | Joins String columns in `params.columns` order with a fixed separator. See [Combine text columns](#combine-text-columns) for complete examples. |
 | `core.fill_null` | Replaces nulls with `params.value`, preserving the bound input dtype and every non-null value. The compiler checks the replacement before reading records. |
 | `core.columns.select` | Keeps the nonempty `params.columns` list in the configured order. Every name must exist and appear once. |
 | `core.columns.rename` | Applies `params.mapping` from existing names to new names simultaneously in source-column order. Swaps such as `{"a": "b", "b": "a"}` work. Duplicate targets and targets occupied by an untouched column fail at compile time. |
@@ -335,6 +333,171 @@ Each issue names the original bound input and follows the pipeline's configured
 error action. Reference mappings are embedded in the pipeline JSON. Keep the
 version and its contents together to reproduce results.
 
+
+### Combine text columns
+
+`core.text.concat` joins columns from the same row. List them in
+`params.columns` in the order you want in the output. The order of the
+columns in the source file has no effect. Set `output` and omit `inputs`.
+Every listed column must exist at that step and have type `String`.
+Prepare the desired text representation upstream for numbers and dates.
+A column can appear more than once. For `"A"` and `"B"`, the order
+`["value1", "value2", "value1"]` with `"--"` produces `A--B--A`.
+
+`separator` is literal text inserted between every pair of values.
+It defaults to `""`, so `"A"` and `"B"` become `"AB"`. The same separator
+and column order apply to every row in that step. Empty strings participate
+in the join. A null in any selected column makes the result null.
+
+#### Append fixed text and reverse the column order
+
+This example builds `value1 + "--" + value2 + "end"` and shows the reverse
+order in a second output column. The source deliberately lists `value2` first.
+`core.text.replace` uses regex `\z` to insert `end` at the absolute end of the
+joined value. To prepend text, use `\A` instead. In JSON, write these patterns
+as `"\\z"` and `"\\A"`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import Step
+
+
+def main() -> None:
+    source = pl.DataFrame({"value2": ["B", "", None, ""], "value1": ["A", "A", "A", ""]})
+    steps = [
+        Step(
+            id="join_values",
+            plugin="core.text.concat",
+            output="joined",
+            params={"columns": ["value1", "value2"], "separator": "--"},
+        ),
+        Step(
+            id="append_end",
+            plugin="core.text.replace",
+            inputs={"value": "joined"},
+            output="combined",
+            params={"pattern": r"\z", "replacement": "end", "regex": True},
+        ),
+        Step(
+            id="join_in_reverse",
+            plugin="core.text.concat",
+            output="reversed",
+            params={"columns": ["value2", "value1"], "separator": "--"},
+        ),
+    ]
+
+    with TemporaryDirectory() as workdir:
+        root = Path(workdir)
+        input_file = root / "input.parquet"
+        source.write_parquet(input_file)
+        config = PipelineConfig.model_validate(
+            {
+                "schema_version": 1,
+                "source": {"format": "parquet", "path": input_file},
+                "steps": steps,
+                "sink": {"format": "parquet", "path": root / "output.parquet"},
+            }
+        )
+        report = Pipeline(config).compile().run()
+        result = pl.read_parquet(report.output_file).select(
+            "value1", "value2", "combined", "reversed"
+        )
+        for row in result.iter_rows():
+            print(row)
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Expected output shows `value1`, `value2`, `combined` and `reversed`, in that
+order. `None` represents a null value in the printed Python rows.
+
+```text
+('A', 'B', 'A--Bend', 'B--A')
+('A', '', 'A--end', '--A')
+('A', None, None, None)
+('', '', '--end', '--')
+```
+
+You can also run the [standalone script](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/text/concat.py) from the repository root.
+
+```bash
+uv run --frozen --no-sync python examples/plugins/text/concat.py
+```
+
+#### Use different separators and wrap the result
+
+For `value1 + "--" + value2 + "/" + value3`, first join `value1` and
+`value2` with `--`, then join the intermediate value and `value3` with `/`.
+The last step below adds both a prefix and a suffix. The regex captures the
+whole value, including any line breaks, and `${1}` inserts that capture.
+Use `$$` in a regex replacement for a literal dollar sign.
+
+With `value1="A"`, `value2="B"` and `value3="C"`, these `steps` produce
+`start[A--B/C]end` in `label`.
+
+```json
+[
+  {"id": "join_first_pair", "plugin": "core.text.concat", "output": "label",
+   "params": {"columns": ["value1", "value2"], "separator": "--"}},
+  {"id": "join_third_value", "plugin": "core.text.concat", "output": "label",
+   "params": {"columns": ["label", "value3"], "separator": "/"}},
+  {"id": "wrap_label", "plugin": "core.text.replace",
+   "inputs": {"value": "label"}, "output": "label",
+   "params": {"pattern": "(?s)\\A(.*)\\z", "replacement": "start[${1}]end", "regex": true}}
+]
+```
+
+If the fixed fragments are already String columns, list them alongside the
+other columns in a single step and omit `separator`. Given a row with `"A"`,
+`"--"`, `"B"` and `"end"` in the four named columns, this step returns
+`A--Bend`.
+
+```json
+{"id": "join_fragments", "plugin": "core.text.concat", "output": "label",
+ "params": {"columns": ["value1", "separator_text", "value2", "suffix_text"]}}
+```
+
+#### Choose the order per row
+
+Build both orders, then use a Boolean column to choose one. For `"A"` and
+`"B"`, `reverse_order=true` yields `B--A`. `false` or null yields `A--B`.
+Use these `steps` with a source that includes the Boolean `reverse_order`
+column.
+
+```json
+[
+  {"id": "join_forward", "plugin": "core.text.concat", "output": "forward_text",
+   "params": {"columns": ["value1", "value2"], "separator": "--"}},
+  {"id": "join_reverse", "plugin": "core.text.concat", "output": "reverse_text",
+   "params": {"columns": ["value2", "value1"], "separator": "--"}},
+  {"id": "choose_order", "plugin": "core.conditional.when", "output": "label",
+   "inputs": {"condition": "reverse_order", "then": "reverse_text", "otherwise": "forward_text"}}
+]
+```
+
+#### Use a fallback for missing text
+
+Fill the missing operand before joining when the partially populated label
+should still be usable. The following `steps` write the filled value to
+`value2_filled` and join that column.
+For `value1="A"` and `value2=null`, the result is `A--`. A nonempty fallback
+such as `"unknown"` gives `A--unknown` instead.
+
+```json
+[
+  {"id": "default_value2", "plugin": "core.fill_null",
+   "inputs": {"value": "value2"}, "output": "value2_filled", "params": {"value": ""}},
+  {"id": "join_with_fallback", "plugin": "core.text.concat", "output": "label",
+   "params": {"columns": ["value1", "value2_filled"], "separator": "--"}}
+]
+```
 
 ## CSV and NDJSON example
 

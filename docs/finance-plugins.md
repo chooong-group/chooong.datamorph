@@ -1,4 +1,4 @@
-# P1 Finance plugins
+# Finance plugins
 
 Install `chooong.datamorph-finance` alongside the Core wheel from the same
 source revision. The host approves individual IDs with
@@ -8,8 +8,10 @@ native Polars expressions.
 
 ```bash
 uv build --wheel --out-dir dist/finance integrations/finance
-uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
+uv pip install --find-links dist/finance chooong.datamorph-finance==0.1.0
 ```
+
+Run these commands after [installing DataMorph in the checkout](installation.md#install-from-a-checkout).
 
 | Plugin | Input roles | Output |
 | --- | --- | --- |
@@ -92,5 +94,5 @@ The [pipeline error channel](pipelines.md#reject-individual-rows) preserves
 field names and original record indices. Finance diagnostics omit raw values.
 A mismatched input type or invalid configuration fails compilation.
 
-Run the [Finance examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#p1-finance-plugins)
+Run the [Finance examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#finance-plugins)
 for each plugin and a combined reporting pipeline.

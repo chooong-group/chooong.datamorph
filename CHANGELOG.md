@@ -56,9 +56,16 @@
 - Extend the specialized wheel with EPSG:4326 ↔ EPSG:3857 reprojection,
   local UBL 2.1 Order XML validation and extraction, and explicit online VIES
   checks with reproducible pipeline replay.
+- Add separate wheels for insurance policies and claims, automotive VINs and
+  odometer readings, and electronics parts and declaration metadata.
 
 ### Changed
 
+- Document checkout and wheel installation, plugin activation, and a complete
+  run with inputs and outputs. Group all bundled and integration plugins by
+  distribution in the documentation site.
+- Name the integration source directories `banking-commerce` and
+  `tax-geo-industry`. Keep the published package names and plugin IDs.
 - Organize source modules into pipeline core, bundled plugins by domain, and
   external integrations. Public imports and plugin IDs stay compatible.
 

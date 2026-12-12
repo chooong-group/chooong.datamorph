@@ -1,0 +1,21 @@
+:root {
+  --md-primary-fg-color: #173c3d;
+  --md-primary-fg-color--dark: #102b2c;
+  --md-primary-fg-color--light: #245656;
+  --md-typeset-a-color: #086760;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #1b4242;
+  --md-typeset-a-color: #74d8c6;
+}
+
+.md-typeset .datamorph-lead {
+  max-width: 62ch;
+  font-size: 1.08rem;
+  line-height: 1.6;
+}
+
+.md-typeset .md-button {
+  margin: 0.2rem 0.3rem 0.2rem 0;
+}

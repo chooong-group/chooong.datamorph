@@ -1,24 +1,17 @@
-# P2 specialized plugins
+# Tax, Geo and Industry plugins
 
 The `chooong.datamorph-specialized` wheel adds tax, geospatial, UN/EDIFACT
 and UBL Order XML operations. Install it alongside the matching version of
-`chooong.datamorph`.
+`chooong.datamorph`. Run the following from the
+[checkout environment](installation.md#install-from-a-checkout).
 
 ```bash
-uv build --wheel --out-dir dist/specialized integrations/p2
-uv pip install dist/specialized/chooong_datamorph_specialized-*.whl
+uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
+uv pip install --find-links dist/specialized chooong.datamorph-specialized==0.1.0
 ```
 
-The host approves each ID when creating its registry. Pass the resulting
-registry to `Pipeline(config, registry=registry)`.
-
-```python
-from chooong.datamorph.plugins import PluginRegistry
-
-registry = PluginRegistry.with_core(
-    allowed_external_ids={"tax.vat.validate", "geo.geojson.point"}
-)
-```
+Approve each ID and pass the registry to the pipeline as shown in the
+[complete integration example](using-plugins.md#use-an-integration-plugin).
 
 Set `execution.allow_python_batch=true` for local VAT, EDIFACT and XML steps.
 Geo and VIES replay use native expressions. All plugins preserve row order,
@@ -224,5 +217,5 @@ Geo, Tax and Industry omit raw coordinate values, VAT IDs and documents from
 diagnostics even with raw-value capture enabled. XML, EDIFACT and local VAT
 events identify the source record and step through the batch error channel.
 
-[Standalone examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#p2-specialized-plugins)
+[Standalone examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#tax-geo-and-industry-plugins)
 show the pipeline, expected output and diagnostic file for each plugin.
