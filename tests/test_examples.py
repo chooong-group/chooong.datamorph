@@ -1,13 +1,28 @@
-"""Guard direct execution of the contact examples against stdlib shadowing."""
+"""Exercise runnable plugin examples in fresh interpreters."""
 
 import subprocess
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Final
 
 import pytest
 
-CONTACT: Final = Path(__file__).resolve().parents[1] / "examples" / "plugins" / "contact"
+PLUGINS: Final = Path(__file__).resolve().parents[1] / "examples" / "plugins"
+
+
+def example_output(script: str, working_directory: Path) -> str:
+    result = subprocess.run(
+        [sys.executable, "-E", str(PLUGINS / script)],
+        cwd=working_directory,
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
 
 
 @pytest.mark.parametrize(
@@ -20,15 +35,16 @@ CONTACT: Final = Path(__file__).resolve().parents[1] / "examples" / "plugins" / 
 def test_contact_example_runs_directly(
     script: str, normalized: str, code: str, tmp_path: Path
 ) -> None:
-    result = subprocess.run(
-        [sys.executable, "-E", str(CONTACT / script)],
-        cwd=tmp_path,
-        capture_output=True,
-        check=False,
-        encoding="utf-8",
-        errors="replace",
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    assert normalized in result.stdout
-    assert code in result.stdout
+    output = example_output(f"contact/{script}", tmp_path)
+    assert normalized in output
+    assert code in output
+
+
+def test_external_batch_example_runs_directly(tmp_path: Path) -> None:
+    try:
+        version("datamorph-batch-example")
+    except PackageNotFoundError:
+        pytest.skip("install the external batch fixture wheel first")
+    output = example_output("reference/python_batch/increment.py", tmp_path)
+    assert "incremented_quantity" in output
+    assert "INT64_OVERFLOW" in output

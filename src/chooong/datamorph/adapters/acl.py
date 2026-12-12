@@ -57,7 +57,17 @@ if sys.platform == "darwin":
 
 
 if sys.platform == "win32":
-    from ctypes import POINTER, Structure, WinDLL, WinError, byref, c_void_p, sizeof, string_at
+    from ctypes import (
+        POINTER,
+        Structure,
+        WinDLL,
+        WinError,
+        byref,
+        c_void_p,
+        get_last_error,
+        sizeof,
+        string_at,
+    )
     from ctypes.wintypes import BOOL, BYTE, DWORD, HLOCAL, LPCWSTR, WORD
 
     FILE_OBJECT = 1
@@ -69,10 +79,10 @@ if sys.platform == "win32":
     INHERITED_ACE = 0x10
 
     class AclSize(Structure):
-        fields_ = [("ace_count", DWORD), ("bytes_in_use", DWORD), ("bytes_free", DWORD)]
+        _fields_ = [("ace_count", DWORD), ("bytes_in_use", DWORD), ("bytes_free", DWORD)]
 
     class AceHeader(Structure):
-        fields_ = [("type", BYTE), ("flags", BYTE), ("size", WORD)]
+        _fields_ = [("type", BYTE), ("flags", BYTE), ("size", WORD)]
 
     @dataclass(frozen=True, slots=True)
     class FileSecurity:
@@ -173,12 +183,12 @@ if sys.platform == "win32":
         api = windows_security()
         info = AclSize()
         if not api.GetAclInformation(dacl, byref(info), sizeof(info), ACL_SIZE_INFORMATION):
-            raise WinError()
+            raise WinError(get_last_error())
         entries: list[bytes] = []
         for index in range(info.ace_count):
             address = c_void_p()
             if not api.GetAce(dacl, index, byref(address)):
-                raise WinError()
+                raise WinError(get_last_error())
             assert address.value is not None
             header = AceHeader.from_address(address.value)
             if freeze:
@@ -209,13 +219,13 @@ if sys.platform == "win32":
         if not api.ConvertStringSecurityDescriptorToSecurityDescriptorW(
             "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)", SDDL_REVISION, byref(descriptor), None
         ):
-            raise WinError()
+            raise WinError(get_last_error())
         try:
             present, dacl, defaulted = BOOL(), c_void_p(), BOOL()
             if not api.GetSecurityDescriptorDacl(
                 descriptor, byref(present), byref(dacl), byref(defaulted)
             ):
-                raise WinError()
+                raise WinError(get_last_error())
             apply_windows_dacl(path, dacl)
         finally:
             windows_kernel().LocalFree(descriptor)

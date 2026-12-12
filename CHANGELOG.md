@@ -98,6 +98,7 @@
 
 ### Fixed
 
+- Restore the Win32 ACL structure layout used when overwriting result and diagnostic files.
 - Preserve extended access ACLs when replacing output and diagnostic files
   on macOS and Windows. Protect staging ancestors from inherited ACLs.
 

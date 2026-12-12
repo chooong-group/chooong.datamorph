@@ -20,7 +20,10 @@ def main() -> None:
         "output": "incremented_quantity",
     }
 
-    registry = PluginRegistry.with_core(allowed_external_ids={"reference.python_batch.increment"})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={"reference.python_batch.increment"},
+        trusted_distributions={"datamorph-batch-example": "0.1.0"},
+    )
     if "reference.python_batch.increment" not in registry.plugin_ids:
         raise SystemExit("Install the external batch plugin first. See examples/README.md.")
 
