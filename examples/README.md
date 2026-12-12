@@ -6,9 +6,9 @@ when it exits.
 
 ## Standalone plugin examples
 
-Each file contains its own sample data and one plugin step. Run the file
-directly and edit its `source` or `step` to try other values. Scripts that
-reject rows also print the NDJSON diagnostics.
+Each file contains its own sample data and a runnable pipeline. Run the file
+directly and edit its input or steps to try other values. Scripts that reject
+rows also print the NDJSON diagnostics.
 
 ```bash
 uv run --frozen --no-sync python examples/plugins/money/parse.py
@@ -45,7 +45,7 @@ Install the fixture package before running the
 | `core.null.normalize` | [null/normalize.py](plugins/null/normalize.py) |
 | `core.number.parse_decimal` | [number/parse_decimal.py](plugins/number/parse_decimal.py) |
 | `core.struct.field` | [struct/field.py](plugins/struct/field.py) |
-| `core.text.concat` | [text/concat.py](plugins/text/concat.py) |
+| `core.text.concat` | [text/concat.py](plugins/text/concat.py) · [Column order and fixed text](../docs/pipelines.md#combine-text-columns) |
 | `core.text.lower` | [text/lower.py](plugins/text/lower.py) |
 | `core.text.normalize` | [text/normalize.py](plugins/text/normalize.py) |
 | `core.text.replace` | [text/replace.py](plugins/text/replace.py) |
