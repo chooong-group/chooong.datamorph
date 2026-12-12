@@ -14,16 +14,16 @@ qualification and release approval have separate evidence.
 
 | Work item | Status | Finding, changes and evidence | Remaining work |
 | --- | --- | --- | --- |
-| A01 / F01 | In progress | A failure on the second fixed-path publication can expose separate runs. `core/generation.py` and `core/engine.py` implement an opt-in POSIX commit manifest. `test_publication.py` exercises checksums, row counts, concurrent writers, ENOSPC injection and a failed final sync. | Cross-platform qualification and process/power-loss tests. |
-| A02 | In progress | A staged rename used the staging file's mode on overwrite. `core/publication.py` preserves POSIX mode, owner and group and uses `0600` for new files. `test_reject.py` exercises different umasks and existing modes. | Windows and extended ACL preservation need qualification. |
-| A03 | In progress | The original activation accepts host-local paths and relies on trusted directories. `core/filesystem.py` adds a Linux host policy for regular files and controlled trees. `test_filesystem.py` checks links, traversal, special files and changes between compile and run. | Linux qualification and adversarial filesystem testing. |
+| A01 / F01 | In progress | A failure on the second fixed-path publication can expose separate runs. `core/generation.py` and `core/engine.py` implement an opt-in POSIX commit manifest. `test_publication.py` exercises checksums, row counts, concurrent writers, ENOSPC injection, process termination and a failed final sync. | Filesystem-specific crash and power-loss qualification. |
+| A02 | In progress | A staged rename used the staging file's mode on overwrite. `core/publication.py` preserves POSIX mode, owner and group, preserves Linux POSIX access ACLs, and uses `0600` for new files. Tests exercise umask, existing modes and inherited ACLs. | Implement and qualify Windows and macOS extended ACL preservation. |
+| A03 | In progress | The original activation accepts host-local paths and relies on trusted directories. `core/filesystem.py` adds a Linux host policy for regular files and controlled trees. `test_filesystem.py` checks links, traversal, special files and changes between compile and run. | Filesystem-specific adversarial testing and qualification beyond Linux ARM64. |
 | A04 | In progress | Workspaces that survive interruption previously lacked ownership metadata. `core/workspace.py` marks and locks workspaces, supports age-based cleanup and offers a SIGTERM context. `test_workspace.py` checks SIGKILL, process ownership and retention. | Previous unmarked workspaces and unreferenced generations need operator review. Power-loss tests remain open. |
 | A05 / F02 | Open | Plugin package identity and process isolation. | Phase 2. |
 | A06 / F07 | Open | Enforce operating-system and pipeline resource budgets. | Phase 2. |
 | A07 / F06 | In progress | Raw values had a single boolean switch. `core/diagnostics.py` and `test_formats.py` add field exclusion, masking and HMAC in parser and plugin diagnostics. | Audit error paths for accidental disclosure and qualify retention. |
 | A08 | Complete | Formula-leading strings and headers were emitted verbatim. `core/spreadsheet.py` adds an opt-in text prefix, and `test_formats.py` checks every supported delimiter and typed negative numbers. The default format is unchanged. | |
-| A09 | In progress | Public error classes previously had independent roots. `core/errors.py` and the public package exports add the first shared categories. | Structured source positions, configuration and I/O translation, and CLI parity. |
-| A10 | In progress | Text field conversion previously aborted the run before the reject engine. `core/text_io.py` and `core/reject.py` preserve logical record indices and reject field violations before plugin steps. `test_formats.py` covers both text formats and structural failures. | Independent format and row accounting qualification. |
+| A09 | In progress | Public error classes previously had independent roots. `core/errors.py` adds shared categories and structured text source errors with original record positions. | Configuration, resource and I/O translation, and CLI parity. |
+| A10 | Complete | Text field conversion previously aborted the run before the reject engine. `core/text_io.py` and `core/reject.py` preserve logical record indices and reject field violations before plugin steps. Independently parsed NDJSON results and row balance assertions cover source rejects, plugin rejects and duplicate removal. Parquet uses its stored schema and pipeline rules. | New format and type combinations are tracked under A11–A13. |
 | A11 | Open | General controlled casting. | Phase 2. |
 | A12 | Open | Complete CSV and NDJSON compatibility. | Phase 2. |
 | A13 | Open | Parquet logical types and independent interoperability. | Phase 2. |
@@ -35,7 +35,7 @@ qualification and release approval have separate evidence.
 | A19 | Open | All seven public PyPI JSON endpoints returned HTTP 404 on 2026-12-12. | Project owner must secure the names. Build and qualify all release distributions in Phase 5. |
 | A20 / F09, F11 | Open | Versioned public API and compatibility contracts. | Phase 2. |
 | A21 | In progress | `email.py` shadowed the standard package for both contact scripts. `test_examples.py` runs all 89 examples directly. Branch coverage includes the six integration packages. Initial Rust tests exercise the Parquet footer reader. | Enforce per-package coverage thresholds, property tests, differential oracles, and parser fuzzing. |
-| A22 / F03 | In progress | A local `pip-audit` run against the exported lock reported no known vulnerabilities. CI adds Python and Rust lockfile auditing. The two Chrono advisories are maintenance notices in transitive Polars dependencies. | Verify the CI job and native audit, review unsafe code, and qualify secret scanning, licensing, SBOM and fuzzing. |
+| A22 / F03 | In progress | Local `pip-audit` reported no known vulnerabilities. Local `cargo audit` scanned 148 dependencies and reported two maintenance notices in transitive Polars dependencies. CI adds both lockfile audits. | Verify the CI job, review unsafe code, and qualify secret scanning, licensing, SBOM and fuzzing. |
 | A23 / F04 | In progress | Existing platform, ABI and wheel CI remains in place. Added installed-wheel examples on Linux x86-64. | Verify actual CI on the candidate commit and introduce stable performance and security gates. |
 | A24 | Open | Strict text paths need profiling and throughput improvements. | Phase 3. |
 | A25 | Open | Reject processing repeats intermediate I/O. | Phase 3. |
@@ -55,10 +55,17 @@ bytes RSS. NDJSON took 2.897 s and peaked at 128,270,336 bytes RSS.
 These are local baseline observations. Matching Linux x86-64 hardware, a
 strict direct reference path and repeat measurements remain open.
 
-The first Phase 1 implementation passed 570 Python tests, including
-89 standalone examples, and two Rust unit tests on Darwin ARM64.
-Seven Linux-only filesystem cases were skipped. The combined statement
-and branch coverage measure for Core and six integrations was 81.08%.
+The macOS ARM64 wheel passed 573 Python tests, including 89 standalone
+examples. That run skipped seven Linux-only filesystem tests. Two Rust
+unit tests passed. The preceding coverage run measured 81.08% combined
+statement and branch coverage across Core and six integrations.
+All 17 selected filesystem, publication and workspace tests passed on
+Linux ARM64 in a network-isolated container capped at one vCPU, 1 GiB RAM
+and zero swap.
+
+The additional `mypy --platform win32` check reports platform-specific POSIX
+APIs in the new filesystem code and tests. Windows runtime and filesystem
+qualification remain open.
 
 ## Advisory references
 

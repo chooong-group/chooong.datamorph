@@ -1,5 +1,6 @@
 """Process-owned publication locks and destination name checks."""
 
+import errno
 import os
 import stat
 import sys
@@ -15,15 +16,43 @@ else:
     from fcntl import LOCK_EX, flock
 
 
-def _set_publication_permissions(staged: Path, previous: os.stat_result | None) -> None:
+if sys.platform == "linux":
+
+    def _set_linux_acl(staged: Path, destination: Path | None) -> None:
+        attribute = "system.posix_acl_access"
+        acl = None
+        expected_absence = (errno.ENODATA, errno.ENOTSUP)
+        if destination is not None:
+            try:
+                acl = os.getxattr(destination, attribute, follow_symlinks=False)
+            except OSError as exc:
+                if exc.errno not in expected_absence:
+                    raise
+        if acl is not None:
+            os.setxattr(staged, attribute, acl, follow_symlinks=False)
+            return
+        try:
+            os.removexattr(staged, attribute, follow_symlinks=False)
+        except OSError as exc:
+            if exc.errno not in expected_absence:
+                raise
+
+
+def _set_publication_permissions(
+    staged: Path, previous: os.stat_result | None, destination: Path
+) -> None:
     if os.name != "posix":
         return
     if previous is None:
+        if sys.platform == "linux":
+            _set_linux_acl(staged, None)
         staged.chmod(0o600)
         return
     current = staged.stat()
     if (current.st_uid, current.st_gid) != (previous.st_uid, previous.st_gid):
         os.chown(staged, previous.st_uid, previous.st_gid)
+    if sys.platform == "linux":
+        _set_linux_acl(staged, destination)
     # A data artifact has no use for setuid, setgid or sticky bits.
     staged.chmod(stat.S_IMODE(previous.st_mode) & 0o777)
 

@@ -2,9 +2,12 @@
 
 import errno
 import os
+import signal
 from concurrent.futures import ThreadPoolExecutor
+from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
+from unittest.mock import patch
 
 import polars as pl
 import pytest
@@ -15,6 +18,7 @@ from chooong.datamorph import (
     Pipeline,
     PipelineConfig,
     PublicationDurabilityError,
+    cleanup_workspaces,
     recover_publication,
 )
 from chooong.datamorph.core import engine
@@ -73,6 +77,17 @@ def test_manifest_commits_result_errors_and_metadata(tmp_path: Path) -> None:
         recover_publication(report.manifest_file)
 
 
+def test_recovery_rejects_replaced_artifact_entry(tmp_path: Path) -> None:
+    report = _plan(tmp_path).run()
+    assert report.manifest_file is not None
+    twin = tmp_path / "same-bytes.parquet"
+    report.output_file.replace(twin)
+    report.output_file.symlink_to(twin)
+    with pytest.raises(OSError, match="result.parquet") as exc:
+        recover_publication(report.manifest_file)
+    assert exc.value.errno == errno.ELOOP
+
+
 def test_full_disk_before_commit_keeps_previous_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -108,6 +123,38 @@ def test_directory_sync_error_after_commit_preserves_visible_generation(
         plan.run()
     assert failure.value.manifest == marker
     assert recover_publication(marker).output_rows == 2
+
+
+def _interrupted_publish(parent: Path) -> None:
+    original = Path.replace
+
+    def interrupt(staged: Path, target: Path) -> Path:
+        if target == parent / "latest.json":
+            os.kill(os.getpid(), signal.SIGKILL)
+        return original(staged, target)
+
+    with patch.object(Path, "replace", interrupt):
+        _plan(parent, overwrite=True).run()
+
+
+def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path) -> None:
+    parent = tmp_path.resolve()
+    report = _plan(parent, overwrite=True).run()
+    assert report.manifest_file is not None
+    process = get_context("spawn").Process(target=_interrupted_publish, args=(parent,))
+    process.start()
+    try:
+        process.join(timeout=20)
+        assert process.exitcode == -signal.SIGKILL
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join(timeout=10)
+        process.close()
+    assert recover_publication(report.manifest_file).generation == report.output_file.parent.name
+    assert len(cleanup_workspaces(parent, min_age_seconds=0)) == 1
+    assert report.output_file.is_file()
+    assert _plan(parent, overwrite=True).run().output_file.is_file()
 
 
 def test_concurrent_generations_do_not_mix_artifacts(

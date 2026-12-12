@@ -107,7 +107,7 @@ class CsvSink(_CsvOptions):
     format: Literal[_Format.CSV]
     path: _LocalPath
     overwrite: bool = False
-    spreadsheet_safe: bool = False
+    spreadsheet_safe: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def _spreadsheet_null_marker(self) -> Self:
@@ -138,7 +138,9 @@ class _ErrorHandling(_Config):
     action: Annotated[_Action, Field(strict=False)] = _Action.ABORT
     include_raw_value: bool = False
     sink: _ErrorSink | None = None
-    raw_value_rules: Annotated[tuple[DiagnosticRule, ...], Field(strict=False)] = ()
+    raw_value_rules: tuple[DiagnosticRule, ...] = Field(
+        default=(), strict=False, exclude_if=lambda value: not value
+    )
 
     @model_validator(mode="after")
     def _reject_options(self) -> Self:
@@ -154,7 +156,9 @@ class _ErrorHandling(_Config):
 class _Execution(_Config):
     allow_python_batch: bool = False
     python_batch_size: Annotated[int, Field(ge=1, le=65_536)] = 16_384
-    scratch_directory: _LocalPath | None = None
+    scratch_directory: _LocalPath | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PublicationConfig(_Config):
@@ -173,7 +177,9 @@ class PipelineConfig(_Config):
     sink: Annotated[_SinkConfig, Field(discriminator="format")]
     error_handling: _ErrorHandling = Field(default_factory=_ErrorHandling)
     execution: _Execution = Field(default_factory=_Execution)
-    publication: PublicationConfig | None = None
+    publication: PublicationConfig | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def _unique_steps(self) -> Self:

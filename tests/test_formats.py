@@ -19,6 +19,8 @@ from chooong.datamorph import (
     Pipeline,
     PipelineAbort,
     PipelineConfig,
+    SourceErrorCode,
+    SourceRecordError,
 )
 from chooong.datamorph.core import parquet, text_io
 from chooong.datamorph.core.config import CsvSource, NdjsonSource
@@ -430,7 +432,7 @@ def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Pat
     source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
     source.write_bytes(
         b'{"masked":"private","value":"bad"}\n'
-        b'{"masked":7,"value":true}\n'
+        b'{"masked":7,"value":true,"excluded":"private literal"}\n'
         b'{"masked":"ok","value":"4"}\n'
     )
     config = PipelineConfig.model_validate(
@@ -439,16 +441,18 @@ def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Pat
             "source": {
                 "format": "ndjson",
                 "path": source,
-                "schema": _schema(("masked", "value"), ("String", "String")),
+                "schema": _schema(("masked", "value", "excluded"), ("String", "String", "Int64")),
             },
             "steps": [_CAST],
             "sink": {"format": "parquet", "path": output},
             "error_handling": {
                 "action": "reject_row",
+                "include_raw_value": True,
                 "sink": {"format": "ndjson", "path": error},
                 "raw_value_rules": [
                     {"field": "masked", "action": "mask"},
                     {"field": "value", "action": "pseudonymize", "domain": "review"},
+                    {"field": "excluded", "action": "exclude"},
                 ],
             },
         }
@@ -462,8 +466,37 @@ def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Pat
     assert [event["raw_value"] for event in events] == [
         "***",
         hmac.digest(key, prefix + b"True", "sha256").hex(),
+        None,
         hmac.digest(key, prefix + b"bad", "sha256").hex(),
     ]
+    assert b"private literal" not in error.read_bytes()
+
+
+def test_source_rejects_are_counted_separately_from_duplicate_removal(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.csv", tmp_path / "output.ndjson"
+    source.write_text("key,value\nA,1\nB,bad\nA,3\nC,4\n", encoding="utf-8")
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {
+                "format": "csv",
+                "path": source,
+                "schema": _schema(("key", "value"), ("String", "Int64")),
+            },
+            "steps": [
+                {
+                    "id": "keep_latest",
+                    "plugin": "records.deduplicate",
+                    "params": {"columns": ["key"], "keep": "last"},
+                }
+            ],
+            "sink": {"format": "ndjson", "path": output},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    report = Pipeline(config).compile().run()
+    assert report == ExecutionReport(4, 2, 1, 1, {"SOURCE_VALUE_INVALID": 1}, output, None, 1)
+    assert _read_json(output) == [{"key": "A", "value": 3}, {"key": "C", "value": 4}]
 
 
 @pytest.mark.parametrize(
@@ -500,8 +533,12 @@ def test_late_text_failure_keeps_both_targets(
         error=error,
     )
     plan = Pipeline(config).compile()
-    with pytest.raises(ComputeError, match=message):
+    with pytest.raises(SourceRecordError, match=message) as failure:
         plan.run()
+    assert isinstance(failure.value, ComputeError)
+    assert failure.value.code is SourceErrorCode.STRUCTURE_INVALID
+    assert failure.value.record_index == 8200
+    assert failure.value.field is None
     assert output.read_bytes() == b"old result"
     assert error.read_bytes() == b"old diagnostics"
     assert set(tmp_path.iterdir()) == {source, output, error}
@@ -701,8 +738,12 @@ def test_typed_text_input_rejects_lossy_conversion(tmp_path: Path, dtype: str, v
         {"format": "ndjson", "path": source, "schema": _schema(("value",), (dtype,))},
         {"format": "parquet", "path": output},
     )
-    with pytest.raises(ComputeError, match=r"record 1, column 'value' \("):
+    with pytest.raises(SourceRecordError, match=r"record 1, column 'value' \(") as failure:
         Pipeline(config).compile().run()
+    assert failure.value.code is SourceErrorCode.VALUE_INVALID
+    assert failure.value.record_index == 0
+    assert failure.value.field == "value"
+    assert isinstance(failure.value.__cause__, ComputeError)
     assert not output.exists()
 
 

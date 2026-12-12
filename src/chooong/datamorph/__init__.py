@@ -17,6 +17,8 @@ from chooong.datamorph.core.errors import (
     SchemaError,
     SourceChangedError,
     SourceError,
+    SourceErrorCode,
+    SourceRecordError,
 )
 from chooong.datamorph.core.filesystem import FileSystemPolicy, PathPolicyError
 from chooong.datamorph.core.generation import (
@@ -49,6 +51,8 @@ __all__ = [
     "SchemaError",
     "SourceChangedError",
     "SourceError",
+    "SourceErrorCode",
+    "SourceRecordError",
     "cancel_on_sigterm",
     "cleanup_workspaces",
     "recover_publication",

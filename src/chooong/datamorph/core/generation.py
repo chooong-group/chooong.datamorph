@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from io import BufferedReader
 from pathlib import Path
 from typing import Annotated, Literal, Self
@@ -118,25 +120,42 @@ def _write_manifest(path: Path, manifest: PublicationManifest) -> None:
         os.fsync(file.fileno())
 
 
-def _verify_artifact(parent: Path, artifact: PublicationArtifact) -> None:
-    path = parent / artifact.name
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError("committed artifact must be a regular file")
-    with path.open("rb") as file:
+@contextmanager
+def _read_regular(parent: int, name: str) -> Iterator[BufferedReader]:
+    # O_NONBLOCK prevents waiting on a FIFO before descriptor validation.
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("publication files must be regular files")
+        with os.fdopen(fd, "rb", closefd=False) as file:
+            yield file
+    finally:
+        os.close(fd)
+
+
+def _verify_artifact(parent: int, artifact: PublicationArtifact) -> None:
+    with _read_regular(parent, artifact.name) as file:
         if _artifact(file, artifact.name) != artifact:
             raise ValueError(f"committed artifact {artifact.name!r} failed integrity verification")
 
 
 def recover_publication(manifest: Path) -> PublicationManifest:
     """Read the visible commit and verify its files against the recorded checksums."""
-    if not stat.S_ISREG(manifest.lstat().st_mode):
-        raise ValueError("publication manifest must be a regular file")
-    record = PublicationManifest.model_validate_json(manifest.read_bytes())
-    generation = manifest.parent / record.generation
-    if not stat.S_ISDIR(generation.lstat().st_mode):
-        raise ValueError("committed generation must be a directory")
-    _verify_artifact(generation, record.output)
-    if record.errors is not None:
-        _verify_artifact(generation, record.errors)
+    if os.name != "posix":
+        raise ValueError("generation recovery requires POSIX file descriptors")
+    parent = os.open(manifest.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with _read_regular(parent, manifest.name) as file:
+            record = PublicationManifest.model_validate_json(file.read())
+        generation = os.open(
+            record.generation, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
+        )
+        try:
+            _verify_artifact(generation, record.output)
+            if record.errors is not None:
+                _verify_artifact(generation, record.errors)
+        finally:
+            os.close(generation)
+    finally:
+        os.close(parent)
     return record

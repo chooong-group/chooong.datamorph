@@ -5,7 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from itertools import count
@@ -37,6 +37,7 @@ from chooong.datamorph.core.errors import (
     SchemaError,
     SourceChangedError,
     SourceError,
+    SourceRecordError,
 )
 from chooong.datamorph.core.filesystem import FileSystemPolicy, _PathScope
 from chooong.datamorph.core.generation import (
@@ -77,7 +78,12 @@ from chooong.datamorph.core.reject import (
     _write_parquet,
 )
 from chooong.datamorph.core.schema import _check_parquet_type
-from chooong.datamorph.core.text_io import _check_text_schema, _text_reader, _write_text
+from chooong.datamorph.core.text_io import (
+    _check_text_schema,
+    _text_reader,
+    _TextReader,
+    _write_text,
+)
 from chooong.datamorph.core.workspace import _hold_workspace
 from chooong.datamorph.plugins.columns.projection import _ResolvedColumns
 from chooong.datamorph.plugins.records import _Mark, _Remove, _ResolvedRecords
@@ -195,10 +201,10 @@ class _Destination:
                 )
         if durable:
             with staged.open("rb") as file:
-                _set_publication_permissions(staged, current)
+                _set_publication_permissions(staged, current, self.path)
                 os.fsync(file.fileno())
         else:
-            _set_publication_permissions(staged, current)
+            _set_publication_permissions(staged, current, self.path)
         if not self.overwrite or expected is None:
             # A free name always uses no-clobber, even if overwrite was enabled.
             os.link(staged, self.path)
@@ -248,6 +254,7 @@ class ExecutionPlan:
     _manifest: _Destination | None = field(repr=False)
     _scope: _PathScope | None = field(repr=False)
     _scratch: Path | None = field(repr=False)
+    _text: _TextExecution | None = field(repr=False)
 
     def explain(self) -> str:
         """Describe the planned execution without running a sink."""
@@ -289,6 +296,23 @@ class ExecutionPlan:
 
     def run(self) -> ExecutionReport:
         """Stream to a private file and publish only after validation succeeds."""
+        if self._text is None:
+            return self._run()
+        source_error: SourceRecordError | None = None
+
+        def capture(failure: SourceRecordError) -> None:
+            nonlocal source_error
+            source_error = failure
+
+        execution = self._text.bind(self, capture)
+        try:
+            return execution._run()
+        except PolarsError as cause:
+            if source_error is not None and source_error is not cause:
+                raise source_error from cause
+            raise
+
+    def _run(self) -> ExecutionReport:
         output = _Destination(self.output_file, self.overwrite)
         self._check_source()
         if self._manifest is not None:
@@ -561,7 +585,7 @@ def _internal_names(reserved: set[str]) -> Iterator[str]:
 def _project_output(
     frame: pl.LazyFrame,
     columns: list[str],
-    issues: list[_BoundIssue],
+    issues: Sequence[_BoundIssue],
     key: str | None,
 ) -> pl.LazyFrame:
     output = cs.by_name(*columns)
@@ -582,6 +606,30 @@ def _project_output(
         pl.lit(0, dtype=pl.UInt64),
     )
     return frame.select(output, code.alias(key))
+
+
+def _index_source(frame: pl.LazyFrame, index: str) -> pl.LazyFrame:
+    return frame.with_row_index(index).with_columns(pl.col(index).cast(pl.UInt64))
+
+
+@dataclass(frozen=True, slots=True)
+class _TextExecution:
+    reader: _TextReader
+    steps: tuple[_CompiledStep, ...]
+
+    def bind(
+        self, plan: ExecutionPlan, report_error: Callable[[SourceRecordError], None]
+    ) -> ExecutionPlan:
+        # A new source callback per run communicates typed read errors across
+        # the Python/Polars boundary without shared mutable state or rescanning.
+        frame = self.reader.scan(report_error)
+        if plan._reject is not None:
+            reject = replace(plan._reject, source=_index_source(frame, plan._reject.index))
+            return replace(plan, _reject=reject)
+        for step in self.steps:
+            frame = step.apply(frame)
+        checked = _project_output(frame, list(plan._schema), plan._issues, plan._validation_key)
+        return replace(plan, _checked=checked)
 
 
 def _compile_expression(
@@ -745,16 +793,14 @@ class Pipeline:
         source_step: _CompiledSource | None = None
         if reader is not None and settings.action is _Action.REJECT_ROW:
             source_step = reader.bind_rejections(names, diagnostics)
-            frame = replace(reader, issues=source_step.issues).scan()
-        indexed_source = frame
-        if reject_index is not None:
-            indexed_source = frame.with_row_index(reject_index).with_columns(
-                pl.col(reject_index).cast(pl.UInt64)
-            )
-        if source_step is not None:
-            frame = _Checkpoint(indexed_source, source_step.issues).valid()
-        else:
-            frame = indexed_source
+            reader = replace(reader, issues=source_step.issues)
+            frame = reader.scan()
+        indexed_source = _index_source(frame, reject_index) if reject_index is not None else frame
+        frame = (
+            _Checkpoint(indexed_source, source_step.issues).valid()
+            if source_step is not None
+            else indexed_source
+        )
         compiled_steps, frame, schema = _compile_steps(
             frame,
             schema,
@@ -794,6 +840,7 @@ class Pipeline:
             self.config.execution.scratch_directory.resolve()
             if self.config.execution.scratch_directory is not None
             else None,
+            _TextExecution(reader, compiled_steps) if reader is not None else None,
         )
         plan._check_source()
         return plan

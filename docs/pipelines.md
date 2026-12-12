@@ -70,7 +70,8 @@ removed on failure, and an existing destination remains intact.
 
 On POSIX, new results and diagnostic files publish with mode `0600`.
 Overwrites preserve the destination's owner, group and read, write and execute
-permissions. Windows output access is governed by the destination and staging
+permissions. Linux also preserves POSIX access ACLs on supported filesystems.
+Windows output access is governed by the destination and staging
 directory ACLs. Use an access-controlled output directory for sensitive runs.
 
 For CSV intended for spreadsheets, set `"spreadsheet_safe": true` in the
@@ -116,6 +117,11 @@ Structural input failures, including malformed JSON, broken CSV quoting and
 incorrect CSV field counts, abort the run. Parquet carries its schema with
 the data. Rules in pipeline steps can reject Parquet rows and a corrupt
 Parquet source aborts the run.
+
+A text source that aborts a run raises `SourceRecordError`. Its `code`
+distinguishes malformed records (`SOURCE_STRUCTURE_INVALID`) from invalid
+field values (`SOURCE_VALUE_INVALID`). When available, `record_index` is
+the zero-based source record position and `field` identifies the column.
 
 Diagnostic values are disabled by default. Within `error_handling`,
 `raw_value_rules` sets per-field actions `exclude`, `mask`, or

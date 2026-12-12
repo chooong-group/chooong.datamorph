@@ -17,6 +17,7 @@ from polars.io.plugins import register_io_source
 
 from chooong.datamorph.core.config import CsvSink, CsvSource, _TextSinkConfig, _TextSourceConfig
 from chooong.datamorph.core.diagnostics import _DiagnosticPolicy
+from chooong.datamorph.core.errors import SourceErrorCode, SourceRecordError
 from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
 from chooong.datamorph.core.plugin_api import IssueRule
 from chooong.datamorph.core.reject import _BoundIssue, _CompiledSource
@@ -165,10 +166,18 @@ def _read_csv(path: Path, source: CsvSource) -> Iterator[_TextRecord]:
                     lines.record_bytes,
                 )
     except UnicodeDecodeError:
-        raise ValueError(f"CSV source {path}: invalid UTF-8") from None
+        raise SourceRecordError(
+            SourceErrorCode.STRUCTURE_INVALID,
+            f"CSV source {path}: invalid UTF-8",
+            record - 1 if record else None,
+        ) from None
     except ValueError as exc:
         location = f"record {record}" if record else "header"
-        raise ValueError(f"CSV {location}: {exc}") from None
+        raise SourceRecordError(
+            SourceErrorCode.STRUCTURE_INVALID,
+            f"CSV {location}: {exc}",
+            record - 1 if record else None,
+        ) from None
 
 
 def _json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -210,9 +219,15 @@ def _read_ndjson(path: Path, columns: tuple[_Column, ...]) -> Iterator[_TextReco
                     raise ValueError("unknown key")
                 yield _TextRecord([value.get(column.name) for column in columns], len(line))
             except UnicodeDecodeError:
-                raise ValueError(f"NDJSON record {record}: invalid UTF-8") from None
+                raise SourceRecordError(
+                    SourceErrorCode.STRUCTURE_INVALID,
+                    f"NDJSON record {record}: invalid UTF-8",
+                    record - 1,
+                ) from None
             except (ValueError, RecursionError) as exc:
-                raise ValueError(f"NDJSON record {record}: {exc}") from None
+                raise SourceRecordError(
+                    SourceErrorCode.STRUCTURE_INVALID, f"NDJSON record {record}: {exc}", record - 1
+                ) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,10 +237,25 @@ class _TextReader:
     columns: tuple[_Column, ...]
     issues: tuple[_BoundIssue, ...] = ()
 
-    def scan(self) -> pl.LazyFrame:
+    def scan(self, report_error: Callable[[SourceRecordError], None] | None = None) -> pl.LazyFrame:
         schema = {column.name: column.dtype for column in self.columns}
         schema.update(self._issue_schema())
-        return register_io_source(self.batches, schema=schema, validate_schema=True)
+        if report_error is None:
+            return register_io_source(self.batches, schema=schema, validate_schema=True)
+
+        def guarded_batches(
+            with_columns: list[str] | None,
+            predicate: pl.Expr | None,
+            n_rows: int | None,
+            batch_size: int | None,
+        ) -> Iterator[pl.DataFrame]:
+            try:
+                yield from self.batches(with_columns, predicate, n_rows, batch_size)
+            except SourceRecordError as exc:
+                report_error(exc)
+                raise
+
+        return register_io_source(guarded_batches, schema=schema, validate_schema=True)
 
     def _issue_schema(self) -> dict[str, type[pl.DataType]]:
         return {
@@ -247,7 +277,7 @@ class _TextReader:
                     f"source.{self.source.format}",
                     IssueRule(
                         pl.col(flag),
-                        "SOURCE_VALUE_INVALID",
+                        SourceErrorCode.VALUE_INVALID,
                         f"value does not match the declared {column.dtype} type",
                         column.name,
                     ),
@@ -263,9 +293,12 @@ class _TextReader:
             try:
                 row.append(column.parse(value, csv=csv))
             except ValueError as exc:
-                raise ValueError(
+                raise SourceRecordError(
+                    SourceErrorCode.VALUE_INVALID,
                     f"{self.source.format.label} record {index}, column {column.name!r} "
-                    f"({column.dtype}): {exc}"
+                    f"({column.dtype}): {exc}",
+                    index - 1,
+                    column.name,
                 ) from None
         return row
 
