@@ -1031,3 +1031,37 @@ def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Pat
     assert error.value.code is SourceErrorCode.RESOURCE_LIMIT
     assert error.value.record_index == 1
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("format", "content"),
+    [
+        ("csv", 'id,value\r\n1,plain\r\n2,"line\r\n""two"""\r\n3,\r\n'),
+        (
+            "ndjson",
+            '{"id":1,"value":"plain"}\n{"value":"line\\r\\n\\"two\\"","id":2}\n'
+            '{"id":3,"value":""}\n',
+        ),
+    ],
+)
+def test_text_reader_preserves_rows_across_parser_handoff(
+    tmp_path: Path, format: str, content: str
+) -> None:
+    source, output = tmp_path / "input", tmp_path / "output.ndjson"
+    source.write_bytes(content.encode())
+    config = make_config(
+        {
+            "format": format,
+            "path": source,
+            "schema": output_schema(("id", "value"), ("UInt64", "String")),
+            "max_rows": 3,
+        },
+        {"format": "ndjson", "path": output},
+    )
+    report = Pipeline(config).compile().run()
+    assert report.input_rows == report.output_rows == 3
+    assert read_json(output) == [
+        {"id": 1, "value": "plain"},
+        {"id": 2, "value": 'line\r\n"two"'},
+        {"id": 3, "value": ""},
+    ]

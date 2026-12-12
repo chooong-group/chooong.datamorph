@@ -77,6 +77,8 @@
 
 ### Changed
 
+- Decode flat UTF-8 CSV and NDJSON batches with Rust and transfer them to
+  Polars through Arrow. The general reader handles other records and types.
 - Reuse the strict JSON decoder across text batches and check NDJSON sink
   chunks in bulk when their size fits the record limit.
 - Split text-source reject checkpoints into valid rows and the columns needed

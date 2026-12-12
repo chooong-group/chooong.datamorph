@@ -854,6 +854,12 @@ step. The diagnostic sink preserves step order, then source record order,
 then rule declaration order. Budget for adjacent checkpoints, reject
 partitions, diagnostic fragments, staged outputs and existing destinations.
 Text-reader batches contain up to 8,192 records and 16 MiB of encoded input.
+Flat UTF-8 input with String, Int64 and UInt64 columns can use the native
+decoder, which sends decoded batches to Polars through Arrow. It handles
+simple CSV fields and NDJSON objects whose keys follow the declared order.
+The general reader resumes at the first record outside that grammar and
+applies the same validation, including for multiline fields, escaped content
+and out-of-order keys.
 Parquet results and checkpoints from text sources size each row group using
 estimated in-memory width, with targets of 16 MiB and 8,192 rows. A wider
 individual row receives its own group.

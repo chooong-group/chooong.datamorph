@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 
 mod expression;
 mod parquet;
+mod text;
 
 /// Return Persian New Year boundaries as Polars Date physical values.
 #[pyfunction]
@@ -30,5 +31,6 @@ fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
-    module.add_class::<parquet::ParquetParts>()
+    module.add_class::<parquet::ParquetParts>()?;
+    module.add_class::<text::FlatTextReader>()
 }
