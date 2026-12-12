@@ -1,0 +1,22 @@
+[build-system]
+requires = ["uv_build==0.11.21"]
+build-backend = "uv_build"
+
+[project]
+name = "chooong.datamorph-insurance"
+version = "0.1.0"
+description = "Insurance policy and claims data plugins for DataMorph"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["chooong.datamorph==0.1.0", "polars>=1.44,<2", "pydantic>=2.12,<3"]
+
+[project.entry-points."chooong.datamorph.plugins"]
+"insurance.policy.id.normalize" = "chooong.datamorph_insurance.policy:NORMALIZE_ID"
+"insurance.policy.period.validate" = "chooong.datamorph_insurance.policy:VALIDATE_PERIOD"
+"insurance.policy.lookup" = "chooong.datamorph_insurance.policy:LOOKUP"
+"insurance.claim.dates.validate" = "chooong.datamorph_insurance.policy:VALIDATE_CLAIM_DATES"
+
+[tool.uv.build-backend]
+module-name = "chooong.datamorph_insurance"

@@ -146,7 +146,15 @@ docstring-code-format = true
 python_version = "3.12"
 strict = true
 warn_unreachable = true
-mypy_path = "src, integrations/banking-commerce/src, integrations/tax-geo-industry/src, integrations/finance/src"
+mypy_path = [
+    "src",
+    "integrations/banking-commerce/src",
+    "integrations/finance/src",
+    "integrations/tax-geo-industry/src",
+    "integrations/insurance/src",
+    "integrations/automotive/src",
+    "integrations/electronics/src",
+]
 explicit_package_bases = true
 
 [tool.pytest.ini_options]

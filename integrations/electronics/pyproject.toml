@@ -1,0 +1,23 @@
+[build-system]
+requires = ["uv_build==0.11.21"]
+build-backend = "uv_build"
+
+[project]
+name = "chooong.datamorph-electronics"
+version = "0.1.0"
+description = "Electronics inventory and declaration metadata plugins for DataMorph"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = ["chooong.datamorph==0.1.0", "polars>=1.44,<2", "pydantic>=2.12,<3"]
+
+[project.entry-points."chooong.datamorph.plugins"]
+"electronics.mpn.normalize" = "chooong.datamorph_electronics.catalog:NORMALIZE_MPN"
+"electronics.bom.lookup" = "chooong.datamorph_electronics.catalog:LOOKUP_BOM"
+"electronics.component_value.parse" = "chooong.datamorph_electronics.component:PARSE_VALUE"
+"electronics.package.normalize" = "chooong.datamorph_electronics.catalog:NORMALIZE_PACKAGE"
+"electronics.declaration.validate_metadata" = "chooong.datamorph_electronics.catalog:VALIDATE_DECLARATION_METADATA"
+
+[tool.uv.build-backend]
+module-name = "chooong.datamorph_electronics"
