@@ -271,8 +271,8 @@ def test_source_callback_validates_before_projection_and_filter(
     batches = reader.batches(["text", "when"], pl.col("id") > 0, None, 1)
     first, second, filtered = (next(batches) for _ in range(3))
     assert first.columns == ["text", "when"]
-    assert first.row(0)[0] == CELLS[0]
-    assert second.row(0)[0] == ""
+    assert first["text"].item() == CELLS[0]
+    assert second["text"].item() == ""
     assert filtered.is_empty()
     with pytest.raises(ValueError, match=r"record 4, column 'active' \(Boolean\)"):
         next(batches)
