@@ -68,102 +68,6 @@ If a strict cast fails, `run()` raises `PipelineAbort` with attributes
 schema and plugin failures surface as technical exceptions. The staged file is
 removed on failure, and an existing destination remains intact.
 
-On POSIX, new results and diagnostic files publish with mode `0600`.
-Overwrites preserve the destination's owner, group and read, write and execute
-permissions. Linux also preserves POSIX access ACLs on supported filesystems.
-On macOS, DataMorph removes inherited ACLs from staging and preserves an
-overwritten file's extended ACL. On Windows, the private staging directory
-grants access to the owner and SYSTEM. Overwrites preserve the destination's
-owner and discretionary access entries. DataMorph protects the copied ACL
-against inheritance from staging. Future inheritance changes in the
-destination directory therefore require updating overwritten files explicitly.
-Use filesystems that support the platform's ACLs for sensitive runs.
-
-For CSV intended for spreadsheets, set `"spreadsheet_safe": true` in the
-sink. DataMorph adds the literal prefix `text: ` to formula-leading headers
-and string values and to text starting with relevant control characters. The
-prefix is part of the exported value. Typed negative numbers retain their
-original representation. The default `false` preserves data for interchange.
-The option applies to DataMorph's export. Use the same export settings when
-regenerating a spreadsheet CSV.
-See [OWASP's CSV injection guidance](https://community.owasp.org/attacks/CSV_Injection).
-
-## Publishing complete generations
-
-On local POSIX filesystems that support directory sync and directory locking,
-set `"publication": {"manifest": "latest.json", "overwrite": true}` for
-consumers that need the result and diagnostic file from the same run. Keep
-the manifest and both configured sink paths in one existing directory.
-The sink basenames become filenames inside each generation. The manifest's
-`overwrite` setting governs replacement of the current commit.
-
-Read the manifest once per generation. `recover_publication(Path("latest.json"))`
-validates its schema, row counts, file sizes and SHA-256 digests. The returned
-`generation` is a directory relative to the manifest. `ExecutionReport`
-contains the actual artifact paths and the manifest path.
-
-DataMorph syncs the files and generation directory before making the manifest
-visible. If the last directory sync fails, `PublicationDurabilityError` exposes
-the visible manifest path for verification. A failure before commit leaves
-the previous manifest in place. A failed or interrupted run can leave an
-unreferenced generation. Committed generations remain available across later
-runs so a reader can finish reading an older snapshot. Run the pipeline again
-to recover from an interrupted write.
-
-With the default fixed paths, the engine publishes each file independently.
-If the result publishes and the error sink subsequently fails, the caller
-receives `PartialPublicationError`.
-
-With `reject_row`, a CSV or NDJSON record with fields that violate the
-declared schema goes to the error channel before pipeline steps run. Each
-invalid field produces a `SOURCE_VALUE_INVALID` event at the original
-zero-based record index. The engine counts each rejected record once.
-Structural input failures, including malformed JSON, broken CSV quoting and
-incorrect CSV field counts, abort the run. Parquet carries its schema with
-the data. Rules in pipeline steps can reject Parquet rows and a corrupt
-Parquet source aborts the run.
-
-A text source that aborts a run raises `SourceRecordError`. Its `code`
-distinguishes malformed records (`SOURCE_STRUCTURE_INVALID`) from invalid
-field values (`SOURCE_VALUE_INVALID`). When available, `record_index` is
-the zero-based source record position and `field` identifies the column.
-
-Diagnostic values are disabled by default. Within `error_handling`,
-`raw_value_rules` sets per-field actions `exclude`, `mask`, or
-`pseudonymize`. A rule overrides `include_raw_value` for its field.
-Masking writes `***`. Pseudonymization uses HMAC-SHA-256 over the
-domain, field name and the rejected value's textual representation.
-Set a distinct `domain` for each purpose and supply a key of at least
-32 bytes to `Pipeline(diagnostic_key=...)` from your runtime secret store.
-The same domain, field and key give stable identifiers. Rotate by
-supplying a new key and track its version outside pipeline JSON.
-Treat the resulting identifiers as pseudonymous personal data and apply
-the same access and retention controls as for the diagnostic file.
-
-## Filesystem policy and temporary data
-
-Linux hosts can pass a `FileSystemPolicy` to `Pipeline`. Give it explicit
-absolute source, output and scratch roots. The engine rejects paths outside
-the configured roots, parent traversal, symlinks, hardlinks and special
-files. Files and directory trees must be under the control of the service
-UID or root. Use service-owned directories with trusted mount and ACL
-settings. Processes acting as the service UID, the system administrator,
-and in-process plugins share the host's authority. Apply OS isolation
-before accepting plugin code from another trust domain.
-
-`execution.scratch_directory` puts intermediate reject checkpoints and
-diagnostic fragments in an existing scratch directory. Final artifacts
-still stage beside their destination. For encrypted scratch, provide a
-directory on an encrypted volume. Final staging then requires the same
-protection in the output directory.
-
-On POSIX, `cleanup_workspaces(Path(...), min_age_seconds=86400)` removes old,
-marked workspaces of the current service UID whose writer lock is free.
-Pass each configured output or scratch parent to clean it. Unmarked
-directories and published generations require separate operator review.
-A host can wrap a run in `cancel_on_sigterm()` in its main thread to trigger
-normal cleanup at the next Python signal checkpoint.
-
 The default registry includes Core transformations, bundled
 [standard plugins](standard-plugins.md) and the Rust reference expression.
 The [installation guide](installation.md#what-each-package-contains) lists
@@ -692,6 +596,10 @@ marker, the run fails with the column and type. Choose a marker outside the
 result's value domain. A zero-byte or header-only source with an explicit
 schema has zero rows.
 
+For spreadsheet exports, set `spreadsheet_safe: true` on the CSV sink.
+It prefixes formula-like headers and string values with `text: `.
+The prefix becomes part of the CSV value. Typed numbers keep their spelling.
+
 ### NDJSON
 
 NDJSON uses UTF-8 and one JSON object per line. Input accepts LF or CRLF and
@@ -727,10 +635,10 @@ named time zone and unit in the read schema to restore that type.
 
 The text formats carry scalar values. Unsupported types, including floats,
 nested fields and timezone-naive timestamps, are rejected with the column
-and type. Wrong types and out-of-range values in a text source are technical
-errors, as are invalid UTF-8 and malformed records. They stop the run in
-both error modes. To let a plugin reject a value such as `12x`, declare its
-source field as `String`.
+and type. Invalid UTF-8 and malformed records abort the run. Field values
+that violate the declared schema raise `SourceRecordError` in `abort` mode.
+In `reject_row` mode, each invalid field emits `SOURCE_VALUE_INVALID` and
+the record is removed before the first step.
 
 ### DataSift exports
 
@@ -797,9 +705,15 @@ full schema.
 the engine reads the plugin's `raw_value` expression on the input to that step,
 casts it to String and keeps its first 256 Unicode code points (at most
 1,024 UTF-8 bytes before serialization). A rule without a raw expression or
-with a null raw expression result produces `null`. The built-in strict cast
-and validators supply their input value. The error file is created with mode
-`0600` on POSIX.
+with a null raw expression result produces `null`.
+
+Set `error_handling.raw_value_rules` to override the default for specific
+fields. Each rule has a `field` and an `action` of `exclude`, `mask`, or
+`pseudonymize`. Masking writes `***`. Pseudonymization requires a `domain`
+and a key of at least 32 bytes supplied as `Pipeline(diagnostic_key=...)`.
+Use a separate domain per purpose and track key versions outside the pipeline
+configuration. Retain diagnostics only while consumers need them. Protect
+pseudonyms with the same access controls as the original data.
 
 ### Target publication
 
@@ -825,6 +739,40 @@ If the error file fails to publish, `PartialPublicationError` provides
 `output_file` for the published result and `error_file` for the attempted
 destination. Its cause is the publication error. The engine leaves the
 published result and any competing artifact in place.
+
+New POSIX files use mode `0600`. Overwrites preserve the owner, group, mode
+and supported Linux or macOS ACLs. On Windows, new files are accessible to
+the owner and SYSTEM. Overwrites preserve the owner and ordered access entries
+as an explicit ACL, so future inheritance changes require updating the file.
+
+### Publishing complete generations
+
+Set `"publication": {"manifest": "latest.json", "overwrite": true}` on a
+local POSIX filesystem that supports directory sync and locking. Configure
+the result, error sink and manifest in the same directory. The sink filenames
+are used inside each generation directory. Read the manifest once per run.
+`recover_publication(Path("latest.json"))` checks the manifest, file sizes and
+SHA-256 digests. The execution report gives the artifact and manifest paths.
+
+The manifest is the commit point. If the last directory sync fails,
+`PublicationDurabilityError` gives the visible manifest path for verification.
+An interrupted write can leave an unreferenced generation. Retain old
+generations until their readers finish. Rerun the pipeline after an interruption.
+
+### Restricted paths and scratch files
+
+On Linux, pass `FileSystemPolicy(source_roots, output_roots, scratch_roots)`
+to `Pipeline`. Use absolute roots with trusted writers. The policy rejects
+paths outside those roots, parent traversal, symlinks, hardlinks and special
+files. Processes running under the service UID share its filesystem access.
+
+Set `execution.scratch_directory` to move intermediate checkpoints and
+diagnostic fragments. Final staging stays beside the output. Use encrypted
+volumes for both directories when temporary data must be encrypted.
+`cleanup_workspaces(parent, min_age_seconds=86400)` removes old, inactive
+workspaces owned by the caller on POSIX. Call it for each staging parent.
+Wrap the run in `cancel_on_sigterm()` in the main thread to run normal cleanup
+when the host signals termination.
 
 ## Row counts and large inputs
 

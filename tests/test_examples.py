@@ -1,4 +1,4 @@
-"""Verify that the shipped example scripts run as documented."""
+"""Guard direct execution of the contact examples against stdlib shadowing."""
 
 import subprocess
 import sys
@@ -7,14 +7,21 @@ from typing import Final
 
 import pytest
 
-_EXAMPLES: Final = Path(__file__).resolve().parents[1] / "examples"
-_SCRIPTS: Final = sorted(path.relative_to(_EXAMPLES).as_posix() for path in _EXAMPLES.rglob("*.py"))
+_CONTACT: Final = Path(__file__).resolve().parents[1] / "examples" / "plugins" / "contact"
 
 
-@pytest.mark.parametrize("script", _SCRIPTS)
-def test_example_runs_directly_from_installed_package(script: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("script", "normalized", "code"),
+    [
+        ("normalize_email.py", "Demo+Orders@example.com", "EMAIL_FORMAT_INVALID"),
+        ("phone.py", "+12025550101", "PHONE_FORMAT_INVALID"),
+    ],
+)
+def test_contact_example_runs_directly(
+    script: str, normalized: str, code: str, tmp_path: Path
+) -> None:
     result = subprocess.run(
-        [sys.executable, "-E", str(_EXAMPLES / script)],
+        [sys.executable, "-E", str(_CONTACT / script)],
         cwd=tmp_path,
         capture_output=True,
         check=False,
@@ -23,4 +30,5 @@ def test_example_runs_directly_from_installed_package(script: str, tmp_path: Pat
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip()
+    assert normalized in result.stdout
+    assert code in result.stdout

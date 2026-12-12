@@ -65,4 +65,3 @@ nav:
   - Development:
       - Contributing: https://github.com/chooong-group/chooong.datamorph/blob/main/CONTRIBUTING.md
       - Benchmarks: benchmarks.md
-      - Audit remediation: audit-remediation.md
