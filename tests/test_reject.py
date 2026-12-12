@@ -358,6 +358,26 @@ def test_error_target_occupied_before_staging(
     assert not output.exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+@pytest.mark.parametrize("umask", [0o000, 0o077])
+@pytest.mark.parametrize("existing", [False, True])
+def test_publication_permissions(tmp_path: Path, umask: int, existing: bool) -> None:
+    source, output, error = (
+        tmp_path / name for name in ("in.parquet", "out.parquet", "err.ndjson")
+    )
+    _input(source, [0, 1])
+    if existing:
+        output.touch(mode=0o600)
+        error.touch(mode=0o400)
+    previous = os.umask(umask)
+    try:
+        _pipeline(source, output, error, overwrite=existing).compile().run()
+    finally:
+        os.umask(previous)
+    assert output.stat().st_mode & 0o777 == 0o600
+    assert error.stat().st_mode & 0o777 == (0o400 if existing else 0o600)
+
+
 def test_error_writer_failure_leaves_existing_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -425,9 +445,12 @@ def test_concurrent_overwrites_do_not_replace_another_runs_artifacts(
     ready = Barrier(2)
 
     def wait_before_publish(
-        execution: ExecutionPlan, staged: Path, diagnostics: _Diagnostics | None
+        execution: ExecutionPlan,
+        staged: Path,
+        diagnostics: _Diagnostics | None,
+        scratch: Path | None,
     ) -> ExecutionReport:
-        report = write(execution, staged, diagnostics)
+        report = write(execution, staged, diagnostics, scratch)
         ready.wait(timeout=10)
         return report
 

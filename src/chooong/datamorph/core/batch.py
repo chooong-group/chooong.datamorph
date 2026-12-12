@@ -6,6 +6,7 @@ from typing import Final
 import polars as pl
 import polars.selectors as cs
 
+from chooong.datamorph.core.errors import ErrorContext, ErrorOperation
 from chooong.datamorph.core.plugin_api import (
     BatchInput,
     BatchResult,
@@ -72,7 +73,12 @@ class _BatchAdapter:
                 )
 
     def _error(self, message: str) -> PluginExecutionError:
-        return PluginExecutionError(f"{_context(self.step.id, self.step.plugin)}: {message}")
+        return PluginExecutionError(
+            f"{_context(self.step.id, self.step.plugin)}: {message}",
+            context=ErrorContext(
+                ErrorOperation.RUN, step_id=self.step.id, plugin_id=self.step.plugin
+            ),
+        )
 
 
 def _build_batch(

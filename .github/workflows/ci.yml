@@ -10,6 +10,24 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
+  dependency-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tooling
+      - name: Audit locked Python dependencies
+        run: |
+          uv export --locked --format requirements-txt --all-extras --all-groups \
+            --no-emit-project --no-hashes > "$RUNNER_TEMP/audit-requirements.txt"
+          uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
+            --no-deps --requirement "$RUNNER_TEMP/audit-requirements.txt"
+      - name: Audit the Rust lockfile
+        run: |
+          cargo install cargo-audit --version 0.22.1 --locked --root "$RUNNER_TEMP/rustsec"
+          "$RUNNER_TEMP/rustsec/bin/cargo-audit" audit --file datamorph-core/Cargo.lock
   quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -33,7 +51,12 @@ jobs:
       - run: uv run --frozen --no-sync pytest --cov --cov-report=term-missing
       - run: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
       - run: cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
-      - run: cargo test --manifest-path datamorph-core/Cargo.toml --locked
+      - name: Run Rust tests with the configured Python runtime
+        run: |
+          python_libdir=$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
+          LD_LIBRARY_PATH="$python_libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+            PYO3_PYTHON="$PWD/.venv/bin/python" \
+            cargo test --manifest-path datamorph-core/Cargo.toml --locked
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
   wheel:
@@ -114,7 +137,17 @@ jobs:
                 "$test_dir/test_p0_completion.py" "$test_dir/test_standard_plugins.py" \
                 "$test_dir/test_specialized_plugins.py" "$test_dir/test_finance_plugins.py" \
                 "$test_dir/test_p2_extensions.py" "$test_dir/test_domain_plugin_packs.py")
+            if [ "$index" = 32 ] && [ "$RUST_TARGET" = x86_64-unknown-linux-gnu ]; then
+              (cd "$RUNNER_TEMP" && POLARS_MAX_THREADS=4 "$test_python" -I -m pytest -q "$test_dir/test_examples.py")
+            fi
           done
+      - name: Test publication ACLs on the installed wheel
+        if: runner.os == 'Windows' || runner.os == 'macOS'
+        run: |
+          test_python="$RUNNER_TEMP/wheel-3.13/bin/python"
+          if [ "$RUNNER_OS" = Windows ]; then test_python="$RUNNER_TEMP/wheel-3.13/Scripts/python.exe"; fi
+          uv pip install --python "$test_python" 'pytest>=8.2,<10'
+          "$test_python" -I -m pytest -q tests/test_publication_acl.py
       - name: Test Windows publication and path handling
         if: runner.os == 'Windows'
         run: |

@@ -14,6 +14,7 @@ from polars.datatypes import DataTypeClass
 from polars.exceptions import PolarsError
 
 from chooong.datamorph.core.config import _TextColumn
+from chooong.datamorph.core.errors import SchemaError
 
 _INTEGER_TYPES = MappingProxyType(
     {
@@ -160,7 +161,7 @@ class _Column:
         try:
             dtype = _text_dtype(column.dtype)
         except (ValueError, PolarsError):
-            raise ValueError(
+            raise SchemaError(
                 f"column {column.name!r}: unsupported text type {column.dtype!r}"
             ) from None
         bounds = _IntegerBounds.for_type(column.dtype) if dtype.is_integer() else None
@@ -199,7 +200,7 @@ def _check_parquet_type(name: str, dtype: pl.DataType | DataTypeClass) -> None:
         and dtype.precision > _MAX_DECIMAL_PRECISION
     ):
         # The reader can expose Decimal256 metadata but cannot decode its values.
-        raise ValueError(f"column {name!r}: unsupported Parquet type {dtype}")
+        raise SchemaError(f"column {name!r}: unsupported Parquet type {dtype}")
     if isinstance(dtype, pl.Struct):
         for field in dtype.fields:
             _check_parquet_type(f"{name}.{field.name}", field.dtype)

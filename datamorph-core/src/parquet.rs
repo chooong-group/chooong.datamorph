@@ -187,3 +187,42 @@ fn read_fragment(fragment: &[u8]) -> PyResult<(&[u8], FileMetaData)> {
     }
     Ok((&fragment[4..footer_start], footer))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use polars_parquet_format::{KeyValue, RowGroup};
+
+    fn encode_fragment(body: &[u8], footer: &FileMetaData) -> Vec<u8> {
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend_from_slice(body);
+        let count = footer
+            .write_to_out_protocol(&mut TCompactOutputProtocol::new(&mut bytes))
+            .unwrap();
+        bytes.extend_from_slice(&u32::try_from(count).unwrap().to_le_bytes());
+        bytes.extend_from_slice(MAGIC);
+        bytes
+    }
+
+    #[test]
+    fn decodes_row_groups_and_key_value_metadata_from_footer() {
+        let groups = vec![RowGroup::new(vec![], 3, 5, None, Some(4), Some(3), Some(0))];
+        let metadata = vec![KeyValue::new("source".into(), Some("fixture".into()))];
+        let footer =
+            FileMetaData::new(1, vec![], 5, groups, Some(metadata), None, None, None, None);
+        let fragment = encode_fragment(b"row", &footer);
+        let (body, decoded) = read_fragment(&fragment).unwrap();
+        assert_eq!(body, b"row");
+        assert_eq!(decoded, footer);
+    }
+
+    #[test]
+    fn rejects_truncated_footer_and_out_of_bounds_offsets() {
+        assert!(read_fragment(b"PAR1").is_err());
+        assert!(read_fragment(b"PAR1\xff\xff\xff\xffPAR1").is_err());
+        assert!(read_fragment(b"PAR1\x00\x00\x00\x00PAR1").is_err());
+        assert!(shift(3, 4).is_err());
+        assert!(shift(i64::MAX, 1).is_err());
+        assert_eq!(shift(4, 8).unwrap(), 12);
+    }
+}

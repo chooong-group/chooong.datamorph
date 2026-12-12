@@ -16,7 +16,21 @@ import polars.selectors as cs
 from polars.io.plugins import register_io_source
 
 from chooong.datamorph.core.config import CsvSink, CsvSource, _TextSinkConfig, _TextSourceConfig
+from chooong.datamorph.core.diagnostics import _DiagnosticPolicy
+from chooong.datamorph.core.errors import (
+    DataMorphError,
+    ErrorOperation,
+    OutputLimitError,
+    ResourceLimitError,
+    SchemaError,
+    SourceErrorCode,
+    SourceLimitError,
+    SourceRecordError,
+    _file_errors,
+)
 from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
+from chooong.datamorph.core.plugin_api import IssueRule
+from chooong.datamorph.core.reject import _BoundIssue, _CompiledSource
 from chooong.datamorph.core.schema import (
     _FIRST_SECOND,
     _LAST_SECOND,
@@ -26,6 +40,7 @@ from chooong.datamorph.core.schema import (
     _Scalar,
     _valid_name,
 )
+from chooong.datamorph.core.spreadsheet import _escape_label, _escape_text
 
 _QUOTED_CONTENT: Final = re.compile(r'(?:[^"]++|"")*+')
 _CSV_READ_BYTES: Final = 64 * 1024
@@ -36,7 +51,7 @@ _MAX_U32_ROWS: Final = 2**32 - 1
 
 def _remaining_bytes(size: int, remaining: int) -> int:
     if size > remaining:
-        raise ValueError(f"size exceeds the limit of {_MAX_TEXT_RECORD_BYTES} bytes")
+        raise ResourceLimitError(f"size exceeds the limit of {_MAX_TEXT_RECORD_BYTES} bytes")
     return remaining - size
 
 
@@ -161,23 +176,43 @@ def _read_csv(path: Path, source: CsvSource) -> Iterator[_TextRecord]:
                     lines.record_bytes,
                 )
     except UnicodeDecodeError:
-        raise ValueError(f"CSV source {path}: invalid UTF-8") from None
+        raise SourceRecordError(
+            SourceErrorCode.STRUCTURE_INVALID,
+            f"CSV source {path}: invalid UTF-8",
+            record - 1 if record else None,
+        ) from None
     except ValueError as exc:
         location = f"record {record}" if record else "header"
-        raise ValueError(f"CSV {location}: {exc}") from None
+        raise _structural_error(
+            f"CSV {location}: {exc}", record - 1 if record else None, exc
+        ) from None
+
+
+def _structural_error(
+    message: str, record_index: int | None, cause: Exception
+) -> SourceRecordError:
+    if isinstance(cause, (ResourceLimitError, RecursionError)):
+        return SourceLimitError(SourceErrorCode.RESOURCE_LIMIT, message, record_index)
+    return SourceRecordError(SourceErrorCode.STRUCTURE_INVALID, message, record_index)
 
 
 def _json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"duplicate key {key!r}")
+            raise ValueError("duplicate key")
         result[key] = value
     return result
 
 
 def _invalid_constant(value: str) -> NoReturn:
     raise ValueError(f"{value} is not valid JSON")
+
+
+def _raw_field(value: object) -> str | None:
+    if not isinstance(value, (str, int, float)):
+        return None
+    return str(value)
 
 
 def _read_ndjson(path: Path, columns: tuple[_Column, ...]) -> Iterator[_TextRecord]:
@@ -196,13 +231,17 @@ def _read_ndjson(path: Path, columns: tuple[_Column, ...]) -> Iterator[_TextReco
                 )
                 if not isinstance(value, dict):
                     raise ValueError("expected one JSON object per line")
-                if unknown := value.keys() - names:
-                    raise ValueError(f"unknown key {min(unknown)!r}")
+                if value.keys() - names:
+                    raise ValueError("unknown key")
                 yield _TextRecord([value.get(column.name) for column in columns], len(line))
             except UnicodeDecodeError:
-                raise ValueError(f"NDJSON record {record}: invalid UTF-8") from None
+                raise SourceRecordError(
+                    SourceErrorCode.STRUCTURE_INVALID,
+                    f"NDJSON record {record}: invalid UTF-8",
+                    record - 1,
+                ) from None
             except (ValueError, RecursionError) as exc:
-                raise ValueError(f"NDJSON record {record}: {exc}") from None
+                raise _structural_error(f"NDJSON record {record}: {exc}", record - 1, exc) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,10 +249,58 @@ class _TextReader:
     path: Path
     source: _TextSourceConfig
     columns: tuple[_Column, ...]
+    issues: tuple[_BoundIssue, ...] = ()
 
-    def scan(self) -> pl.LazyFrame:
+    def scan(self, report_error: Callable[[DataMorphError], None] | None = None) -> pl.LazyFrame:
         schema = {column.name: column.dtype for column in self.columns}
-        return register_io_source(self.batches, schema=schema, validate_schema=True)
+        schema.update(self._issue_schema())
+        if report_error is None:
+            return register_io_source(self.batches, schema=schema, validate_schema=True)
+
+        def guarded_batches(
+            with_columns: list[str] | None,
+            predicate: pl.Expr | None,
+            n_rows: int | None,
+            batch_size: int | None,
+        ) -> Iterator[pl.DataFrame]:
+            try:
+                with _file_errors(ErrorOperation.READ_SOURCE, self.path):
+                    yield from self.batches(with_columns, predicate, n_rows, batch_size)
+            except DataMorphError as exc:
+                report_error(exc)
+                raise
+
+        return register_io_source(guarded_batches, schema=schema, validate_schema=True)
+
+    def _issue_schema(self) -> dict[str, type[pl.DataType]]:
+        return {
+            name: dtype
+            for issue in self.issues
+            for name, dtype in ((issue.alias, pl.Boolean), (issue.raw_alias, pl.String))
+            if name is not None
+        }
+
+    def bind_rejections(self, names: Iterator[str], policy: _DiagnosticPolicy) -> _CompiledSource:
+        issues: list[_BoundIssue] = []
+        for column in self.columns:
+            flag = next(names)
+            value = policy.value(column.name)
+            issues.append(
+                _BoundIssue(
+                    flag,
+                    "source",
+                    f"source.{self.source.format}",
+                    IssueRule(
+                        pl.col(flag),
+                        SourceErrorCode.VALUE_INVALID,
+                        f"value does not match the declared {column.dtype} type",
+                        column.name,
+                    ),
+                    next(names) if value is not None else None,
+                    value,
+                )
+            )
+        return _CompiledSource(tuple(issues))
 
     def _parse_record(self, record: _TextRecord, index: int, *, csv: bool) -> list[_Scalar]:
         row: list[_Scalar] = []
@@ -221,10 +308,30 @@ class _TextReader:
             try:
                 row.append(column.parse(value, csv=csv))
             except ValueError as exc:
-                raise ValueError(
+                raise SourceRecordError(
+                    SourceErrorCode.VALUE_INVALID,
                     f"{self.source.format.label} record {index}, column {column.name!r} "
-                    f"({column.dtype}): {exc}"
+                    f"({column.dtype}): {exc}",
+                    index - 1,
+                    column.name,
                 ) from None
+        return row
+
+    def _parse_rejectable(self, record: _TextRecord, *, csv: bool) -> list[_Scalar]:
+        row: list[_Scalar] = []
+        flags: list[_Scalar] = []
+        for column, value, issue in zip(self.columns, record.values, self.issues, strict=True):
+            try:
+                row.append(column.parse(value, csv=csv))
+            except ValueError:
+                row.append(None)
+                invalid = True
+            else:
+                invalid = False
+            flags.append(invalid)
+            if issue.diagnostic_value is not None:
+                flags.append(issue.diagnostic_value.text(_raw_field(value)) if invalid else None)
+        row.extend(flags)
         return row
 
     def batches(
@@ -247,6 +354,7 @@ class _TextReader:
         small_index = pl.get_index_type() == pl.UInt32
         size = min(batch_size or ROW_GROUP_SIZE, ROW_GROUP_SIZE)
         storage = {column.name: column.storage_dtype for column in self.columns}
+        storage.update(self._issue_schema())
         timestamps = [
             cs.by_name(column.name).cast(column.dtype)
             for column in self.columns
@@ -266,12 +374,19 @@ class _TextReader:
 
         for index, record in enumerate(records, start=1):
             if small_index and index > _MAX_U32_ROWS:
-                raise ValueError(
-                    "input exceeds the Polars index range; install the big-index extra"
+                raise SourceLimitError(
+                    SourceErrorCode.RESOURCE_LIMIT,
+                    "input exceeds the Polars index range; install the big-index extra",
+                    index - 1,
                 )
             if rows and batch_bytes + record.size > _MAX_TEXT_BATCH_BYTES:
                 yield frame()
-            rows.append(self._parse_record(record, index, csv=is_csv))
+            row = (
+                self._parse_rejectable(record, csv=is_csv)
+                if self.issues
+                else self._parse_record(record, index, csv=is_csv)
+            )
+            rows.append(row)
             batch_bytes += record.size
             if len(rows) == size:
                 yield frame()
@@ -279,8 +394,8 @@ class _TextReader:
             yield frame()
 
 
-def _scan_text(path: Path, source: _TextSourceConfig) -> pl.LazyFrame:
-    return _TextReader(path, source, tuple(_Column.from_config(c) for c in source.columns)).scan()
+def _text_reader(path: Path, source: _TextSourceConfig) -> _TextReader:
+    return _TextReader(path, source, tuple(_Column.from_config(c) for c in source.columns))
 
 
 def _check_text_schema(schema: pl.Schema, sink: _TextSinkConfig) -> None:
@@ -292,7 +407,7 @@ def _check_text_schema(schema: pl.Schema, sink: _TextSinkConfig) -> None:
             or (isinstance(dtype, pl.Datetime) and dtype.time_zone is not None)
         ):
             continue
-        raise ValueError(f"{sink.format.label} output column {name!r}: unsupported type {dtype}")
+        raise SchemaError(f"{sink.format.label} output column {name!r}: unsupported type {dtype}")
 
 
 def _check_timestamp_range(batch: pl.DataFrame, schema: pl.Schema) -> None:
@@ -337,11 +452,13 @@ def _csv_record_overhead(width: int) -> int:
     return 3 * width + 1
 
 
-def _check_csv_output_size(size: int, location: str) -> None:
+def _check_csv_output_size(size: int, record_index: int | None = None) -> None:
     if size > _MAX_TEXT_RECORD_BYTES:
-        raise ValueError(
+        location = f"record {record_index + 1}" if record_index is not None else "header"
+        raise OutputLimitError(
             f"CSV output {location}: serialized size {size} exceeds the limit of "
-            f"{_MAX_TEXT_RECORD_BYTES} bytes"
+            f"{_MAX_TEXT_RECORD_BYTES} bytes",
+            record_index,
         )
 
 
@@ -359,7 +476,21 @@ def _check_csv_record_sizes(values: pl.DataFrame, null_payload: int, rows_writte
     if over_limit.any():
         offset = over_limit.arg_max()
         assert offset is not None
-        _check_csv_output_size(sizes[offset], f"record {rows_written + offset + 1}")
+        _check_csv_output_size(sizes[offset], rows_written + offset)
+
+
+def _write_csv_header(file: BinaryIO, schema: pl.Schema, sink: CsvSink) -> int:
+    names = [_escape_label(name) if sink.spreadsheet_safe else name for name in schema]
+    if len(set(names)) != len(names):
+        raise SchemaError("spreadsheet-safe CSV header contains duplicate names after escaping")
+    header_bytes = sum(_csv_payload_bytes(name) for name in names) + _csv_record_overhead(
+        len(names)
+    )
+    _check_csv_output_size(header_bytes)
+    pl.DataFrame(schema=dict.fromkeys(names, pl.String)).write_csv(
+        file, separator=sink.delimiter, line_terminator="\r\n", quote_style="always"
+    )
+    return _csv_payload_bytes(sink.null_marker)
 
 
 class _NdjsonOutput(BufferedIOBase):
@@ -369,6 +500,7 @@ class _NdjsonOutput(BufferedIOBase):
         self._file = file
         self._size = 0
         self._record = 1
+        self._failure: OutputLimitError | None = None
 
     def writable(self) -> bool:
         return True
@@ -387,10 +519,20 @@ class _NdjsonOutput(BufferedIOBase):
     def _add(self, size: int) -> None:
         self._size += size
         if self._size > _MAX_TEXT_RECORD_BYTES:
-            raise ValueError(
+            self._failure = OutputLimitError(
                 f"NDJSON output record {self._record}: serialized size exceeds the limit of "
-                f"{_MAX_TEXT_RECORD_BYTES} bytes"
+                f"{_MAX_TEXT_RECORD_BYTES} bytes",
+                self._record - 1,
             )
+            raise self._failure
+
+    def write_batch(self, values: pl.DataFrame) -> None:
+        try:
+            values.write_ndjson(cast(BinaryIO, self))
+        except OSError as cause:
+            if self._failure is not None and self._failure is not cause:
+                raise self._failure from cause
+            raise
 
 
 def _write_text(
@@ -402,18 +544,18 @@ def _write_text(
     validate: Callable[[pl.DataFrame], pl.DataFrame] | None = None,
 ) -> int:
     rows = 0
-    null_payload = 0
     with path.open("wb") as file:
-        output = file if isinstance(sink, CsvSink) else cast(BinaryIO, _NdjsonOutput(file))
-        if isinstance(sink, CsvSink):
-            header_bytes = sum(_csv_payload_bytes(name) for name in schema) + _csv_record_overhead(
-                len(schema)
+        ndjson = None if isinstance(sink, CsvSink) else _NdjsonOutput(file)
+        null_payload = _write_csv_header(file, schema, sink) if isinstance(sink, CsvSink) else 0
+        escaping = (
+            tuple(
+                _escape_text(cs.by_name(name).as_expr()).alias(name)
+                for name, dtype in schema.items()
+                if dtype == pl.String
             )
-            _check_csv_output_size(header_bytes, "header")
-            null_payload = _csv_payload_bytes(sink.null_marker)
-            pl.DataFrame(schema=dict.fromkeys(schema, pl.String)).write_csv(
-                output, separator=sink.delimiter, line_terminator="\r\n", quote_style="always"
-            )
+            if isinstance(sink, CsvSink) and sink.spreadsheet_safe
+            else ()
+        )
 
         def write(batch: pl.DataFrame) -> None:
             nonlocal rows
@@ -421,6 +563,8 @@ def _write_text(
                 batch = validate(batch)
             values = _encoded(batch, schema, csv=isinstance(sink, CsvSink))
             if isinstance(sink, CsvSink):
+                if escaping:
+                    values = values.with_columns(escaping)
                 collisions = values.select((pl.all() == sink.null_marker).any()).row(0)
                 for name, hit in zip(schema, collisions, strict=True):
                     if hit:
@@ -430,15 +574,15 @@ def _write_text(
                         )
                 _check_csv_record_sizes(values, null_payload, rows)
                 values.write_csv(
-                    output,
+                    file,
                     include_header=False,
                     separator=sink.delimiter,
                     null_value=sink.null_marker,
                     line_terminator="\r\n",
                     quote_style="always",
                 )
-            else:
-                values.write_ndjson(output)
+            elif ndjson is not None:
+                ndjson.write_batch(values)
             rows += batch.height
 
         # Consume streaming morsels without gathering them into fixed row-count batches.

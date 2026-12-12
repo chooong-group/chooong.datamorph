@@ -79,7 +79,7 @@ uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 | `commerce.gtin.normalize` | [integrations/commerce/gtin_normalize.py](integrations/commerce/gtin_normalize.py) |
 | `commerce.gtin.validate` | [integrations/commerce/gtin_validate.py](integrations/commerce/gtin_validate.py) |
 | `commerce.sku.lookup` | [integrations/commerce/sku_lookup.py](integrations/commerce/sku_lookup.py) |
-| `contact.email.normalize` | [plugins/contact/email.py](plugins/contact/email.py) |
+| `contact.email.normalize` | [plugins/contact/normalize_email.py](plugins/contact/normalize_email.py) |
 | `contact.phone.normalize` | [plugins/contact/phone.py](plugins/contact/phone.py) |
 | `country.normalize` | [plugins/country/normalize.py](plugins/country/normalize.py) |
 | `dedup.mark` | [plugins/dedup/mark.py](plugins/dedup/mark.py) |

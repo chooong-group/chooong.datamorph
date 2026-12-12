@@ -26,6 +26,8 @@ from pydantic import (
     model_validator,
 )
 
+from chooong.datamorph.core.errors import ErrorContext, ErrorOperation, PluginError
+
 PLUGIN_API_VERSION: Final = 1
 ENTRY_POINT_GROUP: Final = "chooong.datamorph.plugins"
 
@@ -44,16 +46,26 @@ class PluginBackend(StrEnum):
     PYTHON_BATCH = "python_batch"
 
 
-class StepValidationError(ValueError):
+class StepValidationError(PluginError, ValueError):
     """The step's plugin, fields or parameters are invalid."""
 
+    code = "STEP_VALIDATION_ERROR"
 
-class PluginRegistrationError(ValueError):
+
+class PluginRegistrationError(PluginError, ValueError):
     """An approved plugin cannot be registered."""
 
+    code = "PLUGIN_REGISTRATION_ERROR"
 
-class PluginExecutionError(RuntimeError):
+
+class PluginExecutionError(PluginError, RuntimeError):
     """Plugin code failed or violated its result contract."""
+
+    code = "PLUGIN_EXECUTION_ERROR"
+
+    def __init__(self, message: str, *, context: ErrorContext | None = None) -> None:
+        self.context = context
+        super().__init__(message)
 
 
 class _PluginBindingError(ValueError):
@@ -236,7 +248,8 @@ class ResolvedPythonBatch:
             return self._apply(batch)
         except Exception as exc:
             raise PluginExecutionError(
-                f"{_context(self.id, self.plugin)}: Python batch callback failed"
+                f"{_context(self.id, self.plugin)}: Python batch callback failed",
+                context=ErrorContext(ErrorOperation.RUN, step_id=self.id, plugin_id=self.plugin),
             ) from exc
 
 
@@ -330,7 +343,8 @@ def _bind_params[Model: BaseModel](model: type[Model], step: Step) -> Model:
         ) from exc
     except Exception as exc:
         raise PluginExecutionError(
-            f"{_context(step.id, step.plugin)}: params validation failed"
+            f"{_context(step.id, step.plugin)}: params validation failed",
+            context=ErrorContext(ErrorOperation.COMPILE, step_id=step.id, plugin_id=step.plugin),
         ) from exc
 
 
@@ -391,6 +405,7 @@ class _ExpressionPlugin[Model: BaseModel](_Plugin):
 
     def _resolve(self, step: Step) -> ResolvedExpression:
         context = _context(step.id, step.plugin)
+        operation = ErrorContext(ErrorOperation.COMPILE, step_id=step.id, plugin_id=step.plugin)
         input_names, output = _bind_expression_fields(step, self.manifest.input_roles)
         inputs = MappingProxyType(
             {role: cs.by_name(name).as_expr() for role, name in input_names.items()}
@@ -402,16 +417,21 @@ class _ExpressionPlugin[Model: BaseModel](_Plugin):
                 if schema is not None:
                     _check_input_schema(input_names, self.manifest.input_dtypes, schema)
                 result = self._expression(inputs, params, schema)
+            except _PluginBindingError as exc:
+                raise StepValidationError(f"{context}: {exc}") from exc
+            except Exception as exc:
+                raise PluginExecutionError(f"{context}: build failed", context=operation) from exc
+            try:
                 if not isinstance(result, ExpressionResult) or not isinstance(
                     result.value, pl.Expr
                 ):
                     raise TypeError("build must return ExpressionResult with a Polars Expr value")
                 _check_issues(result.issues, emits_issues=self.manifest.emits_issues)
                 return result
-            except _PluginBindingError as exc:
-                raise StepValidationError(f"{context}: {exc}") from exc
-            except Exception as exc:
-                raise PluginExecutionError(f"{context}: build failed: {exc}") from exc
+            except (TypeError, ValueError) as exc:
+                raise PluginExecutionError(
+                    f"{context}: build failed: {exc}", context=operation
+                ) from exc
 
         return ResolvedExpression(
             step.id, step.plugin, output, self.manifest, partial(build, None), build
@@ -527,18 +547,24 @@ class PipelinePlugin[Model: BaseModel](_PipelinePlugin[Model]):
 
     def _resolve(self, step: Step) -> ResolvedPipeline:
         context = _context(step.id, step.plugin)
+        operation = ErrorContext(ErrorOperation.RUN, step_id=step.id, plugin_id=step.plugin)
         params = self._bind(step)
 
         def apply(frame: pl.LazyFrame) -> PipelineResult:
             try:
                 result = self.apply(frame, params)
+            except Exception as exc:
+                raise PluginExecutionError(f"{context}: apply failed", context=operation) from exc
+            try:
                 if not isinstance(result, PipelineResult) or not isinstance(
                     result.frame, pl.LazyFrame
                 ):
                     raise TypeError("apply must return PipelineResult with a Polars LazyFrame")
                 _check_issues(result.issues, emits_issues=self.manifest.emits_issues)
                 return result
-            except Exception as exc:
-                raise PluginExecutionError(f"{context}: apply failed: {exc}") from exc
+            except (TypeError, ValueError) as exc:
+                raise PluginExecutionError(
+                    f"{context}: apply failed: {exc}", context=operation
+                ) from exc
 
         return ResolvedPipeline(step.id, step.plugin, self.manifest, apply)

@@ -401,8 +401,12 @@ def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None
         with pytest.raises(PipelineAbort, match=r"TEST.*'custom'.*'test.quantity'.*'menge'"):
             pipeline.compile().run()
     elif mode == "build_error":
-        with pytest.raises(PluginExecutionError, match="failed in plugin"):
+        with pytest.raises(PluginExecutionError, match="build failed") as failure:
             pipeline.compile()
+        assert "failed in plugin" not in str(failure.value)
+        assert isinstance(failure.value.__cause__, RuntimeError)
+        assert failure.value.context is not None
+        assert failure.value.context.plugin_id == "test.quantity"
     elif mode == "invalid_mask":
         with pytest.raises(StepValidationError, match="must have a Boolean mask"):
             pipeline.compile()
