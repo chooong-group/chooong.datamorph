@@ -17,20 +17,69 @@ Package `chooong.datamorph-domains`
 uv sync --frozen
 uv build --wheel --out-dir dist/domains integrations/banking-commerce
 uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
-uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 ```
 
 The host passes the registry to `Pipeline(config, registry=registry)`. Use the
 same plugin ID in the step's `plugin` field. All six plugins use native Polars
 expressions and propagate nulls. Banking diagnostics omit raw input values.
 
-```python
-from chooong.datamorph.plugins import PluginRegistry
+## Validate IBANs from a Parquet file
 
-registry = PluginRegistry.with_core(allowed_external_ids={"banking.iban.validate"})
+Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry, Step
+
+plugin_id = "banking.iban.validate"
+registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+
+with TemporaryDirectory() as directory:
+    source = Path(directory) / "input.parquet"
+    target = Path(directory) / "output.parquet"
+    pl.DataFrame({"iban": ["DE89370400440532013000", "DE88370400440532013000"]}).write_parquet(
+        source
+    )
+
+    step = Step(
+        id="checked_iban",
+        plugin=plugin_id,
+        inputs={"value": "iban"},
+        output="checked_iban",
+        params={
+            "registry_version": "example-de",
+            "formats": [{"country": "DE", "bban": "18!n"}],
+        },
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": source},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": target},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["checked_iban"].to_list())
+    print(
+        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
+    )
 ```
 
-## Expected example results
+Expected output
+
+```text
+['DE89370400440532013000']
+Errors by code: {'IBAN_CHECKSUM_INVALID': 1}
+```
+
+## Standalone examples
 
 | Script | Result and diagnostics |
 | --- | --- |

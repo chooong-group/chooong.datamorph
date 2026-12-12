@@ -20,7 +20,6 @@ keeps the fixed twelve-place output when it can represent the exact value.
 uv sync --frozen
 uv build --wheel --out-dir dist/automotive integrations/automotive
 uv pip install --no-deps dist/automotive/chooong_datamorph_automotive-*.whl
-uv run --frozen --no-sync python examples/integrations/automotive/vin_validate.py
 ```
 
 Approve IDs through `PluginRegistry.with_core(allowed_external_ids={...})`
@@ -29,7 +28,65 @@ plugins use native Polars expressions. VINs and readings are omitted from
 raw diagnostic fields. The comparison can report time order whenever both
 timestamps exist. A missing operand leaves a null result.
 
-## Expected example results
+## Convert odometer readings to kilometres
+
+Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+```python
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry, Step
+
+plugin_id = "automotive.odometer.convert"
+registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+
+with TemporaryDirectory() as directory:
+    source = Path(directory) / "input.parquet"
+    target = Path(directory) / "output.parquet"
+    pl.DataFrame(
+        {
+            "reading": pl.Series(
+                [Decimal("1.000"), Decimal("2.500"), Decimal("-1.000")], dtype=pl.Decimal(12, 3)
+            ),
+            "unit": ["mi", "km", "km"],
+        }
+    ).write_parquet(source)
+
+    step = Step(
+        id="kilometres",
+        plugin=plugin_id,
+        inputs={"reading": "reading", "unit": "unit"},
+        output="kilometres",
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": source},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": target},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["kilometres"].to_list())
+    print(
+        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
+    )
+```
+
+Expected output
+
+```text
+[Decimal('1.609344000000'), Decimal('2.500000000000')]
+Errors by code: {'ODOMETER_NEGATIVE': 1}
+```
+
+## Standalone examples
 
 | Script | Result and diagnostics |
 | --- | --- |

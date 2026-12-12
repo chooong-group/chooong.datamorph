@@ -15,7 +15,6 @@ Package `chooong.datamorph-insurance`
 uv sync --frozen
 uv build --wheel --out-dir dist/insurance integrations/insurance
 uv pip install --no-deps dist/insurance/chooong_datamorph_insurance-*.whl
-uv run --frozen --no-sync python examples/integrations/insurance/policy_lookup.py
 ```
 
 Use the selected ID in the step's `plugin` field. Pass
@@ -42,7 +41,94 @@ Snapshot dates use `YYYY-MM-DD`. Overlapping intervals for the same key fail
 compilation. Prepare cancellation and amendment boundaries in the source
 snapshot. The result identifies the effective record and snapshot used.
 
-## Expected example results
+## Look up the policy revision in effect on a date
+
+Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+```python
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry, Step
+
+plugin_id = "insurance.policy.lookup"
+registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+
+with TemporaryDirectory() as directory:
+    source = Path(directory) / "input.parquet"
+    target = Path(directory) / "output.parquet"
+    pl.DataFrame(
+        {
+            "insurer": ["INS-A"] * 3,
+            "policy": ["0042", "0042", "9999"],
+            "as_of": [date(2025, 2, 28), date(2025, 3, 1), date(2025, 3, 1)],
+        }
+    ).write_parquet(source)
+
+    step = Step(
+        id="effective_revision",
+        plugin=plugin_id,
+        inputs={"insurer_id": "insurer", "policy_id": "policy", "reference_date": "as_of"},
+        output="effective_revision",
+        params={
+            "end_inclusive": False,
+            "snapshot": {
+                "source": "example",
+                "version": "policies-1",
+                "entries": [
+                    {
+                        "insurer_id": "INS-A",
+                        "policy_id": "0042",
+                        "policy_key": "policy-42",
+                        "revision": "r1",
+                        "valid_from": "2025-01-01",
+                        "valid_until": "2025-03-01",
+                    },
+                    {
+                        "insurer_id": "INS-A",
+                        "policy_id": "0042",
+                        "policy_key": "policy-42",
+                        "revision": "r2",
+                        "valid_from": "2025-03-01",
+                    },
+                ],
+            },
+        },
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": source},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": target},
+            "error_handling": {"action": "reject_row"},
+            "execution": {"allow_python_batch": True},
+        }
+    )
+    report = Pipeline(config, registry=registry).compile().run()
+    for row in pl.read_parquet(report.output_file).to_dicts():
+        revision = row["effective_revision"]
+        print(
+            row["as_of"], revision["policy_key"], revision["revision"], revision["snapshot_version"]
+        )
+    print(
+        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
+    )
+```
+
+Expected output
+
+```text
+2025-02-28 policy-42 r1 policies-1
+2025-03-01 policy-42 r2 policies-1
+Errors by code: {'POLICY_UNKNOWN': 1}
+```
+
+## Standalone examples
 
 | Script | Result and diagnostics |
 | --- | --- |

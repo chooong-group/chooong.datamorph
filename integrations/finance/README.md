@@ -14,7 +14,6 @@ Package `chooong.datamorph-finance`
 uv sync --frozen
 uv build --wheel --out-dir dist/finance integrations/finance
 uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
-uv run --frozen --no-sync python examples/integrations/finance/reporting.py
 ```
 
 Add the IDs you use to `PluginRegistry.with_core(allowed_external_ids={...})`
@@ -31,7 +30,95 @@ quotes and coefficients that exceed signed Int128 fail at compilation.
 Use Parquet for the conversion struct. Missing input roles give a null
 result. Row diagnostics omit raw values.
 
-## Expected example results
+## Convert three USD rows using dated rates
+
+Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+```python
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry, Step
+
+plugin_id = "finance.fx.convert"
+registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+
+with TemporaryDirectory() as directory:
+    source = Path(directory) / "input.parquet"
+    target = Path(directory) / "output.parquet"
+    pl.DataFrame(
+        {
+            "amount": pl.Series([Decimal("100.00")] * 3, dtype=pl.Decimal(10, 2)),
+            "currency": ["USD"] * 3,
+            "booked_on": [date(2026, 12, 8), date(2026, 12, 9), date(2026, 12, 10)],
+        }
+    ).write_parquet(source)
+
+    step = Step(
+        id="converted",
+        plugin=plugin_id,
+        inputs={"amount": "amount", "source_currency": "currency", "rate_date": "booked_on"},
+        output="converted",
+        params={
+            "target_currency": "EUR",
+            "mode": "half_to_even",
+            "currencies": {
+                "source": "example",
+                "version": "currencies-1",
+                "entries": [{"code": "USD", "exponent": 2}, {"code": "EUR", "exponent": 2}],
+            },
+            "rates": {
+                "source": "example",
+                "version": "rates-1",
+                "rate_type": "closing_mid",
+                "entries": [
+                    {
+                        "source_currency": "USD",
+                        "target_currency": "EUR",
+                        "rate_date": "2026-12-08",
+                        "rate": "0.91",
+                    },
+                    {
+                        "source_currency": "USD",
+                        "target_currency": "EUR",
+                        "rate_date": "2026-12-09",
+                        "rate": "0.92",
+                    },
+                ],
+            },
+        },
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": source},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": target},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    report = Pipeline(config, registry=registry).compile().run()
+    for row in pl.read_parquet(report.output_file)["converted"]:
+        print(row["rate_date"], row["amount"], row["currency"], row["snapshot_version"])
+    print(
+        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
+    )
+```
+
+Expected output
+
+```text
+2026-12-08 91.0000 EUR rates-1
+2026-12-09 92.0000 EUR rates-1
+Errors by code: {'FX_RATE_MISSING': 1}
+```
+
+## Standalone examples
 
 | Script | Result and diagnostics |
 | --- | --- |

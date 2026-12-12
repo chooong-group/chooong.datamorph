@@ -16,7 +16,6 @@ Package `chooong.datamorph-electronics`
 uv sync --frozen
 uv build --wheel --out-dir dist/electronics integrations/electronics
 uv pip install --no-deps dist/electronics/chooong_datamorph_electronics-*.whl
-uv run --frozen --no-sync python examples/integrations/electronics/component_value_parse.py
 ```
 
 Approve each configured ID using `PluginRegistry.with_core(allowed_external_ids={...})`
@@ -38,7 +37,61 @@ The conversion preserves SI prefix case. A value that needs more fractional
 places than `Decimal(38,18)` reports `COMPONENT_VALUE_OVERFLOW`.
 [BIPM SI prefixes](https://www.bipm.org/en/measurement-units/si-prefixes)
 
-## Expected example results
+## Parse resistor markings as ohms
+
+Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry, Step
+
+plugin_id = "electronics.component_value.parse"
+registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+
+with TemporaryDirectory() as directory:
+    source = Path(directory) / "input.parquet"
+    target = Path(directory) / "output.parquet"
+    pl.DataFrame({"marking": ["4k7", "1 mΩ", "4F"]}).write_parquet(source)
+
+    step = Step(
+        id="resistance",
+        plugin=plugin_id,
+        inputs={"value": "marking"},
+        output="resistance",
+        params={"family": "resistance", "allow_embedded_marker": True},
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": source},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": target},
+            "error_handling": {"action": "reject_row"},
+            "execution": {"allow_python_batch": True},
+        }
+    )
+    report = Pipeline(config, registry=registry).compile().run()
+    for value in pl.read_parquet(report.output_file)["resistance"]:
+        print(value["amount"], value["unit"])
+    print(
+        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
+    )
+```
+
+Expected output
+
+```text
+4700.000000000000000000 Ω
+0.001000000000000000 Ω
+Errors by code: {'COMPONENT_UNIT_UNSUPPORTED': 1}
+```
+
+## Standalone examples
 
 | Script | Result and diagnostics |
 | --- | --- |

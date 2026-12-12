@@ -24,7 +24,6 @@ range. Each error identifies the axis column. Row diagnostics omit raw data.
 uv sync --frozen
 uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
 uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
-uv run --frozen --no-sync python examples/integrations/industry/xml_extract.py
 ```
 
 Approve IDs with `PluginRegistry.with_core(allowed_external_ids={...})` and
@@ -41,7 +40,76 @@ A definitive entry includes `value`, `status` and `request_date`. A service
 failure produces `unavailable` and has no request date. Running the pipeline
 with the saved snapshot requires no network access.
 
-## Expected example results
+## Extract a UBL order from an XML column
+
+Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry, Step
+
+order = """<Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
+       xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+       xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2">
+  <cbc:UBLVersionID>2.1</cbc:UBLVersionID>
+  <cbc:ID>00042</cbc:ID><cbc:IssueDate>2026-12-11</cbc:IssueDate>
+  <cac:BuyerCustomerParty/><cac:SellerSupplierParty/>
+  <cac:OrderLine><cac:LineItem>
+    <cbc:ID>001</cbc:ID><cbc:Quantity unitCode="C62">2.125</cbc:Quantity>
+    <cac:Item><cac:SellersItemIdentification><cbc:ID>SKU-01</cbc:ID>
+      </cac:SellersItemIdentification></cac:Item>
+  </cac:LineItem></cac:OrderLine>
+</Order>"""
+
+plugin_id = "industry.xml.extract"
+registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+
+with TemporaryDirectory() as directory:
+    source = Path(directory) / "input.parquet"
+    target = Path(directory) / "output.parquet"
+    pl.DataFrame({"document": [order, "<Order"]}).write_parquet(source)
+
+    step = Step(
+        id="parsed_order",
+        plugin=plugin_id,
+        inputs={"document": "document"},
+        output="parsed_order",
+        params={"profile": "ubl_order_2_1"},
+    )
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": source},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": target},
+            "error_handling": {"action": "reject_row"},
+            "execution": {"allow_python_batch": True},
+        }
+    )
+    report = Pipeline(config, registry=registry).compile().run()
+    parsed = pl.read_parquet(report.output_file)["parsed_order"][0]
+    print("Order:", parsed["order_id"], parsed["issue_date"])
+    for line in parsed["lines"]:
+        print("Item:", line["seller_item_id"], line["quantity"], line["unit"])
+    print(
+        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
+    )
+```
+
+Expected output
+
+```text
+Order: 00042 2026-12-11
+Item: SKU-01 2.125 C62
+Errors by code: {'XML_SYNTAX_INVALID': 1}
+```
+
+## Standalone examples
 
 | Script | Result and diagnostics |
 | --- | --- |
