@@ -7,16 +7,12 @@ import argparse
 import csv
 import hashlib
 import json
-import platform
-import resource
-import sys
 from collections.abc import Iterator
 from enum import StrEnum
 from pathlib import Path
-from time import perf_counter
 from typing import Final
 
-import polars as pl
+from measurements import Measurement, digest
 from parquet_engine import positive, sample_staging
 
 from chooong.datamorph import ExecutionReport, Pipeline, PipelineConfig
@@ -84,18 +80,22 @@ def verify(format: Format, output: Path, errors: Path | None, rows: int, reject_
         }:
             raise ValueError(f"unexpected result at input record {index}")
     if errors is not None:
-        indices: list[int] = []
-        for event in records(Format.NDJSON, errors):
-            diagnostic_index = event["record_index"]
-            if type(diagnostic_index) is not int or event["code"] != "CAST_INVALID":
-                raise ValueError("unexpected cast diagnostic")
-            indices.append(diagnostic_index)
-        if sorted(indices) != list(range(reject_every - 1, rows, reject_every)):
-            raise ValueError("unexpected diagnostic record indices")
+        indices = range(reject_every - 1, rows, reject_every) if reject_every else range(0)
+        for index, event in zip(indices, records(Format.NDJSON, errors), strict=True):
+            if (
+                type(event["record_index"]) is not int
+                or event["record_index"] != index
+                or event["code"] != "CAST_INVALID"
+                or event["step_id"] != "cast"
+                or event["plugin"] != "core.cast"
+            ):
+                raise ValueError(f"unexpected cast diagnostic at input record {index}")
 
 
-def measure(format: Format, source: Path, output: Path, rows: int, reject_every: int) -> None:
-    errors = output.with_name(output.name + ".errors.ndjson") if reject_every else None
+def measure(
+    format: Format, source: Path, output: Path, rows: int, reject_every: int, *, reject_row: bool
+) -> None:
+    errors = output.with_name(output.name + ".errors.ndjson") if reject_row else None
     handling: dict[str, object] = {}
     if errors is not None:
         handling = {"action": "reject_row", "sink": {"format": "ndjson", "path": errors}}
@@ -123,12 +123,9 @@ def measure(format: Format, source: Path, output: Path, rows: int, reject_every:
     }
     input_size = source.stat().st_size
     with sample_staging(output, errors, enabled=True) as staged:
-        start = perf_counter()
+        measurement = Measurement.start()
         report = Pipeline(PipelineConfig.model_validate(raw)).compile().run()
-        seconds = perf_counter() - start
-    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    if sys.platform != "darwin":
-        peak_rss *= 1024
+        metrics = measurement.finish(report.input_rows)
     rejected = rows // reject_every if reject_every else 0
     expected = ExecutionReport(
         rows,
@@ -149,23 +146,22 @@ def measure(format: Format, source: Path, output: Path, rows: int, reject_every:
         json.dumps(
             {
                 "format": format,
-                "python": platform.python_version(),
-                "machine": platform.machine(),
-                "polars": pl.__version__,
-                "index": str(pl.get_index_type()),
-                "threads": pl.thread_pool_size(),
+                **metrics,
                 "input_rows": rows,
                 "output_rows": report.output_rows,
                 "rejected_rows": rejected,
+                "rejected_fraction": rejected / rows,
+                "reject_every": reject_every,
+                "action": "reject_row" if reject_row else "abort",
                 "input_bytes": input_size,
                 "output_bytes": output_bytes,
                 "error_bytes": error_bytes,
-                "seconds": seconds,
-                "rows_s": rows / seconds,
-                "input_mb_s": input_size / seconds / 1e6,
-                "process_peak_bytes": peak_rss,
+                "input_sha256": digest(source),
+                "output_sha256": digest(output),
+                "error_sha256": digest(errors) if errors is not None else None,
                 "staging_peak_bytes_sampled": max(staging.total_bytes, output_bytes + error_bytes),
                 "extra_staging_peak_bytes_sampled": staging.extra_bytes,
+                "exit_status": 0,
             }
         )
     )
@@ -180,13 +176,23 @@ def main() -> None:
         sub.add_argument("source", type=Path)
         if command == "measure":
             sub.add_argument("output", type=Path)
+            sub.add_argument(
+                "--reject-row", action="store_true", help="use reject mode on clean data"
+            )
         sub.add_argument("--rows", type=positive, required=True)
         sub.add_argument("--reject-every", type=positive, default=0)
     args = parser.parse_args()
     if args.command == "generate":
         generate(args.format, args.source, args.rows, args.reject_every)
     else:
-        measure(args.format, args.source, args.output, args.rows, args.reject_every)
+        measure(
+            args.format,
+            args.source,
+            args.output,
+            args.rows,
+            args.reject_every,
+            reject_row=args.reject_row or bool(args.reject_every),
+        )
 
 
 if __name__ == "__main__":

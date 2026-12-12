@@ -208,7 +208,8 @@ points, approve plugin IDs and diagnose missing plugins.
 - [Plugin authoring](docs/plugins.md) covers manifests, registration and execution backends.
 - [Contributing](CONTRIBUTING.md) covers builds and checks. Run `uv sync --frozen`
   and `uv run --frozen --no-sync mkdocs serve` to preview the documentation locally.
-- [Benchmarks](docs/benchmarks.md) show measured throughput and memory use with verification commands.
+- [Benchmarks](docs/benchmarks.md) explain how to compare installed wheels, verify
+  their output, and check throughput and memory regressions.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
 
