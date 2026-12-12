@@ -1,4 +1,4 @@
-# P1 Finance plugins
+# Finance plugins
 
 Install `chooong.datamorph-finance` alongside the Core wheel from the same
 source revision. The host approves individual IDs with
@@ -92,5 +92,5 @@ The [pipeline error channel](pipelines.md#reject-individual-rows) preserves
 field names and original record indices. Finance diagnostics omit raw values.
 A mismatched input type or invalid configuration fails compilation.
 
-Run the [Finance examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#p1-finance-plugins)
+Run the [Finance examples](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#finance-plugins)
 for each plugin and a combined reporting pipeline.

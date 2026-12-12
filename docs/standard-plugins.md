@@ -1,4 +1,4 @@
-# P1 standard plugins
+# Standard plugins
 
 The default registry includes Math, Country, Contact, Units, Dedup, Records
 and the Privacy field transformations. The host supplies a key to register
@@ -120,5 +120,5 @@ countries the snapshot covers. The other identifier checks follow
 and the [GS1 check-digit method](https://www.gs1us.org/tools/check-digit-calculator).
 
 Run the scripts in the
-[standalone example index](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#p1-standard-plugins)
+[standalone example index](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#standard-plugins)
 to see the public pipeline calls and diagnostics for each operation.

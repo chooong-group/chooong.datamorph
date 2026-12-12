@@ -60,7 +60,7 @@ Install the fixture package before running the
 | `reference.python_batch.increment` | [reference/python_batch/increment.py](plugins/reference/python_batch/increment.py) |
 | `reference.rust.increment` | [reference/rust/increment.py](plugins/reference/rust/increment.py) |
 
-### P1 standard plugins
+### Standard plugins
 
 The Banking and Commerce examples use the optional wheel. Install it once in
 the development environment. Each example approves its own plugin ID.
@@ -90,7 +90,7 @@ uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 | `records.deduplicate` | [plugins/records/deduplicate.py](plugins/records/deduplicate.py) |
 | `units.convert` | [plugins/units/convert.py](plugins/units/convert.py) |
 
-### P1 Finance plugins
+### Finance plugins
 
 Install the optional Finance wheel into the development environment. The
 examples approve the plugin IDs they use and work with synthetic snapshots.
@@ -136,6 +136,31 @@ uv run --frozen --no-sync python examples/integrations/industry/edifact_orders.p
 
 The VIES example replays a synthetic snapshot by default. Pass `--live-test`
 to submit the documented synthetic IDs to the European Commission test service.
+
+### Insurance, Automotive and Electronics plugins
+
+Install the optional wheel for the domain you are running. The respective
+READMEs list the parameters and expected output. [Insurance](../integrations/insurance/README.md) · [Automotive](../integrations/automotive/README.md) · [Electronics](../integrations/electronics/README.md)
+
+| Plugin ID | Example |
+| --- | --- |
+| `insurance.policy.id.normalize` | [policy_id_normalize.py](integrations/insurance/policy_id_normalize.py) |
+| `insurance.policy.period.validate` | [policy_period_validate.py](integrations/insurance/policy_period_validate.py) |
+| `insurance.policy.lookup` | [policy_lookup.py](integrations/insurance/policy_lookup.py) |
+| `insurance.claim.dates.validate` | [claim_dates_validate.py](integrations/insurance/claim_dates_validate.py) |
+| `automotive.vin.normalize` | [vin_normalize.py](integrations/automotive/vin_normalize.py) |
+| `automotive.vin.validate` | [vin_validate.py](integrations/automotive/vin_validate.py) |
+| `automotive.odometer.convert` | [odometer_convert.py](integrations/automotive/odometer_convert.py) |
+| `automotive.odometer.compare` | [odometer_compare.py](integrations/automotive/odometer_compare.py) |
+| `electronics.mpn.normalize` | [mpn_normalize.py](integrations/electronics/mpn_normalize.py) |
+| `electronics.bom.lookup` | [bom_lookup.py](integrations/electronics/bom_lookup.py) |
+| `electronics.component_value.parse` | [component_value_parse.py](integrations/electronics/component_value_parse.py) |
+| `electronics.package.normalize` | [package_normalize.py](integrations/electronics/package_normalize.py) |
+| `electronics.declaration.validate_metadata` | [declaration_validate_metadata.py](integrations/electronics/declaration_validate_metadata.py) |
+
+[vehicle_claim.py](integrations/insurance/vehicle_claim.py) uses the
+Insurance and Automotive wheels to stage a claim with a validated vehicle
+key and the selected policy revision.
 
 ## Integration examples
 

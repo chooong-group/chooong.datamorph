@@ -19,7 +19,7 @@ nav:
   - Development: index.md
   - Parquet pipelines: pipelines.md
   - Plugin API: plugins.md
-  - P1 standard plugins: standard-plugins.md
-  - P1 Finance plugins: finance-plugins.md
+  - Standard plugins: standard-plugins.md
+  - Finance plugins: finance-plugins.md
   - Tax, Geo and Industry plugins: specialized-plugins.md
   - Parquet benchmarks: benchmarks.md
