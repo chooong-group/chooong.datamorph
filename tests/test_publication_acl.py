@@ -9,6 +9,37 @@ import pytest
 from chooong.datamorph import ExecutionPlan, ExecutionReport, Pipeline, PipelineConfig
 from chooong.datamorph.core.reject import _Diagnostics
 
+if sys.platform == "win32":
+    from ctypes import POINTER, WinDLL, WinError, byref, c_void_p, create_string_buffer
+    from ctypes.wintypes import BOOL, DWORD, LPCWSTR
+    from struct import unpack_from
+
+    def _win_raw_dacl(path: Path) -> list[bytes]:
+        # Get-Acl uses .NET's CommonAcl, which sorts otherwise identical
+        # explicit entries by SID. Read the self-relative descriptor directly.
+        read = WinDLL("advapi32", use_last_error=True).GetFileSecurityW
+        read.argtypes = (LPCWSTR, DWORD, c_void_p, DWORD, POINTER(DWORD))
+        read.restype = BOOL
+        length = DWORD()
+        read(str(path), 4, None, 0, byref(length))
+        if not length.value:
+            raise WinError()
+        descriptor = create_string_buffer(length.value)
+        if not read(str(path), 4, descriptor, length.value, byref(length)):
+            raise WinError()
+        dacl_offset = int(unpack_from("<I", descriptor, 16)[0])
+        assert dacl_offset > 0
+        count = int(unpack_from("<H", descriptor, dacl_offset + 4)[0])
+        offset = dacl_offset + 8
+        entries: list[bytes] = []
+        for _ in range(count):
+            size = int(unpack_from("<H", descriptor, offset + 2)[0])
+            ace = descriptor[offset : offset + size]
+            entries.append(bytes((ace[0], ace[1] & ~0x10)) + ace[2:])
+            offset += size
+        return entries
+
+
 pytestmark = pytest.mark.skipif(
     sys.platform not in ("darwin", "win32"), reason="macOS and Windows ACL regression"
 )
@@ -167,8 +198,10 @@ def test_windows_overwrite_preserves_inherited_access_entries(tmp_path: Path) ->
     expected = _win_read_acl(output, entries).splitlines()
     assert any(line.startswith("S-1-5-32-545:Allow:") for line in expected)
     assert any(line.startswith("S-1-5-32-546:Deny:") for line in expected)
-    _plan(tmp_path, overwrite=True).run()
-    assert _win_read_acl(output, entries).splitlines() == expected
+    if sys.platform == "win32":
+        ordered_acl = _win_raw_dacl(output)
+        _plan(tmp_path, overwrite=True).run()
+        assert _win_raw_dacl(output) == ordered_acl
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS generation ACL")
