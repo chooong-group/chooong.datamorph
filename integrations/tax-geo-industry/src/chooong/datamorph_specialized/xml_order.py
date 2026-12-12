@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Annotated, Final, Self
 from zipfile import BadZipFile, ZipFile
 
 import polars as pl
-from chooong.datamorph_specialized._xml import parse_document, xml_parser
 from chooong.datamorph_specialized.common import Params, manifest
+from chooong.datamorph_specialized.xml_validation import parse_document, xml_parser
 from lxml import etree
 from pydantic import Field, model_validator
 
@@ -29,24 +29,24 @@ from chooong.datamorph.plugins import (
 if TYPE_CHECKING:
     from lxml.etree._docloader import _InputDocument
 
-_DOCUMENT: Final = "document"
-_MAX_BYTES: Final = 64 * 1024
-_MAX_DEPTH: Final = 32
-_MAX_ELEMENTS: Final = 4096
-_MAX_LINES: Final = 500
-_CHUNK_ROWS: Final = 128
-_MAX_ID_LENGTH: Final = 100
-_CBC: Final = "{urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2}"
-_CAC: Final = "{urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2}"
-_ORDER_TAG: Final = "{urn:oasis:names:specification:ubl:schema:xsd:Order-2}Order"
-_SCHEMA_BASE: Final = "https://schemas.datamorph.invalid/ubl-2.1/"
-_SCHEMA_MAIN: Final = "xsdrt/maindoc/UBL-Order-2.1.xsd"
-_DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_QUANTITY: Final = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,3})?")
-_UNIT: Final = re.compile(r"[A-Z0-9]{1,3}")
+DOCUMENT: Final = "document"
+MAX_BYTES: Final = 64 * 1024
+MAX_DEPTH: Final = 32
+MAX_ELEMENTS: Final = 4096
+MAX_LINES: Final = 500
+CHUNK_ROWS: Final = 128
+MAX_ID_LENGTH: Final = 100
+CBC: Final = "{urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2}"
+CAC: Final = "{urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2}"
+ORDER_TAG: Final = "{urn:oasis:names:specification:ubl:schema:xsd:Order-2}Order"
+SCHEMA_BASE: Final = "https://schemas.datamorph.invalid/ubl-2.1/"
+SCHEMA_MAIN: Final = "xsdrt/maindoc/UBL-Order-2.1.xsd"
+DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+QUANTITY: Final = re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,3})?")
+UNIT: Final = re.compile(r"[A-Z0-9]{1,3}")
 
 
-class _IssueCode(StrEnum):
+class IssueCode(StrEnum):
     SYNTAX = "XML_SYNTAX_INVALID"
     PROFILE = "XML_PROFILE_MISMATCH"
     SCHEMA = "XML_SCHEMA_INVALID"
@@ -55,77 +55,77 @@ class _IssueCode(StrEnum):
     LIMIT = "XML_LIMIT_EXCEEDED"
 
 
-_PARSE_ISSUES: Final = (
-    BatchIssue(_IssueCode.SYNTAX, "XML document is malformed or contains a forbidden declaration"),
-    BatchIssue(_IssueCode.PROFILE, "XML root, namespace or UBL version does not match the profile"),
+PARSE_ISSUES: Final = (
+    BatchIssue(IssueCode.SYNTAX, "XML document is malformed or contains a forbidden declaration"),
+    BatchIssue(IssueCode.PROFILE, "XML root, namespace or UBL version does not match the profile"),
     BatchIssue(
-        _IssueCode.SCHEMA, "XML document does not conform to the configured UBL order profile"
+        IssueCode.SCHEMA, "XML document does not conform to the configured UBL order profile"
     ),
-    BatchIssue(_IssueCode.LIMIT, "XML document exceeds a profile size or structure limit"),
+    BatchIssue(IssueCode.LIMIT, "XML document exceeds a profile size or structure limit"),
 )
-_EXTRACT_ISSUES: Final = (
-    *_PARSE_ISSUES,
-    BatchIssue(_IssueCode.REQUIRED, "A required XML extraction field is missing or blank"),
-    BatchIssue(_IssueCode.AMBIGUOUS, "An XML extraction field or order line ID is repeated"),
+EXTRACT_ISSUES: Final = (
+    *PARSE_ISSUES,
+    BatchIssue(IssueCode.REQUIRED, "A required XML extraction field is missing or blank"),
+    BatchIssue(IssueCode.AMBIGUOUS, "An XML extraction field or order line ID is repeated"),
 )
 
 
-class _Profile(StrEnum):
+class Profile(StrEnum):
     UBL_ORDER_2_1 = "ubl_order_2_1"
 
 
-class _SchemaCatalog(etree.Resolver):
+class SchemaCatalog(etree.Resolver):
     def __init__(self, archive: ZipFile) -> None:
         super().__init__()
-        self._archive = archive
-        self._allowed = frozenset(_SCHEMA_BASE + name for name in archive.namelist())
+        self.archive = archive
+        self.allowed = frozenset(SCHEMA_BASE + name for name in archive.namelist())
 
     def resolve(
         self, system_url: str | None, public_id: str | None, context: object, /
     ) -> _InputDocument:
-        if system_url is None or system_url not in self._allowed:
+        if system_url is None or system_url not in self.allowed:
             raise OSError("Unknown reference in the bundled UBL schema catalog")
-        data = self._archive.read(system_url.removeprefix(_SCHEMA_BASE))
+        data = self.archive.read(system_url.removeprefix(SCHEMA_BASE))
         return self.resolve_string(data, context, base_url=system_url)
 
 
 @cache
-def _order_schema() -> etree.XMLSchema:
+def order_schema() -> etree.XMLSchema:
     asset = files("chooong.datamorph_specialized").joinpath("ubl_order_2_1.zip")
     with asset.open("rb") as stream, ZipFile(stream) as archive:
         root = etree.fromstring(
-            archive.read(_SCHEMA_MAIN),
-            parser=xml_parser(resolver=_SchemaCatalog(archive)),
-            base_url=_SCHEMA_BASE + _SCHEMA_MAIN,
+            archive.read(SCHEMA_MAIN),
+            parser=xml_parser(resolver=SchemaCatalog(archive)),
+            base_url=SCHEMA_BASE + SCHEMA_MAIN,
         )
         return etree.XMLSchema(root)
 
 
-class _OrderParams(Params):
-    profile: Annotated[_Profile, Field(strict=False)]
-    max_document_bytes: Annotated[int, Field(ge=1, le=_MAX_BYTES)] = _MAX_BYTES
-    max_depth: Annotated[int, Field(ge=1, le=_MAX_DEPTH)] = _MAX_DEPTH
-    max_elements: Annotated[int, Field(ge=1, le=_MAX_ELEMENTS)] = _MAX_ELEMENTS
-    max_lines: Annotated[int, Field(ge=1, le=_MAX_LINES)] = _MAX_LINES
+class OrderParams(Params):
+    profile: Annotated[Profile, Field(strict=False)]
+    max_document_bytes: Annotated[int, Field(ge=1, le=MAX_BYTES)] = MAX_BYTES
+    max_depth: Annotated[int, Field(ge=1, le=MAX_DEPTH)] = MAX_DEPTH
+    max_elements: Annotated[int, Field(ge=1, le=MAX_ELEMENTS)] = MAX_ELEMENTS
+    max_lines: Annotated[int, Field(ge=1, le=MAX_LINES)] = MAX_LINES
 
     @model_validator(mode="after")
     def prepare_schema(self) -> Self:
         # Fail before a run if the installed schema catalog is broken or missing.
         try:
-            _order_schema()
+            order_schema()
         except (OSError, BadZipFile, KeyError, etree.LxmlError) as exc:
             raise ValueError("Cannot load the installed UBL 2.1 order schema") from exc
         return self
 
 
-class _InvalidDocument(Exception):
-    def __init__(self, code: _IssueCode) -> None:
+class InvalidDocument(Exception):
+    def __init__(self, code: IssueCode) -> None:
         super().__init__(code)
         self.code = code
 
 
 @dataclass(frozen=True, slots=True)
-class _Line:
+class Line:
     line_id: str
     seller_item_id: str
     quantity: Decimal
@@ -133,13 +133,13 @@ class _Line:
 
 
 @dataclass(frozen=True, slots=True)
-class _Order:
+class Order:
     order_id: str
     issue_date: date
-    lines: tuple[_Line, ...]
+    lines: tuple[Line, ...]
 
 
-_ORDER_DTYPE: Final = pl.Struct(
+ORDER_DTYPE: Final = pl.Struct(
     {
         "order_id": pl.String(),
         "issue_date": pl.Date(),
@@ -157,119 +157,119 @@ _ORDER_DTYPE: Final = pl.Struct(
 )
 
 
-def _profile_root(document: str, params: _OrderParams) -> etree._Element:
+def profile_root(document: str, params: OrderParams) -> etree._Element:
     try:
         root = parse_document(document.encode("utf-8"))
     except etree.XMLSyntaxError as exc:
         if exc.code == etree.ErrorTypes.ERR_RESOURCE_LIMIT:
-            raise _InvalidDocument(_IssueCode.LIMIT) from None
-        raise _InvalidDocument(_IssueCode.SYNTAX) from None
+            raise InvalidDocument(IssueCode.LIMIT) from None
+        raise InvalidDocument(IssueCode.SYNTAX) from None
     except (ValueError, OSError):
-        raise _InvalidDocument(_IssueCode.SYNTAX) from None
-    if root.tag != _ORDER_TAG:
-        raise _InvalidDocument(_IssueCode.PROFILE)
-    version = root.findtext(_CBC + "UBLVersionID")
+        raise InvalidDocument(IssueCode.SYNTAX) from None
+    if root.tag != ORDER_TAG:
+        raise InvalidDocument(IssueCode.PROFILE)
+    version = root.findtext(CBC + "UBLVersionID")
     if version is not None and version != "2.1":
-        raise _InvalidDocument(_IssueCode.PROFILE)
+        raise InvalidDocument(IssueCode.PROFILE)
     depth = elements = 0
-    for event, _element in etree.iterwalk(root, events=("start", "end")):
+    for event, element in etree.iterwalk(root, events=("start", "end")):
         if event == "start":
             depth += 1
             elements += 1
             if depth > params.max_depth or elements > params.max_elements:
-                raise _InvalidDocument(_IssueCode.LIMIT)
+                raise InvalidDocument(IssueCode.LIMIT)
         else:
             depth -= 1
-    if len(root.findall(_CAC + "OrderLine")) > params.max_lines:
-        raise _InvalidDocument(_IssueCode.LIMIT)
+    if len(root.findall(CAC + "OrderLine")) > params.max_lines:
+        raise InvalidDocument(IssueCode.LIMIT)
     return root
 
 
-def _required(parent: etree._Element, tag: str) -> etree._Element:
+def required(parent: etree._Element, tag: str) -> etree._Element:
     children = parent.findall(tag)
     if not children:
-        raise _InvalidDocument(_IssueCode.REQUIRED)
+        raise InvalidDocument(IssueCode.REQUIRED)
     if len(children) > 1:
-        raise _InvalidDocument(_IssueCode.AMBIGUOUS)
+        raise InvalidDocument(IssueCode.AMBIGUOUS)
     return children[0]
 
 
-def _text(element: etree._Element) -> str:
+def text(element: etree._Element) -> str:
     value = element.text
     if value is None or not value.strip():
-        raise _InvalidDocument(_IssueCode.REQUIRED)
+        raise InvalidDocument(IssueCode.REQUIRED)
     return value
 
 
-def _identifier(element: etree._Element) -> str:
-    value = _text(element)
-    if len(value) > _MAX_ID_LENGTH or value != value.strip():
-        raise _InvalidDocument(_IssueCode.SCHEMA)
+def identifier(element: etree._Element) -> str:
+    value = text(element)
+    if len(value) > MAX_ID_LENGTH or value != value.strip():
+        raise InvalidDocument(IssueCode.SCHEMA)
     return value
 
 
-def _extract_line(order_line: etree._Element) -> _Line:
-    item_line = _required(order_line, _CAC + "LineItem")
-    line_id = _identifier(_required(item_line, _CBC + "ID"))
-    quantity_node = _required(item_line, _CBC + "Quantity")
-    quantity = _text(quantity_node)
+def extract_line(order_line: etree._Element) -> Line:
+    item_line = required(order_line, CAC + "LineItem")
+    line_id = identifier(required(item_line, CBC + "ID"))
+    quantity_node = required(item_line, CBC + "Quantity")
+    quantity = text(quantity_node)
     unit = quantity_node.get("unitCode")
-    if not _QUANTITY.fullmatch(quantity) or (amount := Decimal(quantity)) <= 0:
-        raise _InvalidDocument(_IssueCode.SCHEMA)
-    if unit is not None and _UNIT.fullmatch(unit) is None:
-        raise _InvalidDocument(_IssueCode.SCHEMA)
-    item = _required(item_line, _CAC + "Item")
-    seller = _required(item, _CAC + "SellersItemIdentification")
-    return _Line(line_id, _identifier(_required(seller, _CBC + "ID")), amount, unit)
+    if not QUANTITY.fullmatch(quantity) or (amount := Decimal(quantity)) <= 0:
+        raise InvalidDocument(IssueCode.SCHEMA)
+    if unit is not None and UNIT.fullmatch(unit) is None:
+        raise InvalidDocument(IssueCode.SCHEMA)
+    item = required(item_line, CAC + "Item")
+    seller = required(item, CAC + "SellersItemIdentification")
+    return Line(line_id, identifier(required(seller, CBC + "ID")), amount, unit)
 
 
-def _extract_order(root: etree._Element) -> _Order:
-    order_id = _identifier(_required(root, _CBC + "ID"))
-    issue_date = _text(_required(root, _CBC + "IssueDate"))
-    if not _DATE.fullmatch(issue_date):
-        raise _InvalidDocument(_IssueCode.SCHEMA)
+def extract_order(root: etree._Element) -> Order:
+    order_id = identifier(required(root, CBC + "ID"))
+    issue_date = text(required(root, CBC + "IssueDate"))
+    if not DATE.fullmatch(issue_date):
+        raise InvalidDocument(IssueCode.SCHEMA)
     try:
         parsed_date = date.fromisoformat(issue_date)
     except ValueError:
-        raise _InvalidDocument(_IssueCode.SCHEMA) from None
-    lines = tuple(_extract_line(line) for line in root.iterchildren(_CAC + "OrderLine"))
+        raise InvalidDocument(IssueCode.SCHEMA) from None
+    lines = tuple(extract_line(line) for line in root.iterchildren(CAC + "OrderLine"))
     if not lines:
-        raise _InvalidDocument(_IssueCode.REQUIRED)
+        raise InvalidDocument(IssueCode.REQUIRED)
     if len({line.line_id for line in lines}) != len(lines):
-        raise _InvalidDocument(_IssueCode.AMBIGUOUS)
-    return _Order(order_id, parsed_date, lines)
+        raise InvalidDocument(IssueCode.AMBIGUOUS)
+    return Order(order_id, parsed_date, lines)
 
 
-def _process(batch: BatchInput, params: _OrderParams, *, extract: bool) -> BatchResult:
-    messages = batch.frame[_DOCUMENT]
+def process(batch: BatchInput, params: OrderParams, *, extract: bool) -> BatchResult:
+    messages = batch.frame[DOCUMENT]
     oversized = (messages.str.len_bytes() > params.max_document_bytes).fill_null(False)
     messages = messages.set(oversized, None)
-    failures: list[_IssueCode | None] = []
+    failures: list[IssueCode | None] = []
     chunks: list[pl.Series] = []
-    schema = _order_schema()
-    for offset in range(0, len(messages), _CHUNK_ROWS):
+    schema = order_schema()
+    for offset in range(0, len(messages), CHUNK_ROWS):
         rows: list[dict[str, object] | None] = []
-        window = messages.slice(offset, _CHUNK_ROWS)
-        too_large = oversized.slice(offset, _CHUNK_ROWS)
+        window = messages.slice(offset, CHUNK_ROWS)
+        too_large = oversized.slice(offset, CHUNK_ROWS)
         for document, exceeds_limit in zip(window, too_large, strict=True):
             if document is None:
                 rows.append(None)
-                failures.append(_IssueCode.LIMIT if exceeds_limit else None)
+                failures.append(IssueCode.LIMIT if exceeds_limit else None)
                 continue
             try:
-                root = _profile_root(document, params)
-                order = _extract_order(root) if extract else None
+                root = profile_root(document, params)
+                order = extract_order(root) if extract else None
                 if not schema.validate(root):
-                    raise _InvalidDocument(_IssueCode.SCHEMA)
-            except _InvalidDocument as exc:
+                    raise InvalidDocument(IssueCode.SCHEMA)
+            except InvalidDocument as exc:
                 failures.append(exc.code)
                 rows.append(None)
             else:
                 failures.append(None)
                 rows.append(asdict(order) if order is not None else None)
         if extract:
-            chunks.append(pl.Series(rows, dtype=_ORDER_DTYPE))
-    issues = _EXTRACT_ISSUES if extract else _PARSE_ISSUES
+            chunks.append(pl.Series(rows, dtype=ORDER_DTYPE))
+    issues = EXTRACT_ISSUES if extract else PARSE_ISSUES
     masks = tuple(
         pl.Series([code == issue.code for code in failures], dtype=pl.Boolean()) for issue in issues
     )
@@ -283,35 +283,35 @@ def _process(batch: BatchInput, params: _OrderParams, *, extract: bool) -> Batch
     return BatchResult(batch.row_ids, value, masks)
 
 
-def _validate(batch: BatchInput, params: _OrderParams) -> BatchResult:
-    return _process(batch, params, extract=False)
+def validate(batch: BatchInput, params: OrderParams) -> BatchResult:
+    return process(batch, params, extract=False)
 
 
-def _extract(batch: BatchInput, params: _OrderParams) -> BatchResult:
-    return _process(batch, params, extract=True)
+def extract(batch: BatchInput, params: OrderParams) -> BatchResult:
+    return process(batch, params, extract=True)
 
 
 XML_VALIDATE = PythonBatchPlugin(
     manifest(
         "industry.xml.validate",
-        _OrderParams,
-        (_DOCUMENT,),
+        OrderParams,
+        (DOCUMENT,),
         pl.String(),
         backend=PluginBackend.PYTHON_BATCH,
     ),
     pl.String(),
-    _validate,
-    _PARSE_ISSUES,
+    validate,
+    PARSE_ISSUES,
 )
 XML_EXTRACT = PythonBatchPlugin(
     manifest(
         "industry.xml.extract",
-        _OrderParams,
-        (_DOCUMENT,),
+        OrderParams,
+        (DOCUMENT,),
         pl.String(),
         backend=PluginBackend.PYTHON_BATCH,
     ),
-    _ORDER_DTYPE,
-    _extract,
-    _EXTRACT_ISSUES,
+    ORDER_DTYPE,
+    extract,
+    EXTRACT_ISSUES,
 )

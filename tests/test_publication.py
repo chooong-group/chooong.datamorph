@@ -22,14 +22,15 @@ from chooong.datamorph import (
     cleanup_workspaces,
     recover_publication,
 )
-from chooong.datamorph.core import engine
-from chooong.datamorph.core.generation import _sync_directory
-from chooong.datamorph.core.reject import _Diagnostics
+from chooong.datamorph import pipeline as engine
+from chooong.datamorph.adapters.checkpoints import Diagnostics
+from chooong.datamorph.adapters.generation import sync_directory
+from chooong.datamorph.adapters.resources import RunBudget
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
 
 
-def _plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
+def compile_plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
     source = parent / "input.parquet"
     if not source.exists():
         pl.DataFrame({"value": ["12", "invalid", "34"]}).write_parquet(source)
@@ -59,7 +60,7 @@ def _plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
 
 
 def test_manifest_commits_result_errors_and_metadata(tmp_path: Path) -> None:
-    report = _plan(tmp_path).run()
+    report = compile_plan(tmp_path).run()
     assert report.manifest_file == tmp_path / "latest.json"
     assert report.manifest_file is not None
     manifest = recover_publication(report.manifest_file)
@@ -79,7 +80,7 @@ def test_manifest_commits_result_errors_and_metadata(tmp_path: Path) -> None:
 
 
 def test_recovery_rejects_replaced_artifact_entry(tmp_path: Path) -> None:
-    report = _plan(tmp_path).run()
+    report = compile_plan(tmp_path).run()
     assert report.manifest_file is not None
     twin = tmp_path / "same-bytes.parquet"
     report.output_file.replace(twin)
@@ -92,15 +93,15 @@ def test_recovery_rejects_replaced_artifact_entry(tmp_path: Path) -> None:
 def test_full_disk_before_commit_keeps_previous_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = _plan(tmp_path, overwrite=True)
+    plan = compile_plan(tmp_path, overwrite=True)
     first = plan.run()
     marker = tmp_path / "latest.json"
     before = marker.read_bytes()
 
-    def full(_path: Path, _manifest: object) -> None:
+    def full(path: Path, expression_manifest: object) -> None:
         raise OSError(errno.ENOSPC, "disk full")
 
-    monkeypatch.setattr(engine, "_write_manifest", full)
+    monkeypatch.setattr(engine, "write_manifest", full)
     with pytest.raises(PublicationIOError) as failure:
         plan.run()
     assert failure.value.errno == errno.ENOSPC
@@ -114,22 +115,22 @@ def test_full_disk_before_commit_keeps_previous_generation(
 def test_directory_sync_error_after_commit_preserves_visible_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = _plan(tmp_path)
+    plan = compile_plan(tmp_path)
     marker = tmp_path / "latest.json"
 
     def fail_after_commit(path: Path) -> None:
         if path == tmp_path and marker.exists():
             raise OSError(errno.EIO, "directory sync failed")
-        _sync_directory(path)
+        sync_directory(path)
 
-    monkeypatch.setattr(engine, "_sync_directory", fail_after_commit)
+    monkeypatch.setattr(engine, "sync_directory", fail_after_commit)
     with pytest.raises(PublicationDurabilityError) as failure:
         plan.run()
     assert failure.value.manifest == marker
     assert recover_publication(marker).output_rows == 2
 
 
-def _interrupted_publish(parent: Path) -> None:
+def interrupted_publish(parent: Path) -> None:
     original = Path.replace
 
     def interrupt(staged: Path, target: Path) -> Path:
@@ -138,14 +139,14 @@ def _interrupted_publish(parent: Path) -> None:
         return original(staged, target)
 
     with patch.object(Path, "replace", interrupt):
-        _plan(parent, overwrite=True).run()
+        compile_plan(parent, overwrite=True).run()
 
 
 def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path) -> None:
     parent = tmp_path.resolve()
-    report = _plan(parent, overwrite=True).run()
+    report = compile_plan(parent, overwrite=True).run()
     assert report.manifest_file is not None
-    process = get_context("spawn").Process(target=_interrupted_publish, args=(parent,))
+    process = get_context("spawn").Process(target=interrupted_publish, args=(parent,))
     process.start()
     try:
         process.join(timeout=20)
@@ -158,28 +159,29 @@ def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path
     assert recover_publication(report.manifest_file).generation == report.output_file.parent.name
     assert len(cleanup_workspaces(parent, min_age_seconds=0)) == 1
     assert report.output_file.is_file()
-    assert _plan(parent, overwrite=True).run().output_file.is_file()
+    assert compile_plan(parent, overwrite=True).run().output_file.is_file()
 
 
 def test_concurrent_generations_do_not_mix_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = _plan(tmp_path, overwrite=True)
+    plan = compile_plan(tmp_path, overwrite=True)
     first = plan.run()
     ready = Barrier(2)
-    write = ExecutionPlan._write
+    write = ExecutionPlan.write_staged
 
     def together(
         execution: ExecutionPlan,
         staged: Path,
-        diagnostics: _Diagnostics | None,
+        diagnostics: Diagnostics | None,
         scratch: Path | None,
+        budget: RunBudget,
     ) -> ExecutionReport:
-        report = write(execution, staged, diagnostics, scratch)
+        report = write(execution, staged, diagnostics, scratch, budget)
         ready.wait(timeout=10)
         return report
 
-    monkeypatch.setattr(ExecutionPlan, "_write", together)
+    monkeypatch.setattr(ExecutionPlan, "write_staged", together)
     with ThreadPoolExecutor(2) as pool:
         futures = [pool.submit(plan.run) for _ in range(2)]
     (winner,) = [job.result() for job in futures if job.exception() is None]

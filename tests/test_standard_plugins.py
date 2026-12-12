@@ -11,7 +11,7 @@ import pytest
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, StepValidationError
 
-_DOMAIN_IDS = frozenset(
+DOMAIN_IDS = frozenset(
     {
         "banking.bic.validate",
         "banking.iban.normalize",
@@ -21,7 +21,7 @@ _DOMAIN_IDS = frozenset(
         "commerce.sku.lookup",
     }
 )
-_IBAN_FORMATS: dict[str, object] = {
+IBAN_FORMATS: dict[str, object] = {
     "registry_version": "SWIFT 103, 2026-09 (test subset)",
     "formats": [
         {"country": "DE", "bban": "18!n"},
@@ -31,7 +31,7 @@ _IBAN_FORMATS: dict[str, object] = {
 }
 
 
-def _config(
+def make_config(
     path: Path,
     steps: list[dict[str, object]],
     *,
@@ -49,7 +49,7 @@ def _config(
     return PipelineConfig.model_validate(
         {
             "schema_version": 1,
-            "source": {"format": "parquet", "path": path / "source.parquet"},
+            "source": {"format": "parquet", "max_rows": 100, "path": path / "source.parquet"},
             "steps": steps,
             "sink": {"format": "parquet", "path": path / "result.parquet", "overwrite": True},
             "error_handling": errors,
@@ -58,7 +58,7 @@ def _config(
     )
 
 
-def _step(
+def make_step(
     plugin: str,
     params: dict[str, object] | None = None,
     *,
@@ -78,11 +78,14 @@ def _step(
 @pytest.fixture
 def domains() -> PluginRegistry:
     installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if not installed & _DOMAIN_IDS:
+    if not installed & DOMAIN_IDS:
         pytest.skip("install the separately built DataMorph domains wheel")
-    assert installed >= _DOMAIN_IDS
-    assert not _DOMAIN_IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(allowed_external_ids=_DOMAIN_IDS)
+    assert installed >= DOMAIN_IDS
+    assert not DOMAIN_IDS.intersection(PluginRegistry.with_core().plugin_ids)
+    return PluginRegistry.with_core(
+        allowed_external_ids=DOMAIN_IDS,
+        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+    )
 
 
 @pytest.mark.parametrize(
@@ -98,8 +101,8 @@ def domains() -> PluginRegistry:
 )
 def test_math_operations(tmp_path: Path, operation: str, expected: float) -> None:
     pl.DataFrame({"a": [8.0, None], "b": [2.0, 0.0]}).write_parquet(tmp_path / "source.parquet")
-    step = _step("math.calculate", {"operation": operation}, inputs={"left": "a", "right": "b"})
-    report = Pipeline(_config(tmp_path, [step])).compile().run()
+    step = make_step("math.calculate", {"operation": operation}, inputs={"left": "a", "right": "b"})
+    report = Pipeline(make_config(tmp_path, [step])).compile().run()
     assert report.error_count == 0
     assert pl.read_parquet(report.output_file)["value"].to_list() == [expected, None]
 
@@ -108,8 +111,8 @@ def test_math_reports_disjoint_failures(tmp_path: Path) -> None:
     pl.DataFrame(
         {"a": [float("nan"), 1.0, 1e308, None], "b": [0.0, -0.0, 1e-308, 0.0]}
     ).write_parquet(tmp_path / "source.parquet")
-    step = _step("math.calculate", {"operation": "divide"}, inputs={"left": "a", "right": "b"})
-    report = Pipeline(_config(tmp_path, [step])).compile().run()
+    step = make_step("math.calculate", {"operation": "divide"}, inputs={"left": "a", "right": "b"})
+    report = Pipeline(make_config(tmp_path, [step])).compile().run()
     assert report.error_counts_by_code == {
         "MATH_NON_FINITE_INPUT": 1,
         "MATH_ZERO_DIVISOR": 1,
@@ -131,14 +134,16 @@ def test_math_reports_disjoint_failures(tmp_path: Path) -> None:
 )
 def test_units(tmp_path: Path, source: str, target: str, number: float, expected: float) -> None:
     pl.DataFrame({"value": [number, None, float("inf")]}).write_parquet(tmp_path / "source.parquet")
-    config = _config(tmp_path, [_step("units.convert", {"from_unit": source, "to_unit": target})])
+    config = make_config(
+        tmp_path, [make_step("units.convert", {"from_unit": source, "to_unit": target})]
+    )
     report = Pipeline(config).compile().run()
     assert report.error_counts_by_code == {"UNIT_NON_FINITE": 1}
     values = pl.read_parquet(report.output_file)["value"].to_list()
     assert values == [pytest.approx(expected), None]
     with pytest.raises(StepValidationError, match="same dimension"):
         Pipeline(
-            _config(tmp_path, [_step("units.convert", {"from_unit": "m", "to_unit": "kg"})])
+            make_config(tmp_path, [make_step("units.convert", {"from_unit": "m", "to_unit": "kg"})])
         ).compile()
 
 
@@ -146,16 +151,16 @@ def test_country_names_codes_and_aliases(tmp_path: Path) -> None:
     pl.DataFrame(
         {"value": [" DEU ", "276", "Germany", "Deutschland", "a\u030aland Islands", "DＥ", None]}
     ).write_parquet(tmp_path / "source.parquet")
-    step = _step(
+    step = make_step(
         "country.normalize",
         {"output_code": "numeric", "aliases": [{"name": "Deutschland", "alpha2": "DE"}]},
     )
-    report = Pipeline(_config(tmp_path, [step])).compile().run()
+    report = Pipeline(make_config(tmp_path, [step])).compile().run()
     assert report.error_counts_by_code == {"COUNTRY_UNKNOWN": 1}
     assert pl.read_parquet(report.output_file)["value"].to_list() == ["276"] * 4 + ["248", None]
-    conflicting = _step("country.normalize", {"aliases": [{"name": "deu", "alpha2": "FR"}]})
+    conflicting = make_step("country.normalize", {"aliases": [{"name": "deu", "alpha2": "FR"}]})
     with pytest.raises(StepValidationError, match="unique nonempty names"):
-        Pipeline(_config(tmp_path, [conflicting])).compile()
+        Pipeline(make_config(tmp_path, [conflicting])).compile()
 
 
 @pytest.mark.parametrize(
@@ -179,7 +184,7 @@ def test_contact_syntax_and_redacted_diagnostics(
     tmp_path: Path, plugin: str, values: list[str | None], expected: list[str | None], code: str
 ) -> None:
     pl.DataFrame({"value": values}).write_parquet(tmp_path / "source.parquet")
-    report = Pipeline(_config(tmp_path, [_step(plugin)])).compile().run()
+    report = Pipeline(make_config(tmp_path, [make_step(plugin)])).compile().run()
     assert report.error_counts_by_code == {code: 2}
     assert pl.read_parquet(report.output_file)["value"].to_list() == expected
     assert report.error_file is not None
@@ -189,7 +194,7 @@ def test_contact_syntax_and_redacted_diagnostics(
     ]
 
 
-def _remove(keep: str) -> dict[str, object]:
+def remove(keep: str) -> dict[str, object]:
     return {
         "id": "remove",
         "plugin": "records.deduplicate",
@@ -209,7 +214,7 @@ def test_mark_and_deduplicate_across_row_groups(
         "plugin": "dedup.mark",
         "params": {"columns": ["key"], "output": "__datamorph_issue_0"},
     }
-    plan = Pipeline(_config(tmp_path, [mark, _remove(keep)])).compile()
+    plan = Pipeline(make_config(tmp_path, [mark, remove(keep)])).compile()
     assert "global duplicate processing" in plan.explain()
     report = plan.run()
     assert (report.input_rows, report.output_rows, report.duplicate_rows_removed) == (5, 3, 2)
@@ -223,9 +228,9 @@ def test_deduplicate_observes_error_checkpoints_and_source_indices(tmp_path: Pat
     pl.DataFrame(
         {"key": ["same", "other", "same", "third", "other"], "value": [None, "x", "y", "z", "z"]}
     ).write_parquet(tmp_path / "source.parquet")
-    required = _step("core.validate.required")
-    check = _step("core.validate.regex", {"pattern": "[xy]"})
-    report = Pipeline(_config(tmp_path, [required, _remove("last"), check])).compile().run()
+    required = make_step("core.validate.required")
+    check = make_step("core.validate.regex", {"pattern": "[xy]"})
+    report = Pipeline(make_config(tmp_path, [required, remove("last"), check])).compile().run()
     assert (
         report.input_rows,
         report.output_rows,
@@ -238,7 +243,7 @@ def test_deduplicate_observes_error_checkpoints_and_source_indices(tmp_path: Pat
 
     original = report.output_file.read_bytes()
     with pytest.raises(PipelineAbort) as error:
-        Pipeline(_config(tmp_path, [required, _remove("last")], reject=False)).compile().run()
+        Pipeline(make_config(tmp_path, [required, remove("last")], reject=False)).compile().run()
     assert error.value.step_id == "core.validate.required"
     assert report.output_file.read_bytes() == original
 
@@ -246,12 +251,12 @@ def test_deduplicate_observes_error_checkpoints_and_source_indices(tmp_path: Pat
 def test_deduplicate_empty_and_invalid_columns(tmp_path: Path) -> None:
     source = pl.DataFrame(schema={"key": pl.String, "value": pl.String})
     source.write_parquet(tmp_path / "source.parquet")
-    report = Pipeline(_config(tmp_path, [_remove("first")], reject=False)).compile().run()
+    report = Pipeline(make_config(tmp_path, [remove("first")], reject=False)).compile().run()
     assert (report.input_rows, report.output_rows, report.duplicate_rows_removed) == (0, 0, 0)
     assert pl.read_parquet(report.output_file).schema == source.schema
     source.select("value").write_parquet(tmp_path / "source.parquet")
     with pytest.raises(StepValidationError, match="missing duplicate key columns"):
-        Pipeline(_config(tmp_path, [_remove("first")])).compile()
+        Pipeline(make_config(tmp_path, [remove("first")])).compile()
 
 
 def test_privacy_transformations(tmp_path: Path) -> None:
@@ -260,20 +265,22 @@ def test_privacy_transformations(tmp_path: Path) -> None:
     )
     key = token_bytes(32)
     registry = PluginRegistry.with_core(pseudonymization_key=key)
-    mask = _step("privacy.mask", {"keep_last": 2}, output="masked")
-    anonymize = _step("privacy.anonymize", output="suppressed")
-    pseudonym = _step("privacy.pseudonymize", {"scope": "orders"})
-    other = _step("privacy.pseudonymize", {"scope": "support"}, output="other", id="other")
+    mask = make_step("privacy.mask", {"keep_last": 2}, output="masked")
+    anonymize = make_step("privacy.anonymize", output="suppressed")
+    pseudonym = make_step("privacy.pseudonymize", {"scope": "orders"})
+    other = make_step("privacy.pseudonymize", {"scope": "support"}, output="other", id="other")
     with pytest.raises(StepValidationError, match="unknown plugin"):
-        Pipeline(_config(tmp_path, [pseudonym], batch=True)).compile()
+        Pipeline(make_config(tmp_path, [pseudonym], batch=True)).compile()
     with pytest.raises(StepValidationError, match="allow_python_batch"):
-        Pipeline(_config(tmp_path, [pseudonym]), registry).compile()
+        Pipeline(make_config(tmp_path, [pseudonym]), registry).compile()
     expected = hmac.new(
         key, b"chooong.datamorph/privacy.pseudonymize/v1\0orders\0" + "A\n📞Z".encode(), "sha256"
     ).hexdigest()
     results = []
     for size in (1, 64):
-        config = _config(tmp_path, [mask, anonymize, other, pseudonym], batch=True, batch_size=size)
+        config = make_config(
+            tmp_path, [mask, anonymize, other, pseudonym], batch=True, batch_size=size
+        )
         result = pl.read_parquet(Pipeline(config, registry).compile().run().output_file)
         assert result["masked"].to_list() == ["**📞Z", "**", None, "**📞Z", ""]
         assert result["suppressed"].to_list() == [None] * 5
@@ -302,9 +309,9 @@ def test_iban_pipeline_checks_snapshot_and_redacts_values(
             ]
         }
     ).write_parquet(tmp_path / "source.parquet")
-    normalize = _step("banking.iban.normalize")
-    validate = _step("banking.iban.validate", _IBAN_FORMATS)
-    report = Pipeline(_config(tmp_path, [normalize, validate]), domains).compile().run()
+    normalize = make_step("banking.iban.normalize")
+    validate = make_step("banking.iban.validate", IBAN_FORMATS)
+    report = Pipeline(make_config(tmp_path, [normalize, validate]), domains).compile().run()
     assert report.error_counts_by_code == {
         "IBAN_CHECKSUM_INVALID": 1,
         "IBAN_FORMAT_INVALID": 3,
@@ -324,7 +331,9 @@ def test_iban_pipeline_checks_snapshot_and_redacts_values(
 
     original = report.output_file.read_bytes()
     with pytest.raises(PipelineAbort) as error:
-        Pipeline(_config(tmp_path, [normalize, validate], reject=False), domains).compile().run()
+        Pipeline(
+            make_config(tmp_path, [normalize, validate], reject=False), domains
+        ).compile().run()
     assert "DE89" not in str(error.value)
     assert report.output_file.read_bytes() == original
 
@@ -333,7 +342,11 @@ def test_bic_iso_structure_and_country(tmp_path: Path, domains: PluginRegistry) 
     pl.DataFrame(
         {"value": ["A1BCDE00", "ABCDGB00XXX", "ABCDZZ00", "abcdDE00", "ABCDDE00XX", None]}
     ).write_parquet(tmp_path / "source.parquet")
-    report = Pipeline(_config(tmp_path, [_step("banking.bic.validate")]), domains).compile().run()
+    report = (
+        Pipeline(make_config(tmp_path, [make_step("banking.bic.validate")]), domains)
+        .compile()
+        .run()
+    )
     assert report.error_counts_by_code == {"BIC_FORMAT_INVALID": 2, "BIC_COUNTRY_UNSUPPORTED": 1}
     assert pl.read_parquet(report.output_file)["value"].to_list() == [
         "A1BCDE00",
@@ -349,15 +362,15 @@ def test_iban_snapshot_changes_membership_and_rejects_bad_profiles(
 ) -> None:
     pl.DataFrame({"value": ["GB82WEST12345698765432"]}).write_parquet(tmp_path / "source.parquet")
     plugin = "banking.iban.validate"
-    first = _config(tmp_path, [_step(plugin, _IBAN_FORMATS)])
+    first = make_config(tmp_path, [make_step(plugin, IBAN_FORMATS)])
     assert Pipeline(first, domains).compile().run().output_rows == 1
     german = {"country": "DE", "bban": "18!n"}
     params: dict[str, object] = {"registry_version": "DE subset", "formats": [german]}
-    second = _config(tmp_path, [_step(plugin, params)])
+    second = make_config(tmp_path, [make_step(plugin, params)])
     report = Pipeline(second, domains).compile().run()
     assert report.error_counts_by_code == {"IBAN_COUNTRY_UNSUPPORTED": 1}
     for formats in ([german, german], [{"country": "GB", "bban": "31!n"}]):
-        invalid = _config(tmp_path, [_step(plugin, {**params, "formats": formats})])
+        invalid = make_config(tmp_path, [make_step(plugin, {**params, "formats": formats})])
         with pytest.raises(StepValidationError, match="params"):
             Pipeline(invalid, domains).compile()
 
@@ -368,16 +381,16 @@ def test_gtin_all_widths_and_idempotence(tmp_path: Path, domains: PluginRegistry
     pl.DataFrame({"value": [*valid, *invalid, "６291041500213", None]}).write_parquet(
         tmp_path / "source.parquet"
     )
-    validate = _step("commerce.gtin.validate", output="original")
-    normalize = _step("commerce.gtin.normalize")
-    replay = _step("commerce.gtin.normalize", output="again", id="replay")
-    report = Pipeline(_config(tmp_path, [validate, normalize, replay]), domains).compile().run()
+    validate = make_step("commerce.gtin.validate", output="original")
+    normalize = make_step("commerce.gtin.normalize")
+    replay = make_step("commerce.gtin.normalize", output="again", id="replay")
+    report = Pipeline(make_config(tmp_path, [validate, normalize, replay]), domains).compile().run()
     assert report.error_counts_by_code == {"GTIN_FORMAT_INVALID": 1, "GTIN_CHECKSUM_INVALID": 4}
     output = pl.read_parquet(report.output_file)
     assert output["original"].to_list() == [*valid, None]
     assert output["value"].to_list() == [*(item.zfill(14) for item in valid), None]
     assert output["again"].equals(output["value"])
-    direct_report = Pipeline(_config(tmp_path, [normalize]), domains).compile().run()
+    direct_report = Pipeline(make_config(tmp_path, [normalize]), domains).compile().run()
     assert direct_report.error_counts_by_code == report.error_counts_by_code
 
 
@@ -394,11 +407,11 @@ def test_supplier_sku_lookup_uses_exact_compound_key(
     ]
     roles = {"supplier": "supplier", "sku": "sku"}
     params: dict[str, object] = {"catalog_version": "2026-12", "entries": entries}
-    step = _step("commerce.sku.lookup", params, inputs=roles)
-    report = Pipeline(_config(tmp_path, [step]), domains).compile().run()
+    step = make_step("commerce.sku.lookup", params, inputs=roles)
+    report = Pipeline(make_config(tmp_path, [step]), domains).compile().run()
     assert report.error_counts_by_code == {"SKU_UNKNOWN": 1}
     assert pl.read_parquet(report.output_file)["value"].to_list() == ["one", "two", "three", None]
     conflicting = {**params, "entries": [*entries, entries[0]]}
-    step = _step("commerce.sku.lookup", conflicting, inputs=roles)
+    step = make_step("commerce.sku.lookup", conflicting, inputs=roles)
     with pytest.raises(StepValidationError, match="duplicate keys"):
-        Pipeline(_config(tmp_path, [step]), domains).compile()
+        Pipeline(make_config(tmp_path, [step]), domains).compile()

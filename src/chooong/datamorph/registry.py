@@ -5,34 +5,36 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Self
 
+from pydantic import BaseModel
+
 from chooong.datamorph.core.plugin_api import (
+    ExpressionPluginBase,
+    PipelinePluginBase,
+    Plugin,
     PluginManifest,
     PluginRegistrationError,
     PythonBatchPlugin,
     ResolvedStep,
     Step,
     StepValidationError,
-    _context,
-    _ExpressionPlugin,
-    _has_text,
-    _PipelinePlugin,
-    _Plugin,
+    has_text,
+    step_label,
 )
-from chooong.datamorph.integrations.entry_points import approved_entries
+from chooong.datamorph.integrations.entry_points import PluginDistribution, approved_entries
 
 
-def _register(candidate: object, announced: str | None = None) -> _Plugin:
-    if not isinstance(candidate, (_ExpressionPlugin, _PipelinePlugin, PythonBatchPlugin)):
+def register(candidate: object, announced: str | None = None) -> Plugin:
+    if not isinstance(candidate, (ExpressionPluginBase, PipelinePluginBase, PythonBatchPlugin)):
         raise PluginRegistrationError(
             f"plugin {announced!r}: expected an ExpressionPlugin, PipelinePlugin "
             "or PythonBatchPlugin instance"
         )
-    plugin: _Plugin = candidate
-    manifest = plugin._manifest()
+    plugin: Plugin = candidate
+    manifest = plugin.describe()
     if not isinstance(manifest, PluginManifest):
         raise PluginRegistrationError(f"plugin {announced!r}: expected a PluginManifest")
     try:
-        plugin._check()
+        plugin.validate_contract()
         if announced is not None and manifest.name != announced:
             raise ValueError(f"manifest.name {manifest.name!r} does not match the entry point ID")
     except (ValueError, TypeError) as exc:
@@ -44,63 +46,85 @@ def _register(candidate: object, announced: str | None = None) -> _Plugin:
 class PluginRegistry:
     """Immutable registry snapshot. Approved plugins execute as trusted host code."""
 
-    _plugins: Mapping[str, _Plugin]
+    registered_plugins: Mapping[str, Plugin]
+    origins: Mapping[str, PluginDistribution]
 
     def __init__(
         self,
-        plugins: Iterable[_Plugin] = (),
+        plugins: Iterable[Plugin] = (),
         *,
         allowed_external_ids: Iterable[str] = (),
+        trusted_distributions: Mapping[str, str] | None = None,
     ) -> None:
         if isinstance(allowed_external_ids, str):
             raise PluginRegistrationError("allowed_external_ids must be a collection of IDs")
         allowed = frozenset(allowed_external_ids)
-        if not all(_has_text(name) for name in allowed):
+        if not all(has_text(name) for name in allowed):
             raise PluginRegistrationError("allowed_external_ids must contain non-empty IDs")
-        registered: dict[str, _Plugin] = {}
+        registered: dict[str, Plugin] = {}
         for candidate in tuple(plugins):
-            plugin = _register(candidate)
-            name = plugin._manifest().name
+            plugin = register(candidate)
+            name = plugin.describe().name
             if name in registered:
                 raise PluginRegistrationError(f"plugin {name!r}: duplicate registered ID")
             registered[name] = plugin
 
-        for entry in approved_entries(set(registered), allowed):
+        origins: dict[str, PluginDistribution] = {}
+        for entry, origin in approved_entries(
+            set(registered), allowed, trusted_distributions or {}
+        ):
             try:
                 candidate_object: object = entry.load()
             except Exception as exc:
                 raise PluginRegistrationError(
                     f"plugin {entry.name!r}: entry point load failed"
                 ) from exc
-            registered[entry.name] = _register(candidate_object, entry.name)
+            registered[entry.name] = register(candidate_object, entry.name)
+            origins[entry.name] = origin
 
-        object.__setattr__(self, "_plugins", MappingProxyType(registered))
+        object.__setattr__(self, "registered_plugins", MappingProxyType(registered))
+        object.__setattr__(self, "origins", MappingProxyType(origins))
 
     @classmethod
     def with_core(
         cls,
         *,
         allowed_external_ids: Iterable[str] = (),
+        trusted_distributions: Mapping[str, str] | None = None,
         pseudonymization_key: bytes | None = None,
     ) -> Self:
         """Build a snapshot of bundled plugins and explicitly approved entry points."""
         from chooong.datamorph.plugins.builtin import BUNDLED_PLUGINS
 
-        plugins: tuple[_Plugin, ...] = BUNDLED_PLUGINS
+        plugins: tuple[Plugin, ...] = BUNDLED_PLUGINS
         if pseudonymization_key is not None:
-            from chooong.datamorph.plugins.privacy import _pseudonymize_plugin
+            from chooong.datamorph.plugins.privacy import pseudonymize_plugin
 
-            plugins = (*plugins, _pseudonymize_plugin(pseudonymization_key))
-        return cls(plugins, allowed_external_ids=allowed_external_ids)
+            plugins = (*plugins, pseudonymize_plugin(pseudonymization_key))
+        return cls(
+            plugins,
+            allowed_external_ids=allowed_external_ids,
+            trusted_distributions=trusted_distributions,
+        )
 
     @property
     def plugin_ids(self) -> tuple[str, ...]:
-        return tuple(sorted(self._plugins))
+        return tuple(sorted(self.registered_plugins))
+
+    def manifest(self, plugin_id: str) -> PluginManifest[BaseModel]:
+        """Return the versioned contract and advertised execution capabilities."""
+        return self.registered_plugins[plugin_id].describe()
+
+    def distribution(self, plugin_id: str) -> PluginDistribution | None:
+        """Return the approved distribution identity, if loaded by discovery."""
+        if plugin_id not in self.registered_plugins:
+            raise KeyError(plugin_id)
+        return self.origins.get(plugin_id)
 
     def resolve(self, step: Step) -> ResolvedStep:
         """Validate plugin-specific fields and bind a step without executing data."""
         step = Step.model_validate(step)
-        plugin = self._plugins.get(step.plugin)
+        plugin = self.registered_plugins.get(step.plugin)
         if plugin is None:
-            raise StepValidationError(f"{_context(step.id, step.plugin)}: unknown plugin")
-        return plugin._resolve(step)
+            raise StepValidationError(f"{step_label(step.id, step.plugin)}: unknown plugin")
+        return plugin.resolve_plugin(step)

@@ -1,9 +1,10 @@
 """Public contract tests using real Polars plans and entry point loading."""
 
+import os
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from importlib.metadata import EntryPoint
+from importlib.metadata import Distribution, EntryPoint
 from pathlib import Path
 from sys import modules
 from types import ModuleType
@@ -295,7 +296,7 @@ def test_missing_apply_and_duplicate_internal_id() -> None:
 def test_technical_error_preserves_cause() -> None:
     cause = RuntimeError("could not construct expression")
 
-    def fail(_inputs: Mapping[str, pl.Expr], _params: QuantityParams) -> ExpressionResult:
+    def fail(inputs: Mapping[str, pl.Expr], params: QuantityParams) -> ExpressionResult:
         raise cause
 
     registry = PluginRegistry([replace(QUANTITY, build=fail)])
@@ -309,7 +310,7 @@ def test_technical_error_preserves_cause() -> None:
 
 
 def test_result_contracts() -> None:
-    def wrong(_inputs: Mapping[str, pl.Expr], _params: QuantityParams) -> ExpressionResult:
+    def wrong(inputs: Mapping[str, pl.Expr], params: QuantityParams) -> ExpressionResult:
         return cast(ExpressionResult, PipelineResult(pl.DataFrame().lazy()))
 
     step = Step.model_validate_json(STEP_JSON)
@@ -323,7 +324,7 @@ def test_result_contracts() -> None:
         with pytest.raises(PluginExecutionError, match=expected):
             resolved.build()
 
-    def maybe_issues(inputs: Mapping[str, pl.Expr], _params: QuantityParams) -> ExpressionResult:
+    def maybe_issues(inputs: Mapping[str, pl.Expr], params: QuantityParams) -> ExpressionResult:
         return ExpressionResult(inputs["actual"])
 
     resolved = PluginRegistry([replace(QUANTITY, build=maybe_issues)]).resolve(step)
@@ -332,7 +333,7 @@ def test_result_contracts() -> None:
 
 
 def test_pipeline_wrong_result_preserves_contract_error() -> None:
-    def wrong(_frame: pl.LazyFrame, _params: ProjectionParams) -> PipelineResult:
+    def wrong(frame: pl.LazyFrame, params: ProjectionParams) -> PipelineResult:
         return cast(PipelineResult, ExpressionResult(pl.lit(1)))
 
     resolved = PluginRegistry([replace(PROJECTION, apply=wrong)]).resolve(
@@ -350,7 +351,7 @@ def test_pipeline_wrong_result_preserves_contract_error() -> None:
 def entry_points_fixture(monkeypatch: pytest.MonkeyPatch) -> tuple[list[EntryPoint], list[str]]:
     entries: list[EntryPoint] = []
     calls: list[str] = []
-    module = ModuleType("_datamorph_test_plugin")
+    module = ModuleType("datamorph_fixture_plugin")
     vars(module)["plugin"] = QUANTITY
     monkeypatch.setitem(modules, module.__name__, module)
     original_load = EntryPoint.load
@@ -368,8 +369,35 @@ def entry_points_fixture(monkeypatch: pytest.MonkeyPatch) -> tuple[list[EntryPoi
     return entries, calls
 
 
-def entry(name: str, target: str = "_datamorph_test_plugin:plugin") -> EntryPoint:
-    return EntryPoint(name=name, value=target, group=ENTRY_POINT_GROUP)
+TRUST = {"datamorph-test": "1.0"}
+
+
+class FixtureDistribution(Distribution):
+    def __init__(self, definition: str, package: str, version: str) -> None:
+        self.definition = definition
+        self.package = package
+        self.release = version
+
+    def read_text(self, filename: str) -> str | None:
+        if filename == "METADATA":
+            return f"Name: {self.package}\nVersion: {self.release}\n"
+        if filename == "entry_points.txt":
+            return self.definition
+        return None
+
+    def locate_file(self, path: str | os.PathLike[str]) -> Path:
+        return Path(path)
+
+
+def entry(
+    name: str,
+    target: str = "datamorph_fixture_plugin:plugin",
+    *,
+    package: str = "datamorph-test",
+    version: str = "1.0",
+) -> EntryPoint:
+    dist = FixtureDistribution(f"[{ENTRY_POINT_GROUP}]\n{name} = {target}\n", package, version)
+    return dist.entry_points[name]
 
 
 def test_discovery_only_loads_approved_entry_and_owns_allowlist(
@@ -380,7 +408,7 @@ def test_discovery_only_loads_approved_entry_and_owns_allowlist(
     allowed = {QUANTITY_ID}
     assert PluginRegistry().plugin_ids == ()
     assert calls == []
-    registry = PluginRegistry(allowed_external_ids=allowed)
+    registry = PluginRegistry(allowed_external_ids=allowed, trusted_distributions=TRUST)
     allowed.clear()
     entries.clear()
     assert calls == [QUANTITY_ID]
@@ -391,6 +419,30 @@ def test_discovery_only_loads_approved_entry_and_owns_allowlist(
     assert resolved.manifest.streamable
     assert resolved.manifest.row_preserving
     assert evaluate(registry, Step.model_validate_json(STEP_JSON))["qty"] == [5, 0, None]
+
+
+def test_matching_entry_id_is_insufficient_for_in_process_execution(
+    entry_points_fixture: tuple[list[EntryPoint], list[str]],
+) -> None:
+    entries, calls = entry_points_fixture
+    entries.append(entry(QUANTITY_ID, package="other-package"))
+    with pytest.raises(PluginRegistrationError, match="trusted_distributions"):
+        PluginRegistry(allowed_external_ids={QUANTITY_ID})
+    assert (
+        PluginRegistry(allowed_external_ids={QUANTITY_ID}, trusted_distributions=TRUST).plugin_ids
+        == ()
+    )
+    entries.append(entry(QUANTITY_ID, version="2.0"))
+    with pytest.raises(PluginRegistrationError, match="version"):
+        PluginRegistry(allowed_external_ids={QUANTITY_ID}, trusted_distributions=TRUST)
+    assert not calls
+    entries[-1] = entry(QUANTITY_ID)
+    registry = PluginRegistry(allowed_external_ids={QUANTITY_ID}, trusted_distributions=TRUST)
+    assert registry.manifest(QUANTITY_ID).api_version == PLUGIN_API_VERSION
+    origin = registry.distribution(QUANTITY_ID)
+    assert origin is not None
+    assert (origin.name, origin.version) == ("datamorph-test", "1.0")
+    assert calls == [QUANTITY_ID]
 
 
 def test_pipeline_combines_core_and_approved_plugin(
@@ -422,9 +474,9 @@ def test_pipeline_combines_core_and_approved_plugin(
         ),
         strip_prefix,
     )
-    monkeypatch.setattr(modules["_datamorph_test_plugin"], "plugin", plugin)
+    monkeypatch.setattr(modules["datamorph_fixture_plugin"], "plugin", plugin)
     entries.extend([entry(name), entry("blocked", "missing:plugin")])
-    registry = PluginRegistry.with_core(allowed_external_ids={name})
+    registry = PluginRegistry.with_core(allowed_external_ids={name}, trusted_distributions=TRUST)
     assert calls == [name]
     assert registry.plugin_ids == (
         "contact.email.normalize",
@@ -520,7 +572,9 @@ def test_core_operations_across_reject_checkpoints(
 ) -> None:
     entries, _ = entry_points_fixture
     entries.append(entry(QUANTITY_ID))
-    registry = PluginRegistry.with_core(allowed_external_ids={QUANTITY_ID})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={QUANTITY_ID}, trusted_distributions=TRUST
+    )
     source, target, errors = (
         tmp_path / f"{name}.parquet" for name in ("input", "output", "errors")
     )
@@ -652,7 +706,9 @@ def test_core_id_collision_rejected_before_any_load(
     entries, calls = entry_points_fixture
     entries.extend([entry(QUANTITY_ID), entry("core.cast", "missing:plugin")])
     with pytest.raises(PluginRegistrationError, match=r"core\.cast.*duplicate"):
-        PluginRegistry.with_core(allowed_external_ids={QUANTITY_ID, "core.cast"})
+        PluginRegistry.with_core(
+            allowed_external_ids={QUANTITY_ID, "core.cast"}, trusted_distributions=TRUST
+        )
     assert calls == []
 
 
@@ -666,10 +722,14 @@ def test_collisions_rejected_before_any_load(
     if reverse:
         entries.reverse()
     with pytest.raises(PluginRegistrationError, match="example.quantity.*duplicate"):
-        PluginRegistry(allowed_external_ids={QUANTITY_ID, "unrelated"})
+        PluginRegistry(allowed_external_ids={QUANTITY_ID, "unrelated"}, trusted_distributions=TRUST)
     entries.remove(next(candidate for candidate in entries if candidate.value == "missing:plugin"))
     with pytest.raises(PluginRegistrationError, match="example.quantity.*duplicate"):
-        PluginRegistry([QUANTITY], allowed_external_ids={QUANTITY_ID, "unrelated"})
+        PluginRegistry(
+            [QUANTITY],
+            allowed_external_ids={QUANTITY_ID, "unrelated"},
+            trusted_distributions=TRUST,
+        )
     assert calls == []
 
 
@@ -679,14 +739,14 @@ def test_manifest_mismatch_and_import_failure_leave_existing_snapshot(
     entries, calls = entry_points_fixture
     existing = PluginRegistry([QUANTITY])
     entries.extend(
-        [entry(QUANTITY_ID), entry("mismatch"), entry("broken", "_datamorph_nonexistent:plugin")]
+        [entry(QUANTITY_ID), entry("mismatch"), entry("broken", "datamorph_nonexistent:plugin")]
     )
     with pytest.raises(PluginRegistrationError, match="mismatch.*manifest.name"):
-        PluginRegistry(allowed_external_ids={QUANTITY_ID, "mismatch"})
+        PluginRegistry(allowed_external_ids={QUANTITY_ID, "mismatch"}, trusted_distributions=TRUST)
     with pytest.raises(PluginRegistrationError, match="broken.*load failed") as error:
-        PluginRegistry(allowed_external_ids={QUANTITY_ID, "broken"})
+        PluginRegistry(allowed_external_ids={QUANTITY_ID, "broken"}, trusted_distributions=TRUST)
     assert isinstance(error.value.__cause__, ModuleNotFoundError)
-    assert calls == [QUANTITY_ID, "mismatch", QUANTITY_ID, "broken"]
+    assert calls == [QUANTITY_ID, "mismatch", "broken"]
     assert existing.plugin_ids == (QUANTITY_ID,)
     assert evaluate(existing, Step.model_validate_json(STEP_JSON))["qty"] == [5, 0, None]
 

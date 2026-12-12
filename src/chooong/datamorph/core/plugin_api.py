@@ -26,13 +26,18 @@ from pydantic import (
     model_validator,
 )
 
-from chooong.datamorph.core.errors import ErrorContext, ErrorOperation, PluginError
+from chooong.datamorph.core.errors import (
+    ErrorContext,
+    ErrorOperation,
+    PluginError,
+    ResourceLimitError,
+)
 
 PLUGIN_API_VERSION: Final = 1
 ENTRY_POINT_GROUP: Final = "chooong.datamorph.plugins"
 
-_Identifier = Annotated[str, StringConstraints(pattern=r"\S")]
-type _JsonValue = str | bool | int | FiniteFloat | list[_JsonValue] | dict[str, _JsonValue] | None
+Identifier = Annotated[str, StringConstraints(pattern=r"\S")]
+type JsonValue = str | bool | int | FiniteFloat | list[JsonValue] | dict[str, JsonValue] | None
 
 
 class PluginKind(StrEnum):
@@ -68,15 +73,15 @@ class PluginExecutionError(PluginError, RuntimeError):
         super().__init__(message)
 
 
-class _PluginBindingError(ValueError):
+class PluginBindingError(ValueError):
     """A Core operation cannot bind its parameters to the input schema."""
 
 
-def _context(step_id: object, plugin: object) -> str:
+def step_label(step_id: object, plugin: object) -> str:
     return f"step {step_id!r}, plugin {plugin!r}"
 
 
-def _validation_details(exc: ValidationError) -> str:
+def validation_details(exc: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(map(str, error['loc'])) or '<root>'}: {error['msg']}"
         for error in exc.errors(include_url=False, include_context=False, include_input=False)
@@ -94,14 +99,14 @@ class Step(BaseModel):
         hide_input_in_errors=True,
     )
 
-    id: _Identifier
-    plugin: _Identifier
-    inputs: dict[_Identifier, _Identifier] = Field(default_factory=dict)
-    output: _Identifier | None = None
-    params: dict[str, _JsonValue] = Field(default_factory=dict)
+    id: Identifier
+    plugin: Identifier
+    inputs: dict[Identifier, Identifier] = Field(default_factory=dict)
+    output: Identifier | None = None
+    params: dict[str, JsonValue] = Field(default_factory=dict)
 
     @model_serializer(mode="wrap")
-    def _preserve_omitted_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+    def preserve_omitted_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
         data: dict[str, object] = handler(self)
         fields_set = self.model_fields_set
         if "inputs" not in fields_set and not self.inputs:
@@ -114,7 +119,7 @@ class Step(BaseModel):
 
     @model_validator(mode="wrap")
     @classmethod
-    def _with_context(cls, data: object, handler: ModelWrapValidatorHandler[Self]) -> Self:
+    def with_context(cls, data: object, handler: ModelWrapValidatorHandler[Self]) -> Self:
         try:
             return handler(data)
         except ValidationError as exc:
@@ -126,7 +131,7 @@ class Step(BaseModel):
                 step_id, plugin = data.get("id"), data.get("plugin")
             else:
                 step_id = plugin = None
-            raise ValueError(f"{_context(step_id, plugin)}: {_validation_details(exc)}") from exc
+            raise ValueError(f"{step_label(step_id, plugin)}: {validation_details(exc)}") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,14 +212,14 @@ class ResolvedExpression:
     plugin: str
     output: str
     manifest: PluginManifest[BaseModel]
-    _build: Callable[[], ExpressionResult]
-    _build_with_schema: Callable[[pl.Schema], ExpressionResult] | None = None
+    build_unbound: Callable[[], ExpressionResult]
+    build_with_schema: Callable[[pl.Schema], ExpressionResult] | None = None
 
     def build(self, schema: pl.Schema | None = None) -> ExpressionResult:
         """Build the value and masks once when adding this step to a plan."""
-        if schema is not None and self._build_with_schema is not None:
-            return self._build_with_schema(schema)
-        return self._build()
+        if schema is not None and self.build_with_schema is not None:
+            return self.build_with_schema(schema)
+        return self.build_unbound()
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,13 +227,13 @@ class ResolvedPipeline:
     id: str
     plugin: str
     manifest: PluginManifest[BaseModel]
-    _apply: Callable[[pl.LazyFrame], PipelineResult]
+    apply_bound: Callable[[pl.LazyFrame], PipelineResult]
 
     def apply(self, frame: pl.LazyFrame) -> PipelineResult:
         """Build the new lazy plan and its input-relative masks."""
         if not isinstance(frame, pl.LazyFrame):
-            raise TypeError(f"{_context(self.id, self.plugin)}: frame must be a Polars LazyFrame")
-        return self._apply(frame)
+            raise TypeError(f"{step_label(self.id, self.plugin)}: frame must be a Polars LazyFrame")
+        return self.apply_bound(frame)
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,15 +245,21 @@ class ResolvedPythonBatch:
     inputs: Mapping[str, str]
     output_dtype: pl.DataType
     issues: tuple[BatchIssue, ...]
-    _apply: Callable[[BatchInput], BatchResult]
+    apply_bound: Callable[[BatchInput], BatchResult]
 
     def apply(self, batch: BatchInput) -> BatchResult:
         """Call the bound plugin. The engine adapter validates its results."""
         try:
-            return self._apply(batch)
+            return self.apply_bound(batch)
+        except ResourceLimitError as exc:
+            if exc.context is None:
+                exc.context = ErrorContext(
+                    ErrorOperation.RUN, step_id=self.id, plugin_id=self.plugin
+                )
+            raise
         except Exception as exc:
             raise PluginExecutionError(
-                f"{_context(self.id, self.plugin)}: Python batch callback failed",
+                f"{step_label(self.id, self.plugin)}: Python batch callback failed",
                 context=ErrorContext(ErrorOperation.RUN, step_id=self.id, plugin_id=self.plugin),
             ) from exc
 
@@ -256,12 +267,12 @@ class ResolvedPythonBatch:
 type ResolvedStep = ResolvedExpression | ResolvedPipeline | ResolvedPythonBatch
 
 
-def _has_text(value: object) -> bool:
+def has_text(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _check_manifest(manifest: PluginManifest[BaseModel], kind: PluginKind) -> None:
-    if not _has_text(manifest.name):
+def check_manifest(manifest: PluginManifest[BaseModel], kind: PluginKind) -> None:
+    if not has_text(manifest.name):
         raise ValueError("manifest.name must be a non-empty ID")
     if type(manifest.api_version) is not int or manifest.api_version != PLUGIN_API_VERSION:
         raise ValueError(f"manifest.api_version must be {PLUGIN_API_VERSION}")
@@ -276,8 +287,8 @@ def _check_manifest(manifest: PluginManifest[BaseModel], kind: PluginKind) -> No
         or issubclass(model, RootModel)
     ):
         raise ValueError("manifest.params_model must be a Pydantic model with named fields")
-    _check_roles(manifest.input_roles, kind)
-    _check_input_dtypes(manifest)
+    check_roles(manifest.input_roles, kind)
+    check_input_dtypes(manifest)
     for field, value in (
         ("streamable", manifest.streamable),
         ("deterministic", manifest.deterministic),
@@ -288,8 +299,8 @@ def _check_manifest(manifest: PluginManifest[BaseModel], kind: PluginKind) -> No
             raise ValueError(f"manifest.{field} must be a boolean")
 
 
-def _check_roles(roles: tuple[str, ...], kind: PluginKind) -> None:
-    if not isinstance(roles, tuple) or not all(_has_text(role) for role in roles):
+def check_roles(roles: tuple[str, ...], kind: PluginKind) -> None:
+    if not isinstance(roles, tuple) or not all(has_text(role) for role in roles):
         raise ValueError("manifest.input_roles must be a tuple of non-empty role names")
     if len(set(roles)) != len(roles):
         raise ValueError("manifest.input_roles contains duplicate names")
@@ -297,7 +308,7 @@ def _check_roles(roles: tuple[str, ...], kind: PluginKind) -> None:
         raise ValueError("manifest.input_roles must be empty for pipeline plugins")
 
 
-def _check_input_dtypes(manifest: PluginManifest[BaseModel]) -> None:
+def check_input_dtypes(manifest: PluginManifest[BaseModel]) -> None:
     constraints = manifest.input_dtypes
     if not isinstance(constraints, tuple):
         raise ValueError("manifest.input_dtypes must be a tuple")
@@ -313,57 +324,57 @@ def _check_input_dtypes(manifest: PluginManifest[BaseModel]) -> None:
         seen.add(constraint.role)
 
 
-def _check_issues(value: object, *, emits_issues: bool) -> None:
+def check_issues(value: object, *, emits_issues: bool) -> None:
     if not isinstance(value, tuple):
         raise TypeError("result.issues must be a tuple")
     if value and not emits_issues:
         raise ValueError("result.issues contradicts manifest.emits_issues=False")
     for index, rule in enumerate(value):
-        if not _is_issue_rule(rule):
+        if not is_issue_rule(rule):
             raise TypeError(f"result.issues.{index} must be a valid IssueRule")
 
 
-def _is_issue_rule(rule: object) -> bool:
+def is_issue_rule(rule: object) -> bool:
     return (
         isinstance(rule, IssueRule)
         and isinstance(rule.invalid, pl.Expr)
-        and _has_text(rule.code)
-        and _has_text(rule.message)
-        and (rule.field is None or _has_text(rule.field))
+        and has_text(rule.code)
+        and has_text(rule.message)
+        and (rule.field is None or has_text(rule.field))
         and (rule.raw_value is None or isinstance(rule.raw_value, pl.Expr))
     )
 
 
-def _bind_params[Model: BaseModel](model: type[Model], step: Step) -> Model:
+def bind_params[Model: BaseModel](model: type[Model], step: Step) -> Model:
     try:
         return model.model_validate(step.params, extra="forbid")
     except ValidationError as exc:
         raise StepValidationError(
-            f"{_context(step.id, step.plugin)}: params: {_validation_details(exc)}"
+            f"{step_label(step.id, step.plugin)}: params: {validation_details(exc)}"
         ) from exc
     except Exception as exc:
         raise PluginExecutionError(
-            f"{_context(step.id, step.plugin)}: params validation failed",
+            f"{step_label(step.id, step.plugin)}: params validation failed",
             context=ErrorContext(ErrorOperation.COMPILE, step_id=step.id, plugin_id=step.plugin),
         ) from exc
 
 
-def _check_input_schema(
+def check_input_schema(
     inputs: Mapping[str, str], constraints: tuple[InputDType, ...], schema: pl.Schema
 ) -> None:
     for role, name in inputs.items():
         if name not in schema:
-            raise _PluginBindingError(f"missing input column {name!r} for role {role!r}")
+            raise PluginBindingError(f"missing input column {name!r} for role {role!r}")
     for constraint in constraints:
         name = inputs[constraint.role]
         if schema[name] != constraint.dtype:
-            raise _PluginBindingError(
+            raise PluginBindingError(
                 f"input column {name!r} requires {constraint.dtype}, got {schema[name]}"
             )
 
 
-def _bind_expression_fields(step: Step, roles: tuple[str, ...]) -> tuple[Mapping[str, str], str]:
-    context = _context(step.id, step.plugin)
+def bind_expression_fields(step: Step, roles: tuple[str, ...]) -> tuple[Mapping[str, str], str]:
+    context = step_label(step.id, step.plugin)
     missing = sorted(set(roles) - step.inputs.keys())
     extra = sorted(step.inputs.keys() - set(roles))
     if missing or extra:
@@ -375,49 +386,49 @@ def _bind_expression_fields(step: Step, roles: tuple[str, ...]) -> tuple[Mapping
     return MappingProxyType({role: step.inputs[role] for role in roles}), step.output
 
 
-class _Plugin(ABC):
+class Plugin(ABC):
     __slots__ = ()
 
     @abstractmethod
-    def _manifest(self) -> PluginManifest[BaseModel]: ...
+    def describe(self) -> PluginManifest[BaseModel]: ...
 
     @abstractmethod
-    def _check(self) -> None: ...
+    def validate_contract(self) -> None: ...
 
     @abstractmethod
-    def _resolve(self, step: Step) -> ResolvedStep: ...
+    def resolve_plugin(self, step: Step) -> ResolvedStep: ...
 
 
 @dataclass(frozen=True, slots=True)
-class _ExpressionPlugin[Model: BaseModel](_Plugin):
+class ExpressionPluginBase[Model: BaseModel](Plugin):
     manifest: PluginManifest[Model]
 
-    def _manifest(self) -> PluginManifest[BaseModel]:
+    def describe(self) -> PluginManifest[BaseModel]:
         return self.manifest
 
-    def _check(self) -> None:
-        _check_manifest(self.manifest, PluginKind.EXPRESSION)
+    def validate_contract(self) -> None:
+        check_manifest(self.manifest, PluginKind.EXPRESSION)
 
     @abstractmethod
-    def _expression(
+    def expression(
         self, inputs: Mapping[str, pl.Expr], params: Model, schema: pl.Schema | None
     ) -> ExpressionResult: ...
 
-    def _resolve(self, step: Step) -> ResolvedExpression:
-        context = _context(step.id, step.plugin)
+    def resolve_plugin(self, step: Step) -> ResolvedExpression:
+        context = step_label(step.id, step.plugin)
         operation = ErrorContext(ErrorOperation.COMPILE, step_id=step.id, plugin_id=step.plugin)
-        input_names, output = _bind_expression_fields(step, self.manifest.input_roles)
+        input_names, output = bind_expression_fields(step, self.manifest.input_roles)
         inputs = MappingProxyType(
             {role: cs.by_name(name).as_expr() for role, name in input_names.items()}
         )
-        params = _bind_params(self.manifest.params_model, step)
+        params = bind_params(self.manifest.params_model, step)
 
         def build(schema: pl.Schema | None) -> ExpressionResult:
             try:
                 if schema is not None:
-                    _check_input_schema(input_names, self.manifest.input_dtypes, schema)
-                result = self._expression(inputs, params, schema)
-            except _PluginBindingError as exc:
+                    check_input_schema(input_names, self.manifest.input_dtypes, schema)
+                result = self.expression(inputs, params, schema)
+            except PluginBindingError as exc:
                 raise StepValidationError(f"{context}: {exc}") from exc
             except Exception as exc:
                 raise PluginExecutionError(f"{context}: build failed", context=operation) from exc
@@ -426,7 +437,7 @@ class _ExpressionPlugin[Model: BaseModel](_Plugin):
                     result.value, pl.Expr
                 ):
                     raise TypeError("build must return ExpressionResult with a Polars Expr value")
-                _check_issues(result.issues, emits_issues=self.manifest.emits_issues)
+                check_issues(result.issues, emits_issues=self.manifest.emits_issues)
                 return result
             except (TypeError, ValueError) as exc:
                 raise PluginExecutionError(
@@ -439,34 +450,34 @@ class _ExpressionPlugin[Model: BaseModel](_Plugin):
 
 
 @dataclass(frozen=True, slots=True)
-class ExpressionPlugin[Model: BaseModel](_ExpressionPlugin[Model]):
+class ExpressionPlugin[Model: BaseModel](ExpressionPluginBase[Model]):
     build: Callable[[Mapping[str, pl.Expr], Model], ExpressionResult]
 
-    def _check(self) -> None:
-        _check_manifest(self.manifest, PluginKind.EXPRESSION)
+    def validate_contract(self) -> None:
+        check_manifest(self.manifest, PluginKind.EXPRESSION)
         if not callable(self.build):
             raise TypeError("expression plugin requires callable build")
 
-    def _expression(
+    def expression(
         self, inputs: Mapping[str, pl.Expr], params: Model, schema: pl.Schema | None
     ) -> ExpressionResult:
         return self.build(inputs, params)
 
 
 @dataclass(frozen=True, slots=True)
-class _SchemaExpressionPlugin[Model: BaseModel](_ExpressionPlugin[Model]):
+class SchemaExpressionPlugin[Model: BaseModel](ExpressionPluginBase[Model]):
     build: Callable[[Mapping[str, pl.Expr], Model, pl.Schema], ExpressionResult]
 
-    def _expression(
+    def expression(
         self, inputs: Mapping[str, pl.Expr], params: Model, schema: pl.Schema | None
     ) -> ExpressionResult:
         if schema is None:
-            raise _PluginBindingError("build requires the input schema")
+            raise PluginBindingError("build requires the input schema")
         return self.build(inputs, params, schema)
 
 
 @dataclass(frozen=True, slots=True)
-class PythonBatchPlugin[Model: BaseModel](_Plugin):
+class PythonBatchPlugin[Model: BaseModel](Plugin):
     """An elementwise expression implemented by a bounded Python batch callback."""
 
     manifest: PluginManifest[Model]
@@ -474,11 +485,11 @@ class PythonBatchPlugin[Model: BaseModel](_Plugin):
     apply: Callable[[BatchInput, Model], BatchResult]
     issues: tuple[BatchIssue, ...] = ()
 
-    def _manifest(self) -> PluginManifest[BaseModel]:
+    def describe(self) -> PluginManifest[BaseModel]:
         return self.manifest
 
-    def _check(self) -> None:
-        _check_manifest(self.manifest, PluginKind.EXPRESSION)
+    def validate_contract(self) -> None:
+        check_manifest(self.manifest, PluginKind.EXPRESSION)
         if self.manifest.backend is not PluginBackend.PYTHON_BATCH:
             raise ValueError("PythonBatchPlugin requires backend 'python_batch'")
         if not self.manifest.input_roles:
@@ -490,8 +501,8 @@ class PythonBatchPlugin[Model: BaseModel](_Plugin):
         for issue in self.issues:
             if (
                 not isinstance(issue, BatchIssue)
-                or not _has_text(issue.code)
-                or not _has_text(issue.message)
+                or not has_text(issue.code)
+                or not has_text(issue.message)
                 or (
                     issue.input_role is not None
                     and issue.input_role not in self.manifest.input_roles
@@ -499,9 +510,9 @@ class PythonBatchPlugin[Model: BaseModel](_Plugin):
             ):
                 raise ValueError("each BatchIssue requires a code, message and optional input role")
 
-    def _resolve(self, step: Step) -> ResolvedPythonBatch:
-        inputs, output = _bind_expression_fields(step, self.manifest.input_roles)
-        params = _bind_params(self.manifest.params_model, step)
+    def resolve_plugin(self, step: Step) -> ResolvedPythonBatch:
+        inputs, output = bind_expression_fields(step, self.manifest.input_roles)
+        params = bind_params(self.manifest.params_model, step)
         return ResolvedPythonBatch(
             step.id,
             step.plugin,
@@ -515,17 +526,17 @@ class PythonBatchPlugin[Model: BaseModel](_Plugin):
 
 
 @dataclass(frozen=True, slots=True)
-class _PipelinePlugin[Model: BaseModel](_Plugin):
+class PipelinePluginBase[Model: BaseModel](Plugin):
     manifest: PluginManifest[Model]
 
-    def _manifest(self) -> PluginManifest[BaseModel]:
+    def describe(self) -> PluginManifest[BaseModel]:
         return self.manifest
 
-    def _check(self) -> None:
-        _check_manifest(self.manifest, PluginKind.PIPELINE)
+    def validate_contract(self) -> None:
+        check_manifest(self.manifest, PluginKind.PIPELINE)
 
-    def _bind(self, step: Step) -> Model:
-        context = _context(step.id, step.plugin)
+    def bind_parameters(self, step: Step) -> Model:
+        context = step_label(step.id, step.plugin)
         forbidden = step.model_fields_set & {"inputs", "output"}
         if step.inputs:
             forbidden.add("inputs")
@@ -533,22 +544,22 @@ class _PipelinePlugin[Model: BaseModel](_Plugin):
             raise StepValidationError(
                 f"{context}: pipeline plugins forbid fields {sorted(forbidden)}"
             )
-        return _bind_params(self.manifest.params_model, step)
+        return bind_params(self.manifest.params_model, step)
 
 
 @dataclass(frozen=True, slots=True)
-class PipelinePlugin[Model: BaseModel](_PipelinePlugin[Model]):
+class PipelinePlugin[Model: BaseModel](PipelinePluginBase[Model]):
     apply: Callable[[pl.LazyFrame, Model], PipelineResult]
 
-    def _check(self) -> None:
-        _check_manifest(self.manifest, PluginKind.PIPELINE)
+    def validate_contract(self) -> None:
+        check_manifest(self.manifest, PluginKind.PIPELINE)
         if not callable(self.apply):
             raise TypeError("pipeline plugin requires callable apply")
 
-    def _resolve(self, step: Step) -> ResolvedPipeline:
-        context = _context(step.id, step.plugin)
+    def resolve_plugin(self, step: Step) -> ResolvedPipeline:
+        context = step_label(step.id, step.plugin)
         operation = ErrorContext(ErrorOperation.RUN, step_id=step.id, plugin_id=step.plugin)
-        params = self._bind(step)
+        params = self.bind_parameters(step)
 
         def apply(frame: pl.LazyFrame) -> PipelineResult:
             try:
@@ -560,7 +571,7 @@ class PipelinePlugin[Model: BaseModel](_PipelinePlugin[Model]):
                     result.frame, pl.LazyFrame
                 ):
                     raise TypeError("apply must return PipelineResult with a Polars LazyFrame")
-                _check_issues(result.issues, emits_issues=self.manifest.emits_issues)
+                check_issues(result.issues, emits_issues=self.manifest.emits_issues)
                 return result
             except (TypeError, ValueError) as exc:
                 raise PluginExecutionError(

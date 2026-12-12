@@ -40,6 +40,8 @@ Both operations use `params.columns`, a nonempty list of distinct existing
 scalar columns. They compare complete keys exactly, including matching nulls
 at the same positions. Matching is case-sensitive for strings.
 
+The two operations require `source.max_rows` or a verified hard memory budget.
+
 - `dedup.mark` writes a Boolean column named by `params.output`. Every member
   of a group containing two or more rows gets `true`.
 - `records.deduplicate` keeps the first row for each key by default. Set
@@ -81,7 +83,7 @@ uv pip install --find-links dist/plugins chooong.datamorph-domains==0.1.0
 ```
 
 The host approves individual IDs with
-`PluginRegistry.with_core(allowed_external_ids={"banking.iban.validate"})`.
+`PluginRegistry.with_core(allowed_external_ids={"banking.iban.validate"}, trusted_distributions={"chooong.datamorph-domains": "0.1.0"})`.
 Pass that registry to `Pipeline(config, registry=registry)`. These plugins
 use native Polars expressions. They process records offline with the supplied
 reference data. Syntax and checksum validation cover the identifier itself.

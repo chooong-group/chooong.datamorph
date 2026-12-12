@@ -13,7 +13,7 @@ from chooong.datamorph import FileSystemPolicy, PathPolicyError, Pipeline, Pipel
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux filesystem policy")
 
 
-def _pipeline(root: Path, source: Path) -> Pipeline:
+def build_pipeline(root: Path, source: Path) -> Pipeline:
     allowed = root / "allowed"
     allowed.mkdir(exist_ok=True)
     filesystem = FileSystemPolicy((allowed,), (allowed,), (allowed,))
@@ -38,7 +38,7 @@ def _pipeline(root: Path, source: Path) -> Pipeline:
 
 def test_restricted_run_keeps_real_paths_under_roots(tmp_path: Path) -> None:
     source = tmp_path / "allowed" / "records.csv"
-    pipeline = _pipeline(tmp_path, source)
+    pipeline = build_pipeline(tmp_path, source)
     source.write_text("id\n1\nbad\n2\n", encoding="utf-8")
     report = pipeline.compile().run()
     assert report.output_file.read_text(encoding="utf-8") == '{"id":1}\n{"id":2}\n'
@@ -54,7 +54,7 @@ def test_restricted_filesystem_rejects_unsafe_sources(tmp_path: Path, kind: str)
         source = source.parent / ".." / outside.name
     elif kind == "outside":
         source = outside
-    pipeline = _pipeline(tmp_path, source)
+    pipeline = build_pipeline(tmp_path, source)
     if kind == "symlink":
         source.symlink_to(outside)
     elif kind == "hardlink":
@@ -67,7 +67,7 @@ def test_restricted_filesystem_rejects_unsafe_sources(tmp_path: Path, kind: str)
 
 def test_restricted_filesystem_rechecks_destination_before_run(tmp_path: Path) -> None:
     source = tmp_path / "allowed" / "records.csv"
-    pipeline = _pipeline(tmp_path, source)
+    pipeline = build_pipeline(tmp_path, source)
     source.write_text("id\n1\n", encoding="utf-8")
     plan = pipeline.compile()
     outside = tmp_path / "outside"
@@ -82,7 +82,7 @@ if sys.platform == "linux":
     @pytest.mark.parametrize("keep_acl", [False, True])
     def test_overwrite_preserves_explicit_linux_acl(tmp_path: Path, keep_acl: bool) -> None:
         source = tmp_path / "allowed" / "records.csv"
-        pipeline = _pipeline(tmp_path, source)
+        pipeline = build_pipeline(tmp_path, source)
         source.write_text("id\n1\n", encoding="utf-8")
         # Linux POSIX ACL xattr v2. The default grants a named uid read access.
         acl = struct.pack("<I", 2) + b"".join(

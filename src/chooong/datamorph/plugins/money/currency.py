@@ -10,58 +10,58 @@ from pydantic import Field
 from chooong.datamorph.core.plugin_api import (
     ExpressionPlugin,
     ExpressionResult,
-    _PluginBindingError,
+    PluginBindingError,
 )
-from chooong.datamorph.core.schema import _string
+from chooong.datamorph.core.schema import string
 from chooong.datamorph.plugins.common import (
-    _STRING_INPUT,
-    _VALUE,
-    _checked,
-    _manifest,
-    _Params,
+    STRING_INPUT,
+    VALUE,
+    Params,
+    checked,
+    expression_manifest,
 )
 
-type _Code = Annotated[str, Field(pattern=r"\A[A-Z]{3}\z")]
+type CurrencyCode = Annotated[str, Field(pattern=r"\A[A-Z]{3}\z")]
 
 
-class _CurrencyParams(_Params):
-    aliases: Annotated[dict[str, _Code], Field(min_length=1)]
+class CurrencyParams(Params):
+    aliases: Annotated[dict[str, CurrencyCode], Field(min_length=1)]
 
 
-def _normalize_currency(inputs: Mapping[str, pl.Expr], params: _CurrencyParams) -> ExpressionResult:
-    source = inputs[_VALUE]
+def normalize_currency(inputs: Mapping[str, pl.Expr], params: CurrencyParams) -> ExpressionResult:
+    source = inputs[VALUE]
     codes = {code: code for code in params.aliases.values()}
     for alias, code in params.aliases.items():
-        key = _string(alias).strip().upper()
+        key = string(alias).strip().upper()
         if not key or codes.get(key, code) != code:
-            raise _PluginBindingError("params.aliases contains an empty or conflicting alias")
+            raise PluginBindingError("params.aliases contains an empty or conflicting alias")
         codes[key] = code
     value = (
         source.str.strip_chars()
         .str.to_uppercase()
         .replace_strict(codes, default=None, return_dtype=pl.String)
     )
-    return _checked(
+    return checked(
         source,
         value,
         source.is_not_null() & value.is_null(),
-        _IssueCode.CURRENCY_UNKNOWN,
+        IssueCode.CURRENCY_UNKNOWN,
         "Currency is absent from the configured aliases and codes",
     )
 
 
-class _IssueCode(StrEnum):
+class IssueCode(StrEnum):
     CURRENCY_UNKNOWN = "CURRENCY_UNKNOWN"
 
 
 PLUGINS = (
     ExpressionPlugin(
-        _manifest(
+        expression_manifest(
             "core.currency.normalize",
-            _CurrencyParams,
-            input_dtypes=_STRING_INPUT,
+            CurrencyParams,
+            input_dtypes=STRING_INPUT,
             emits_issues=True,
         ),
-        _normalize_currency,
+        normalize_currency,
     ),
 )

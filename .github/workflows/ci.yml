@@ -36,6 +36,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/tooling
+        with:
+          # Python 3.14 measures branch coverage in native Polars worker threads.
+          python-version: "3.14"
       - run: uv lock --check
       - run: uv sync --frozen
       - name: Install plugin wheels for tests
@@ -48,7 +51,45 @@ jobs:
       - run: uv run --frozen --no-sync ruff check src integrations tests
       - run: uv run --frozen --no-sync ruff format --check src integrations tests
       - run: uv run --frozen --no-sync mypy src integrations tests
-      - run: uv run --frozen --no-sync pytest --cov --cov-report=term-missing
+      - name: Run the full suite with branch coverage on Python 3.14
+        run: uv run --frozen --no-sync pytest --cov --cov-report=term-missing
+      - name: Run the full suite on each other supported CPython version
+        run: |
+          versions=$(uv run --frozen --no-sync python - <<'PY'
+          import json
+          import subprocess
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          with Path("pyproject.toml").open("rb") as file:
+              requires_python = tomllib.load(file)["project"]["requires-python"]
+          downloads = json.loads(subprocess.check_output([
+              "uv", "python", "list", f"cpython{requires_python}",
+              "--only-downloads", "--output-format", "json",
+          ]))
+          versions = {
+              (entry["version_parts"]["major"], entry["version_parts"]["minor"])
+              for entry in downloads
+              if entry["variant"] == "default"
+          }
+          coverage_version = sys.version_info[:2]
+          if coverage_version not in versions:
+              raise SystemExit(
+                  f"The coverage interpreter is outside the CPython versions available for {requires_python}"
+              )
+          for major, minor in sorted(versions - {coverage_version}):
+              print(f"{major}.{minor}")
+          PY
+          )
+          for version in $versions; do
+            echo "::group::Full test suite on CPython $version"
+            test_env="$RUNNER_TEMP/functional-$version"
+            UV_PROJECT_ENVIRONMENT="$test_env" uv sync --frozen --python "$version"
+            uv pip install --python "$test_env/bin/python" --no-deps "$RUNNER_TEMP"/plugin-wheel/*.whl
+            "$test_env/bin/python" -I -m pytest
+            echo "::endgroup::"
+          done
       - run: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
       - run: cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
       - name: Run Rust tests with the configured Python runtime

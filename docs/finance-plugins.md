@@ -2,7 +2,7 @@
 
 Install `chooong.datamorph-finance` alongside the Core wheel from the same
 source revision. The host approves individual IDs with
-`PluginRegistry.with_core(allowed_external_ids={...})` and passes the
+`PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"})` and passes the
 registry to `Pipeline(config, registry=registry)`. All three plugins use
 native Polars expressions.
 

@@ -114,7 +114,7 @@ select = [
     "T20",   # flake8-print
     "UP",    # pyupgrade (for deprecated Python syntax/types)
 ]
-extend-select = ["TID252"]
+extend-select = ["TID252", "PLR0913"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"

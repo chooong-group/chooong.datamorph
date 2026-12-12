@@ -46,7 +46,7 @@ key. The Rust reference expression requires its documented Polars version.
 
 | Plugin ID | Use | Backend | Example |
 | --- | --- | --- | --- |
-| `core.cast` | Convert text to Int64. | Polars | [`cast.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/cast.py) |
+| `core.cast` | Convert between supported types with loss checks. | Polars | [`cast.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/cast.py) |
 | `core.number.parse_decimal` | Parse locale-formatted text as an exact Decimal. | Polars | [`parse_decimal.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/number/parse_decimal.py) |
 | `core.money.parse` | Parse an exact amount and currency. | Polars | [`parse.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/money/parse.py) |
 | `core.money.format` | Format an amount and currency as text. | Polars | [`format.py`](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/plugins/money/format.py) |

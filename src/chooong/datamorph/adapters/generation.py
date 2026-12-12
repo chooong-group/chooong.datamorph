@@ -19,13 +19,13 @@ from chooong.datamorph.core.errors import (
     ErrorOperation,
     PublicationError,
     PublicationIntegrityError,
-    _file_errors,
+    file_errors,
 )
 
-_Count = Annotated[int, Field(ge=0)]
+Count = Annotated[int, Field(ge=0)]
 
 
-def _validate_artifact_name(name: str) -> None:
+def validate_artifact_name(name: str) -> None:
     if (
         not name
         or name in (".", "..")
@@ -54,12 +54,12 @@ class PublicationArtifact(BaseModel):
 
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", hide_input_in_errors=True)
     name: str
-    size: _Count
+    size: Count
     sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
     @model_validator(mode="after")
-    def _valid_name(self) -> Self:
-        _validate_artifact_name(self.name)
+    def valid_name(self) -> Self:
+        validate_artifact_name(self.name)
         return self
 
 
@@ -71,12 +71,12 @@ class PublicationManifest(BaseModel):
     run_id: UUID
     output: PublicationArtifact
     errors: PublicationArtifact | None
-    input_rows: _Count
-    output_rows: _Count
-    rejected_rows: _Count
-    duplicate_rows_removed: _Count
-    error_count: _Count
-    error_counts_by_code: dict[str, _Count]
+    input_rows: Count
+    output_rows: Count
+    rejected_rows: Count
+    duplicate_rows_removed: Count
+    error_count: Count
+    error_counts_by_code: dict[str, Count]
 
     @property
     def generation(self) -> str:
@@ -84,7 +84,7 @@ class PublicationManifest(BaseModel):
         return f"datamorph-generation-{self.run_id.hex}"
 
     @model_validator(mode="after")
-    def _valid_counts(self) -> Self:
+    def valid_counts(self) -> Self:
         if self.input_rows != self.output_rows + self.rejected_rows + self.duplicate_rows_removed:
             raise ValueError("publication row counts do not balance")
         if self.error_count != sum(self.error_counts_by_code.values()):
@@ -94,7 +94,7 @@ class PublicationManifest(BaseModel):
         return self
 
 
-def _sync_directory(path: Path) -> None:
+def sync_directory(path: Path) -> None:
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
@@ -102,7 +102,7 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def _artifact(file: BufferedReader, name: str) -> PublicationArtifact:
+def read_artifact_metadata(file: BufferedReader, name: str) -> PublicationArtifact:
     return PublicationArtifact(
         name=name,
         size=os.fstat(file.fileno()).st_size,
@@ -110,16 +110,16 @@ def _artifact(file: BufferedReader, name: str) -> PublicationArtifact:
     )
 
 
-def _write_artifact(staged: Path, folder: Path, name: str) -> PublicationArtifact:
+def write_artifact(staged: Path, folder: Path, name: str) -> PublicationArtifact:
     with staged.open("rb") as file:
         os.fchmod(file.fileno(), 0o600)
         os.fsync(file.fileno())
-        artifact = _artifact(file, name)
+        artifact = read_artifact_metadata(file, name)
     staged.rename(folder / name)
     return artifact
 
 
-def _write_manifest(path: Path, manifest: PublicationManifest) -> None:
+def write_manifest(path: Path, manifest: PublicationManifest) -> None:
     with path.open("x", encoding="utf-8", newline="\n") as file:
         os.fchmod(file.fileno(), 0o600)
         file.write(manifest.model_dump_json() + "\n")
@@ -128,7 +128,7 @@ def _write_manifest(path: Path, manifest: PublicationManifest) -> None:
 
 
 @contextmanager
-def _read_regular(parent: int, name: str) -> Iterator[BufferedReader]:
+def read_regular(parent: int, name: str) -> Iterator[BufferedReader]:
     # O_NONBLOCK prevents waiting on a FIFO before descriptor validation.
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     try:
@@ -140,9 +140,9 @@ def _read_regular(parent: int, name: str) -> Iterator[BufferedReader]:
         os.close(fd)
 
 
-def _verify_artifact(parent: int, artifact: PublicationArtifact) -> None:
-    with _read_regular(parent, artifact.name) as file:
-        if _artifact(file, artifact.name) != artifact:
+def verify_artifact(parent: int, artifact: PublicationArtifact) -> None:
+    with read_regular(parent, artifact.name) as file:
+        if read_artifact_metadata(file, artifact.name) != artifact:
             raise PublicationIntegrityError(
                 f"committed artifact {artifact.name!r} failed integrity verification"
             )
@@ -150,16 +150,16 @@ def _verify_artifact(parent: int, artifact: PublicationArtifact) -> None:
 
 def recover_publication(manifest: Path) -> PublicationManifest:
     """Read the visible commit and verify its files against the recorded checksums."""
-    with _file_errors(ErrorOperation.RECOVER, manifest):
-        return _recover_publication(manifest)
+    with file_errors(ErrorOperation.RECOVER, manifest):
+        return recover_published_generation(manifest)
 
 
-def _recover_publication(manifest: Path) -> PublicationManifest:
+def recover_published_generation(manifest: Path) -> PublicationManifest:
     if os.name != "posix":
         raise ValueError("generation recovery requires POSIX file descriptors")
     parent = os.open(manifest.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        with _read_regular(parent, manifest.name) as file:
+        with read_regular(parent, manifest.name) as file:
             try:
                 record = PublicationManifest.model_validate_json(file.read())
             except ValidationError as cause:
@@ -168,9 +168,9 @@ def _recover_publication(manifest: Path) -> PublicationManifest:
             record.generation, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
         )
         try:
-            _verify_artifact(generation, record.output)
+            verify_artifact(generation, record.output)
             if record.errors is not None:
-                _verify_artifact(generation, record.errors)
+                verify_artifact(generation, record.errors)
         finally:
             os.close(generation)
     finally:

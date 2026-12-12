@@ -142,8 +142,8 @@ uv build --wheel --out-dir dist/plugins integrations/banking-commerce
 uv pip install --find-links dist/plugins chooong.datamorph-domains==0.1.0
 ```
 
-Your application approves the plugin by ID and passes the resulting registry
-to the pipeline. Save this block as `gtin_example.py` and run
+Your application approves the plugin ID and the installed wheel version, then passes
+the resulting registry to the pipeline. Save this block as `gtin_example.py` and run
 `uv run --frozen --no-sync python gtin_example.py`.
 
 ```python
@@ -154,7 +154,10 @@ from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry
 
 plugin_id = "commerce.gtin.normalize"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(
+    allowed_external_ids={plugin_id},
+    trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+)
 
 with TemporaryDirectory() as directory:
     work = Path(directory)
@@ -208,3 +211,8 @@ points, approve plugin IDs and diagnose missing plugins.
 - [Benchmarks](docs/benchmarks.md) show measured throughput and memory use with verification commands.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+
+The pipeline connects typed configuration and plugin contracts to the file
+adapters. The [Python API guide](docs/python-api.md) lists the supported
+import paths and the [plugin guide](docs/plugins.md#isolated-batch-plugins)
+describes the optional isolated batch runner.

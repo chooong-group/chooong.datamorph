@@ -1,15 +1,20 @@
 """DataMorph's public pipeline API and native Rust module."""
 
 from chooong.datamorph import rust
+from chooong.datamorph.adapters.filesystem import FileSystemPolicy, PathPolicyError
+from chooong.datamorph.adapters.generation import (
+    PublicationArtifact,
+    PublicationDurabilityError,
+    PublicationManifest,
+    recover_publication,
+)
+from chooong.datamorph.adapters.workspace import (
+    RunInterrupted,
+    cancel_on_sigterm,
+    cleanup_workspaces,
+)
 from chooong.datamorph.core.config import PipelineConfig, PublicationConfig
 from chooong.datamorph.core.diagnostics import DiagnosticAction, DiagnosticRule
-from chooong.datamorph.core.engine import (
-    ExecutionPlan,
-    ExecutionReport,
-    PartialPublicationError,
-    Pipeline,
-    PipelineAbort,
-)
 from chooong.datamorph.core.errors import (
     ConfigurationError,
     DataMorphError,
@@ -34,14 +39,13 @@ from chooong.datamorph.core.errors import (
     SourceLimitError,
     SourceRecordError,
 )
-from chooong.datamorph.core.filesystem import FileSystemPolicy, PathPolicyError
-from chooong.datamorph.core.generation import (
-    PublicationArtifact,
-    PublicationDurabilityError,
-    PublicationManifest,
-    recover_publication,
+from chooong.datamorph.pipeline import (
+    ExecutionPlan,
+    ExecutionReport,
+    PartialPublicationError,
+    Pipeline,
+    PipelineAbort,
 )
-from chooong.datamorph.core.workspace import RunInterrupted, cancel_on_sigterm, cleanup_workspaces
 
 __all__ = [
     "ConfigurationError",

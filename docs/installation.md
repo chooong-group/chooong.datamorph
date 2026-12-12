@@ -70,9 +70,8 @@ plugin tests. See [distribution builds](https://github.com/chooong-group/chooong
 
 Each top-level `integrations/` directory has its own `pyproject.toml` and
 builds its own wheel. The Python module `chooong.datamorph.integrations` in
-the base wheel handles entry-point discovery. When the application approves
-an installed ID, `PluginRegistry.with_core(allowed_external_ids=...)` loads
-that plugin.
+the base wheel handles entry-point discovery. The application approves IDs and exact distribution versions in
+[its registry configuration](plugins.md#installed-plugins).
 
 For the checkout's own environment, build the chosen wheel as above and
 install it into `.venv`. For Banking and Commerce, run the following command.

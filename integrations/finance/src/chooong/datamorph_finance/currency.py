@@ -7,25 +7,33 @@ from typing import Final
 
 import polars as pl
 
-from chooong.datamorph.core.plugin_api import _SchemaExpressionPlugin
-from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, InputDType, IssueRule
-from chooong.datamorph.plugins.common import _manifest, _Params
-from chooong.datamorph.plugins.money.amount import _decimal_dtype
-from chooong.datamorph.plugins.money.exchange import _CurrencySnapshot
+from chooong.datamorph.plugins import (
+    ExpressionPlugin,
+    ExpressionResult,
+    InputDType,
+    IssueRule,
+    SchemaExpressionPlugin,
+)
+from chooong.datamorph.plugins.authoring import (
+    CurrencySnapshot,
+    Params,
+    decimal_dtype,
+    expression_manifest,
+)
 
 AMOUNT: Final = "amount"
 CURRENCY: Final = "currency"
 MAX_EXPONENT: Final = 4
 
 
-class _Code(StrEnum):
+class CurrencyCode(StrEnum):
     UNKNOWN = "CURRENCY_UNKNOWN"
     UNDEFINED = "CURRENCY_MINOR_UNITS_UNDEFINED"
     SCALE = "AMOUNT_SCALE_EXCEEDED"
 
 
-class CurrencyParams(_Params):
-    currencies: _CurrencySnapshot
+class CurrencyParams(Params):
+    currencies: CurrencySnapshot
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -38,11 +46,14 @@ class CurrencyLookup:
         known = self.canonical.is_not_null()
         return (
             IssueRule(
-                present & ~known, _Code.UNKNOWN, "Currency is absent from the snapshot", field
+                present & ~known,
+                CurrencyCode.UNKNOWN,
+                "Currency is absent from the snapshot",
+                field,
             ),
             IssueRule(
                 present & known & self.exponent.is_null(),
-                _Code.UNDEFINED,
+                CurrencyCode.UNDEFINED,
                 "Currency has no defined minor units",
                 field,
             ),
@@ -56,17 +67,17 @@ def currency_lookup(source: pl.Expr, exponents: Mapping[str, int | None]) -> Cur
     return CurrencyLookup(canonical.cast(pl.String), exponent)
 
 
-def _minor_units(inputs: Mapping[str, pl.Expr], params: CurrencyParams) -> ExpressionResult:
+def minor_units(inputs: Mapping[str, pl.Expr], params: CurrencyParams) -> ExpressionResult:
     code = inputs[CURRENCY]
     lookup = currency_lookup(code, params.currencies.exponents())
     return ExpressionResult(lookup.exponent, lookup.issues(code, code.is_not_null()))
 
 
-def _validate_scale(
+def validate_scale(
     inputs: Mapping[str, pl.Expr], params: CurrencyParams, schema: pl.Schema
 ) -> ExpressionResult:
     amount, code = inputs[AMOUNT], inputs[CURRENCY]
-    scale = _decimal_dtype(amount, schema).scale
+    scale = decimal_dtype(amount, schema).scale
     lookup = currency_lookup(code, params.currencies.exponents())
     factors = pl.lit(
         [10 ** max(scale - exponent, 0) for exponent in range(MAX_EXPONENT + 1)],
@@ -81,7 +92,7 @@ def _validate_scale(
             *lookup.issues(code, present),
             IssueRule(
                 (~exact).fill_null(False),
-                _Code.SCALE,
+                CurrencyCode.SCALE,
                 "Amount has nonzero digits below its currency minor unit",
                 amount.meta.output_name(),
             ),
@@ -89,25 +100,25 @@ def _validate_scale(
     )
 
 
-_CURRENCY_INPUT = (InputDType(CURRENCY, pl.String()),)
+CURRENCY_INPUT = (InputDType(CURRENCY, pl.String()),)
 
 MINOR_UNITS = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "finance.currency.minor_units",
         CurrencyParams,
         input_roles=(CURRENCY,),
-        input_dtypes=_CURRENCY_INPUT,
+        input_dtypes=CURRENCY_INPUT,
         emits_issues=True,
     ),
-    _minor_units,
+    minor_units,
 )
-VALIDATE_SCALE = _SchemaExpressionPlugin(
-    _manifest(
+VALIDATE_SCALE = SchemaExpressionPlugin(
+    expression_manifest(
         "finance.amount.validate_scale",
         CurrencyParams,
         input_roles=(AMOUNT, CURRENCY),
-        input_dtypes=_CURRENCY_INPUT,
+        input_dtypes=CURRENCY_INPUT,
         emits_issues=True,
     ),
-    _validate_scale,
+    validate_scale,
 )

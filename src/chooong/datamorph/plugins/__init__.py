@@ -13,6 +13,7 @@ from chooong.datamorph.core.plugin_api import (
     PipelinePlugin,
     PipelineResult,
     PluginBackend,
+    PluginBindingError,
     PluginExecutionError,
     PluginKind,
     PluginManifest,
@@ -22,10 +23,12 @@ from chooong.datamorph.core.plugin_api import (
     ResolvedPipeline,
     ResolvedPythonBatch,
     ResolvedStep,
+    SchemaExpressionPlugin,
     Step,
     StepValidationError,
 )
-from chooong.datamorph.core.registry import PluginRegistry
+from chooong.datamorph.integrations.entry_points import PluginDistribution
+from chooong.datamorph.registry import PluginRegistry
 
 __all__ = [
     "BatchInput",
@@ -40,6 +43,8 @@ __all__ = [
     "PipelinePlugin",
     "PipelineResult",
     "PluginBackend",
+    "PluginBindingError",
+    "PluginDistribution",
     "PluginExecutionError",
     "PluginKind",
     "PluginManifest",
@@ -50,6 +55,7 @@ __all__ = [
     "ResolvedPipeline",
     "ResolvedPythonBatch",
     "ResolvedStep",
+    "SchemaExpressionPlugin",
     "Step",
     "StepValidationError",
 ]

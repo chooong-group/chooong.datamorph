@@ -11,23 +11,23 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from chooong.datamorph.core.plugin_api import (
     PLUGIN_API_VERSION,
     ExpressionResult,
+    Identifier,
     InputDType,
     IssueRule,
     PluginBackend,
+    PluginBindingError,
     PluginKind,
     PluginManifest,
-    _Identifier,
-    _PluginBindingError,
 )
-from chooong.datamorph.core.schema import _string
+from chooong.datamorph.core.schema import string
 
-_VALUE: Final = "value"
-_STRING_INPUT = (InputDType(_VALUE, pl.String()),)
-_ISO_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+VALUE: Final = "value"
+STRING_INPUT = (InputDType(VALUE, pl.String()),)
+ISO_DATE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
-def _iso_date(value: object) -> date:
-    if isinstance(value, str) and _ISO_DATE_PATTERN.fullmatch(value):
+def iso_date(value: object) -> date:
+    if isinstance(value, str) and ISO_DATE_PATTERN.fullmatch(value):
         try:
             return date.fromisoformat(value)
         except ValueError:
@@ -35,34 +35,34 @@ def _iso_date(value: object) -> date:
     raise ValueError("expected a Gregorian date in YYYY-MM-DD format")
 
 
-type _IsoDate = Annotated[date, BeforeValidator(_iso_date)]
+type IsoDate = Annotated[date, BeforeValidator(iso_date)]
 
 
-class _Params(BaseModel):
+class Params(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
 
-class _NoParams(_Params):
+class NoParams(Params):
     pass
 
 
-class _ColumnsParams(_Params):
-    columns: Annotated[list[_Identifier], Field(min_length=1)]
+class ColumnsParams(Params):
+    columns: Annotated[list[Identifier], Field(min_length=1)]
 
 
-class _PatternParams(_Params):
+class PatternParams(Params):
     pattern: Annotated[str, Field(min_length=1)]
 
 
-def _manifest[Params: _Params](
+def expression_manifest[Model: Params](
     name: str,
-    params: type[Params],
+    params: type[Model],
     *,
     kind: PluginKind = PluginKind.EXPRESSION,
-    input_roles: tuple[str, ...] = (_VALUE,),
+    input_roles: tuple[str, ...] = (VALUE,),
     input_dtypes: tuple[InputDType, ...] = (),
     emits_issues: bool = False,
-) -> PluginManifest[Params]:
+) -> PluginManifest[Model]:
     return PluginManifest(
         name=name,
         api_version=PLUGIN_API_VERSION,
@@ -78,7 +78,7 @@ def _manifest[Params: _Params](
     )
 
 
-def _checked(
+def checked(
     source: pl.Expr, value: pl.Expr, invalid: pl.Expr, code: str, message: str
 ) -> ExpressionResult:
     return ExpressionResult(
@@ -86,9 +86,9 @@ def _checked(
     )
 
 
-def _check_pattern(pattern: str) -> None:
+def check_pattern(pattern: str) -> None:
     try:
         # Validate with the same regex engine used on records.
-        pl.select(pl.lit("").str.contains(_string(pattern)))
+        pl.select(pl.lit("").str.contains(string(pattern)))
     except (ValueError, PolarsError) as exc:
-        raise _PluginBindingError("params.pattern is not a valid Polars regex") from exc
+        raise PluginBindingError("params.pattern is not a valid Polars regex") from exc

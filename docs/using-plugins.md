@@ -64,7 +64,7 @@ from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry
 
 plugin_id = "commerce.gtin.normalize"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-domains": "0.1.0"})
 
 with TemporaryDirectory() as directory:
     work = Path(directory)

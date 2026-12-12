@@ -176,7 +176,7 @@ class PublicationIntegrityError(PublicationError, ValueError):
 
 
 @contextmanager
-def _file_errors(operation: ErrorOperation, path: Path | None = None) -> Iterator[None]:
+def file_errors(operation: ErrorOperation, path: Path | None = None) -> Iterator[None]:
     try:
         yield
     except OSError as cause:

@@ -18,7 +18,7 @@ uv pip install --no-deps dist/insurance/chooong_datamorph_insurance-*.whl
 ```
 
 Use the selected ID in the step's `plugin` field. Pass
-`PluginRegistry.with_core(allowed_external_ids={"insurance.policy.lookup"})`
+`PluginRegistry.with_core(allowed_external_ids={"insurance.policy.lookup"}, trusted_distributions={"chooong.datamorph-insurance": "0.1.0"})`
 to `Pipeline(config, registry=...)`. Include `execution.allow_python_batch`
 for the lookup. Use Parquet for the revision struct. Row diagnostics omit
 raw values.
@@ -101,7 +101,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-insurance": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -157,7 +160,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-insurance": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -189,7 +195,9 @@ from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step
 
 plugin_id = "insurance.policy.lookup"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(
+    allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-insurance": "0.1.0"}
+)
 
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
@@ -313,7 +321,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-insurance": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}

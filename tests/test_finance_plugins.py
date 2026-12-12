@@ -12,15 +12,15 @@ import pytest
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, Step, StepValidationError
 
-_MINOR = "finance.currency.minor_units"
-_SCALE = "finance.amount.validate_scale"
-_FX = "finance.fx.convert"
-_IDS = frozenset({_MINOR, _SCALE, _FX})
-_BEFORE_EPOCH = date(1969, 12, 31)
-_D1 = date(2026, 12, 8)
-_D2 = date(2026, 12, 9)
-_D3 = date(2026, 12, 10)
-_CURRENCIES = {
+MINOR = "finance.currency.minor_units"
+SCALE = "finance.amount.validate_scale"
+FX = "finance.fx.convert"
+IDS = frozenset({MINOR, SCALE, FX})
+BEFORE_EPOCH = date(1969, 12, 31)
+D1 = date(2026, 12, 8)
+D2 = date(2026, 12, 9)
+D3 = date(2026, 12, 10)
+CURRENCIES = {
     "source": "synthetic ISO 4217 subset",
     "version": "currency-test-1",
     "entries": [
@@ -34,7 +34,7 @@ _CURRENCIES = {
 }
 
 
-def _config(
+def make_config(
     root: Path,
     steps: list[Step],
     *,
@@ -56,31 +56,31 @@ def _config(
     )
 
 
-def _minor() -> Step:
+def minor_units_step() -> Step:
     return Step.model_validate(
         {
             "id": "minor",
-            "plugin": _MINOR,
+            "plugin": MINOR,
             "inputs": {"currency": "code"},
             "output": "exponent",
-            "params": {"currencies": _CURRENCIES},
+            "params": {"currencies": CURRENCIES},
         }
     )
 
 
-def _scale() -> Step:
+def scale() -> Step:
     return Step.model_validate(
         {
             "id": "scale",
-            "plugin": _SCALE,
+            "plugin": SCALE,
             "inputs": {"amount": "amount", "currency": "code"},
             "output": "amount",
-            "params": {"currencies": _CURRENCIES},
+            "params": {"currencies": CURRENCIES},
         }
     )
 
 
-def _fx(
+def fx(
     rows: list[tuple[str, str, date, str]],
     *,
     target: str = "EUR",
@@ -90,11 +90,11 @@ def _fx(
     return Step.model_validate(
         {
             "id": "fx",
-            "plugin": _FX,
+            "plugin": FX,
             "output": "converted",
             "inputs": {"amount": "amount", "source_currency": "code", "rate_date": "date"},
             "params": {
-                "currencies": _CURRENCIES,
+                "currencies": CURRENCIES,
                 "target_currency": target,
                 "mode": mode,
                 "rates": {
@@ -119,20 +119,24 @@ def _fx(
 @pytest.fixture
 def finance() -> PluginRegistry:
     installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if not installed & _IDS:
+    if not installed & IDS:
         pytest.skip("install the separately built DataMorph Finance wheel")
-    assert installed >= _IDS
-    assert not _IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(allowed_external_ids=_IDS)
+    assert installed >= IDS
+    assert not IDS.intersection(PluginRegistry.with_core().plugin_ids)
+    return PluginRegistry.with_core(
+        allowed_external_ids=IDS, trusted_distributions={"chooong.datamorph-finance": "0.1.0"}
+    )
 
 
 def test_installed_wheel_needs_host_approval(tmp_path: Path, finance: PluginRegistry) -> None:
     pl.DataFrame({"code": ["EUR"]}).write_parquet(tmp_path / "input.parquet")
-    config = _config(tmp_path, [_minor()])
+    config = make_config(tmp_path, [minor_units_step()])
     with pytest.raises(StepValidationError, match="unknown plugin"):
         Pipeline(config).compile()
-    partial = PluginRegistry.with_core(allowed_external_ids={_MINOR})
-    assert _IDS.intersection(partial.plugin_ids) == {_MINOR}
+    partial = PluginRegistry.with_core(
+        allowed_external_ids={MINOR}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"}
+    )
+    assert IDS.intersection(partial.plugin_ids) == {MINOR}
     assert Pipeline(config, finance).compile().run().output_rows == 1
 
 
@@ -142,7 +146,7 @@ def test_minor_exponents_and_independent_diagnostics(
     pl.DataFrame({"code": ["JPY", "EUR", "KWD", "CLF", None, "XAU", "ZZZ", ""]}).write_parquet(
         tmp_path / "input.parquet"
     )
-    report = Pipeline(_config(tmp_path, [_minor()]), finance).compile().run()
+    report = Pipeline(make_config(tmp_path, [minor_units_step()]), finance).compile().run()
     output = pl.read_parquet(report.output_file)["exponent"]
     assert output.dtype == pl.Int8()
     assert output.to_list() == [0, 2, 3, 4, None]
@@ -176,7 +180,7 @@ def test_scale_preserves_decimal_type_and_checks_exactness(
     pl.DataFrame({"amount": pl.Series(amounts, dtype=dtype), "code": codes}).write_parquet(
         tmp_path / "input.parquet"
     )
-    report = Pipeline(_config(tmp_path, [_scale()]), finance).compile().run()
+    report = Pipeline(make_config(tmp_path, [scale()]), finance).compile().run()
     output = pl.read_parquet(report.output_file)["amount"]
     assert output.dtype == dtype
     assert output.to_list() == [amounts[0], amounts[2], amounts[3], amounts[5], None, None]
@@ -202,7 +206,7 @@ def test_fx_exact_decimal_rounding_and_dated_provenance(
     amounts = [Decimal("1"), Decimal("-1"), Decimal("3"), Decimal("-3")]
     amounts += [Decimal(random.randrange(-(10**22), 10**22)).scaleb(-3) for _ in range(70)]
     amounts.append(Decimal("1.234"))
-    days = [_D1] * 4 + [_D1, _D2] * 35 + [_BEFORE_EPOCH]
+    days = [D1] * 4 + [D1, D2] * 35 + [BEFORE_EPOCH]
     pl.DataFrame(
         {
             "amount": pl.Series(amounts, dtype=pl.Decimal(23, 3)),
@@ -210,9 +214,9 @@ def test_fx_exact_decimal_rounding_and_dated_provenance(
             "date": days,
         }
     ).write_parquet(tmp_path / "input.parquet", row_group_size=12)
-    rates = {_D1: "1.005", _D2: "98765.432123", _BEFORE_EPOCH: "2.5"}
-    step = _fx([("USD", "EUR", day, rate) for day, rate in rates.items()], mode=mode)
-    report = Pipeline(_config(tmp_path, [step]), finance).compile().run()
+    rates = {D1: "1.005", D2: "98765.432123", BEFORE_EPOCH: "2.5"}
+    step = fx([("USD", "EUR", day, rate) for day, rate in rates.items()], mode=mode)
+    report = Pipeline(make_config(tmp_path, [step]), finance).compile().run()
     output = pl.read_parquet(report.output_file).select(pl.col("converted").struct.unnest())
     assert output.schema == {
         "amount": pl.Decimal(38, 4),
@@ -239,7 +243,7 @@ def test_fx_one_fixed_schema_for_different_target_exponents(
         {
             "amount": pl.Series([Decimal("1.25")], dtype=pl.Decimal(4, 2)),
             "code": ["USD"],
-            "date": [_D1],
+            "date": [D1],
         }
     )
     source.write_parquet(tmp_path / "input.parquet")
@@ -250,8 +254,8 @@ def test_fx_one_fixed_schema_for_different_target_exponents(
         ("JPY", "0." + "0" * 37 + "1", Decimal("0.0000")),
     ]
     for target, rate, expected in cases:
-        step = _fx([("USD", target, _D1, rate)], target=target)
-        report = Pipeline(_config(tmp_path, [step]), finance).compile().run()
+        step = fx([("USD", target, D1, rate)], target=target)
+        report = Pipeline(make_config(tmp_path, [step]), finance).compile().run()
         values = pl.read_parquet(report.output_file).select(pl.col("converted").struct.unnest())
         assert values.schema["amount"] == pl.Decimal(38, 4)
         assert values["amount"].item() == expected
@@ -279,11 +283,11 @@ def test_fx_missing_rate_overflow_nulls_and_publication(
                 dtype=pl.Decimal(38, 0),
             ),
             "code": ["USD", "USD", "USD", "ZZZ", "XAU", "ZZZ", None, "USD"],
-            "date": [_D1, _D1, _D2, _D1, _D1, _D1, _D1, None],
+            "date": [D1, D1, D2, D1, D1, D1, D1, None],
         }
     ).write_parquet(tmp_path / "input.parquet")
-    step = _fx([("USD", "JPY", _D1, "1")], target="JPY")
-    report = Pipeline(_config(tmp_path, [step]), finance).compile().run()
+    step = fx([("USD", "JPY", D1, "1")], target="JPY")
+    report = Pipeline(make_config(tmp_path, [step]), finance).compile().run()
     counts = {"FX_AMOUNT_OVERFLOW": 1, "FX_RATE_MISSING": 1, "FX_CURRENCY_UNSUPPORTED": 2}
     assert report.error_counts_by_code == counts
     assert report.rejected_rows == 4
@@ -300,11 +304,11 @@ def test_fx_missing_rate_overflow_nulls_and_publication(
     assert output["converted"].struct.field("amount").to_list() == [biggest, None, None, None]
     assert output["converted"].is_null().to_list() == [False, True, True, True]
     original = report.output_file.read_bytes()
-    no_sink = Pipeline(_config(tmp_path, [step], diagnostics=False), finance).compile().run()
+    no_sink = Pipeline(make_config(tmp_path, [step], diagnostics=False), finance).compile().run()
     assert no_sink.error_counts_by_code == counts
     assert output.equals(pl.read_parquet(no_sink.output_file))
     with pytest.raises(PipelineAbort, match="FX_"):
-        Pipeline(_config(tmp_path, [step], reject=False), finance).compile().run()
+        Pipeline(make_config(tmp_path, [step], reject=False), finance).compile().run()
     assert report.output_file.read_bytes() == original
 
 
@@ -314,17 +318,17 @@ def test_fx_explicit_direction_and_bound_snapshot(tmp_path: Path, finance: Plugi
         {
             "amount": pl.Series([Decimal(1)] * 3, dtype=pl.Decimal(5, 2)),
             "code": ["USD", "USD", "EUR"],
-            "date": [_D1, _D2, _D1],
+            "date": [D1, D2, D1],
         }
     ).write_parquet(path)
     rates = [
-        ("USD", "EUR", _D1, "0.91"),
-        ("USD", "EUR", _D2, "0.92"),
-        ("EUR", "USD", _D1, "1.20"),
-        ("EUR", "EUR", _D1, "1"),
+        ("USD", "EUR", D1, "0.91"),
+        ("USD", "EUR", D2, "0.92"),
+        ("EUR", "USD", D1, "1.20"),
+        ("EUR", "EUR", D1, "1"),
     ]
-    step = _fx(rates)
-    plan = Pipeline(_config(tmp_path, [step]), finance).compile()
+    step = fx(rates)
+    plan = Pipeline(make_config(tmp_path, [step]), finance).compile()
     first = pl.read_parquet(plan.run().output_file)
     assert first.equals(pl.read_parquet(plan.run().output_file))
     assert first["converted"].struct.field("amount").to_list() == [
@@ -332,9 +336,9 @@ def test_fx_explicit_direction_and_bound_snapshot(tmp_path: Path, finance: Plugi
         Decimal("0.92"),
         Decimal(1),
     ]
-    changed = _fx([("USD", "EUR", _D1, "0.99"), *rates[1:]], version="rate-test-2")
+    changed = fx([("USD", "EUR", D1, "0.99"), *rates[1:]], version="rate-test-2")
     output = pl.read_parquet(
-        Pipeline(_config(tmp_path, [changed]), finance).compile().run().output_file
+        Pipeline(make_config(tmp_path, [changed]), finance).compile().run().output_file
     )
     assert output["converted"].struct.field("amount").to_list() == [
         Decimal("0.99"),
@@ -342,7 +346,7 @@ def test_fx_explicit_direction_and_bound_snapshot(tmp_path: Path, finance: Plugi
         Decimal(1),
     ]
     assert output["converted"].struct.field("snapshot_version").to_list() == ["rate-test-2"] * 3
-    reverse = Pipeline(_config(tmp_path, [_fx(rates, target="USD")]), finance).compile().run()
+    reverse = Pipeline(make_config(tmp_path, [fx(rates, target="USD")]), finance).compile().run()
     assert reverse.error_counts_by_code == {"FX_RATE_MISSING": 2}
     assert pl.read_parquet(reverse.output_file)["converted"].struct.field(
         "amount"
@@ -352,13 +356,13 @@ def test_fx_explicit_direction_and_bound_snapshot(tmp_path: Path, finance: Plugi
 @pytest.mark.parametrize(
     ("step", "message"),
     [
-        (_fx([("USD", "EUR", _D1, "1"), ("USD", "EUR", _D1, "2")]), "duplicate currency"),
-        (_fx([("USD", "EUR", _D1, "0")]), "positive"),
-        (_fx([("EUR", "EUR", _D1, "1.01")]), "same-currency"),
-        (_fx([("XAU", "EUR", _D1, "2")]), "no defined minor units"),
-        (_fx([("XXX", "EUR", _D1, "1")]), "absent"),
-        (_fx([("USD", "EUR", _D1, "2")]), "Int128"),
-        (_fx([], target="XXX"), "absent"),
+        (fx([("USD", "EUR", D1, "1"), ("USD", "EUR", D1, "2")]), "duplicate currency"),
+        (fx([("USD", "EUR", D1, "0")]), "positive"),
+        (fx([("EUR", "EUR", D1, "1.01")]), "same-currency"),
+        (fx([("XAU", "EUR", D1, "2")]), "no defined minor units"),
+        (fx([("XXX", "EUR", D1, "1")]), "absent"),
+        (fx([("USD", "EUR", D1, "2")]), "Int128"),
+        (fx([], target="XXX"), "absent"),
     ],
 )
 def test_fx_rejects_bad_reference_data_at_compile(
@@ -368,7 +372,7 @@ def test_fx_rejects_bad_reference_data_at_compile(
         schema={"amount": pl.Decimal(38, 4), "code": pl.String, "date": pl.Date}
     ).write_parquet(tmp_path / "input.parquet")
     with pytest.raises(StepValidationError, match=message):
-        Pipeline(_config(tmp_path, [step]), finance).compile()
+        Pipeline(make_config(tmp_path, [step]), finance).compile()
 
 
 def test_empty_source_and_wrong_input_types(tmp_path: Path, finance: PluginRegistry) -> None:
@@ -376,17 +380,21 @@ def test_empty_source_and_wrong_input_types(tmp_path: Path, finance: PluginRegis
     pl.DataFrame(
         schema={"amount": pl.Decimal(12, 2), "code": pl.String, "date": pl.Date}
     ).write_parquet(path)
-    report = Pipeline(_config(tmp_path, [_minor(), _scale(), _fx([])]), finance).compile().run()
+    report = (
+        Pipeline(make_config(tmp_path, [minor_units_step(), scale(), fx([])]), finance)
+        .compile()
+        .run()
+    )
     assert report.input_rows == report.output_rows == report.error_count == 0
     assert isinstance(pl.read_parquet(report.output_file).schema["converted"], pl.Struct)
     pl.DataFrame(schema={"amount": pl.Float64, "code": pl.String, "date": pl.Date}).write_parquet(
         path
     )
-    for step in (_scale(), _fx([])):
+    for step in (scale(), fx([])):
         with pytest.raises(StepValidationError, match="requires Decimal"):
-            Pipeline(_config(tmp_path, [step]), finance).compile()
+            Pipeline(make_config(tmp_path, [step]), finance).compile()
     pl.DataFrame(
         schema={"amount": pl.Decimal(12, 2), "code": pl.String, "date": pl.String}
     ).write_parquet(path)
     with pytest.raises(StepValidationError, match="requires Date"):
-        Pipeline(_config(tmp_path, [_fx([])]), finance).compile()
+        Pipeline(make_config(tmp_path, [fx([])]), finance).compile()

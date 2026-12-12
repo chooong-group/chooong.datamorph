@@ -16,8 +16,8 @@ from chooong.datamorph.plugins import (
     PythonBatchPlugin,
 )
 
-_VALUE: Final = "value"
-_COUNTRIES: Final = frozenset(
+VALUE: Final = "value"
+COUNTRIES: Final = frozenset(
     [
         "AT",
         "BE",
@@ -49,44 +49,44 @@ _COUNTRIES: Final = frozenset(
         "XI",
     ]
 )
-_CANONICAL: Final = r"\A[A-Z]{2}[A-Z0-9]{2,13}\z"
+CANONICAL: Final = r"\A[A-Z]{2}[A-Z0-9]{2,13}\z"
 
 
-class _IssueCode(StrEnum):
+class IssueCode(StrEnum):
     FORMAT = "VAT_FORMAT_INVALID"
     COUNTRY = "VAT_COUNTRY_UNSUPPORTED"
     CHECKSUM = "VAT_CHECKSUM_INVALID"
 
 
-_ISSUES: Final = (
-    BatchIssue(_IssueCode.FORMAT, "Expected a canonical VAT ID for its country"),
-    BatchIssue(_IssueCode.COUNTRY, "VAT country is outside the supported EU and XI prefixes"),
-    BatchIssue(_IssueCode.CHECKSUM, "VAT check digit does not match"),
+ISSUES: Final = (
+    BatchIssue(IssueCode.FORMAT, "Expected a canonical VAT ID for its country"),
+    BatchIssue(IssueCode.COUNTRY, "VAT country is outside the supported EU and XI prefixes"),
+    BatchIssue(IssueCode.CHECKSUM, "VAT check digit does not match"),
 )
 
 
-def _check(value: str | None) -> _IssueCode | None:
+def validate_contract(value: str | None) -> IssueCode | None:
     if value is None:
         return None
-    if value[:2] not in _COUNTRIES:
-        return _IssueCode.COUNTRY
+    if value[:2] not in COUNTRIES:
+        return IssueCode.COUNTRY
     try:
         # Validate national checks and require the complete canonical form.
         compact: str = vat.validate(value)
     except InvalidChecksum:
-        return _IssueCode.CHECKSUM
+        return IssueCode.CHECKSUM
     except ValidationError:
-        return _IssueCode.FORMAT
-    return None if compact == value else _IssueCode.FORMAT
+        return IssueCode.FORMAT
+    return None if compact == value else IssueCode.FORMAT
 
 
-def _validate(batch: BatchInput, params: NoParams) -> BatchResult:
-    values = batch.frame[_VALUE]
-    malformed = (~values.str.contains(_CANONICAL)).fill_null(False)
-    failures = [_check(value) for value in values.set(malformed, None)]
+def validate(batch: BatchInput, params: NoParams) -> BatchResult:
+    values = batch.frame[VALUE]
+    malformed = (~values.str.contains(CANONICAL)).fill_null(False)
+    failures = [validate_contract(value) for value in values.set(malformed, None)]
     format_mask, country_mask, checksum_mask = (
         pl.Series([failure == issue.code for failure in failures], dtype=pl.Boolean())
-        for issue in _ISSUES
+        for issue in ISSUES
     )
     return BatchResult(
         batch.row_ids, values, (malformed | format_mask, country_mask, checksum_mask)
@@ -95,9 +95,9 @@ def _validate(batch: BatchInput, params: NoParams) -> BatchResult:
 
 VAT_VALIDATE = PythonBatchPlugin(
     manifest(
-        "tax.vat.validate", NoParams, (_VALUE,), pl.String(), backend=PluginBackend.PYTHON_BATCH
+        "tax.vat.validate", NoParams, (VALUE,), pl.String(), backend=PluginBackend.PYTHON_BATCH
     ),
     pl.String(),
-    _validate,
-    _ISSUES,
+    validate,
+    ISSUES,
 )

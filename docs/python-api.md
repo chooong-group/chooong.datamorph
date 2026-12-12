@@ -10,17 +10,45 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 | API | Use it to |
 | --- | --- |
 | `PipelineConfig.model_validate(mapping)` | Validate a Python mapping for schema version `1`. |
-| `PipelineConfig.model_validate_json(text)` | Read the same configuration from UTF-8 JSON text. |
+| `PipelineConfig.from_json(data, max_bytes=...)` | Read bounded UTF-8 JSON with DataMorph configuration errors. |
 | `PipelineConfig.model_json_schema()` | Generate the JSON Schema for the base configuration. Plugin-specific parameter checks happen when the step is resolved. |
 | `Pipeline(config, registry=...)` | Bind the configuration to a registry. Omit `registry` for the default bundled plugins. |
 | `Pipeline.compile()` | Resolve plugin IDs and roles, bind parameters, check paths and validate the schema along the steps. Returns an `ExecutionPlan`. |
 | `ExecutionPlan.explain()` | Describe planned steps, execution mode and destinations before a run. |
 | `ExecutionPlan.run()` | Read the data, execute the steps and write the result and configured diagnostics. Returns an `ExecutionReport`. |
-| `PluginRegistry.with_core(allowed_external_ids=...)` | Build a registry snapshot with built-in plugins and approved installed entry points. |
+| `PluginRegistry.with_core(allowed_external_ids=..., trusted_distributions=...)` | Build a registry snapshot with built-in plugins and approved installed entry points. |
 | `registry.plugin_ids` | List the registered IDs in that snapshot. |
 
 A plan is reusable while its source is unchanged. Recompile after modifying
 or replacing the input. [Complete run](quickstart.md) · [File formats and limits](pipelines.md)
+
+## Package boundaries and upgrades
+
+The public entry points are exported by `chooong.datamorph` and
+`chooong.datamorph.plugins`. Integration authors also use
+`chooong.datamorph.plugins.authoring`. Isolated execution is available from
+`chooong.datamorph.sandbox`. The core contains configuration, data types,
+plugin contracts and transformations. The pipeline composes them with
+local file and process adapters.
+
+| Component | Compatible versions |
+| --- | --- |
+| Python | CPython 3.12–3.14 |
+| Polars | 1.44 or later in the 1.x series. Native Rust expressions require 1.44.2 with the matching 32-bit or 64-bit index runtime. |
+| Rust build | Rust 1.95.0 as pinned in `rust-toolchain.toml`. |
+| Plugin contract | `PLUGIN_API_VERSION = 1`. Update integration wheels with the matching base build. |
+| Configuration | Version 1. Generate its schema with `PipelineConfig.model_json_schema()`. |
+
+During 0.x, documented incompatible changes ship in a minor release and are
+listed with migration steps in the changelog. After 1.0, incompatible
+documented API changes require a major version. Prefer deprecating a
+documented entry point before removing it.
+
+Existing version 1 configurations retain their shape. For installed plugins,
+add the distribution/version map to the host registry call. For a Parquet
+result containing 128-bit integers, use an explicit cast or opt into the
+string representation. The JSON schema alone cannot determine the dtype
+of a column read from a Parquet file.
 
 ## Execution report
 

@@ -3,7 +3,7 @@
 from lxml import etree
 
 
-class _DenyExternal(etree.Resolver):
+class DenyExternal(etree.Resolver):
     def resolve(self, system_url: str | None, public_id: str | None, context: object, /) -> None:
         raise OSError("External XML resource access is forbidden")
 
@@ -20,7 +20,7 @@ def xml_parser(*, resolver: etree.Resolver | None = None) -> etree.XMLParser[etr
         remove_pis=True,
         collect_ids=False,
     )
-    parser.resolvers.add(_DenyExternal() if resolver is None else resolver)
+    parser.resolvers.add(DenyExternal() if resolver is None else resolver)
     return parser
 
 

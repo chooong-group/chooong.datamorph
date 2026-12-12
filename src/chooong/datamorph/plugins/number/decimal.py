@@ -12,24 +12,24 @@ from chooong.datamorph.core.plugin_api import (
     ExpressionPlugin,
     ExpressionResult,
 )
-from chooong.datamorph.core.schema import _MAX_DECIMAL_PRECISION
+from chooong.datamorph.core.schema import MAX_PRECISION
 from chooong.datamorph.plugins.common import (
-    _STRING_INPUT,
-    _VALUE,
-    _checked,
-    _manifest,
-    _Params,
+    STRING_INPUT,
+    VALUE,
+    Params,
+    checked,
+    expression_manifest,
 )
 
-type _Scale = Annotated[int, Field(ge=0, le=_MAX_DECIMAL_PRECISION)]
+type Scale = Annotated[int, Field(ge=0, le=MAX_PRECISION)]
 
 
-class _DecimalMark(StrEnum):
+class DecimalMark(StrEnum):
     DOT = "."
     COMMA = ","
 
 
-class _GroupingMark(StrEnum):
+class GroupingMark(StrEnum):
     DOT = "."
     COMMA = ","
     SPACE = " "
@@ -38,12 +38,12 @@ class _GroupingMark(StrEnum):
     APOSTROPHE = "'"
 
 
-class _RegionalParams(_Params):
-    decimal_separator: Annotated[_DecimalMark, Field(strict=False)]
-    grouping_separator: Annotated[_GroupingMark, Field(strict=False)] | None = None
+class RegionalParams(Params):
+    decimal_separator: Annotated[DecimalMark, Field(strict=False)]
+    grouping_separator: Annotated[GroupingMark, Field(strict=False)] | None = None
 
     @model_validator(mode="after")
-    def _distinct_separators(self) -> Self:
+    def distinct_separators(self) -> Self:
         if (
             self.grouping_separator is not None
             and self.decimal_separator.value == self.grouping_separator.value
@@ -52,18 +52,18 @@ class _RegionalParams(_Params):
         return self
 
 
-class _DecimalParams(_RegionalParams):
-    precision: Annotated[int, Field(ge=1, le=_MAX_DECIMAL_PRECISION)]
-    scale: _Scale
+class DecimalParams(RegionalParams):
+    precision: Annotated[int, Field(ge=1, le=MAX_PRECISION)]
+    scale: Scale
 
     @model_validator(mode="after")
-    def _fits_precision(self) -> Self:
+    def fits_precision(self) -> Self:
         if self.scale > self.precision:
             raise ValueError("scale must not exceed precision")
         return self
 
 
-def _parse_fixed_point(source: pl.Expr, params: _DecimalParams) -> pl.Expr:
+def parse_fixed_point(source: pl.Expr, params: DecimalParams) -> pl.Expr:
     decimal = re.escape(params.decimal_separator)
     grouping = params.grouping_separator
     integer_pattern = r"[0-9]+"
@@ -91,30 +91,30 @@ def _parse_fixed_point(source: pl.Expr, params: _DecimalParams) -> pl.Expr:
     )
 
 
-def _parse_decimal(inputs: Mapping[str, pl.Expr], params: _DecimalParams) -> ExpressionResult:
-    source = inputs[_VALUE]
-    value = _parse_fixed_point(source.str.strip_chars(), params)
-    return _checked(
+def parse_decimal(inputs: Mapping[str, pl.Expr], params: DecimalParams) -> ExpressionResult:
+    source = inputs[VALUE]
+    value = parse_fixed_point(source.str.strip_chars(), params)
+    return checked(
         source,
         value,
         source.is_not_null() & value.is_null(),
-        _IssueCode.NUMBER_INVALID,
+        IssueCode.NUMBER_INVALID,
         "Expected a regional decimal within the declared precision and scale",
     )
 
 
-class _IssueCode(StrEnum):
+class IssueCode(StrEnum):
     NUMBER_INVALID = "NUMBER_INVALID"
 
 
 PLUGINS = (
     ExpressionPlugin(
-        _manifest(
+        expression_manifest(
             "core.number.parse_decimal",
-            _DecimalParams,
-            input_dtypes=_STRING_INPUT,
+            DecimalParams,
+            input_dtypes=STRING_INPUT,
             emits_issues=True,
         ),
-        _parse_decimal,
+        parse_decimal,
     ),
 )

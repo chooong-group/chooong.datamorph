@@ -13,12 +13,13 @@ from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import StepValidationError
 
 
-def _config(
+def make_config(
     tmp_path: Path,
     steps: list[dict[str, object]],
     *,
     reject: bool = False,
     overwrite: bool = False,
+    wide: bool = False,
 ) -> PipelineConfig:
     return PipelineConfig.model_validate_json(
         json.dumps(
@@ -30,6 +31,7 @@ def _config(
                     "format": "parquet",
                     "path": str(tmp_path / "output.parquet"),
                     "overwrite": overwrite,
+                    "wide_integers": "string" if wide else "reject",
                 },
                 "error_handling": {"action": "reject_row" if reject else "abort"},
             }
@@ -37,7 +39,7 @@ def _config(
     )
 
 
-def _value_step(
+def value_step(
     plugin: str,
     params: dict[str, object] | None = None,
     *,
@@ -53,7 +55,7 @@ def _value_step(
     }
 
 
-def _column_step(plugin: str, params: dict[str, object]) -> dict[str, object]:
+def column_step(plugin: str, params: dict[str, object]) -> dict[str, object]:
     return {"id": plugin, "plugin": plugin, "params": params}
 
 
@@ -69,10 +71,10 @@ def test_text_plugins(tmp_path: Path, params: dict[str, object], expected: str) 
         }
     )
     source.write_parquet(tmp_path / "input.parquet")
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _value_step("core.text.upper", output="upper"),
+            value_step("core.text.upper", output="upper"),
             {
                 "id": "join",
                 "plugin": "core.text.concat",
@@ -120,12 +122,17 @@ def test_fill_null_keeps_dtype_and_non_null_values(
     tmp_path: Path, source: pl.Series, replacement: object, expected: object
 ) -> None:
     source.to_frame().write_parquet(tmp_path / "input.parquet")
-    config = _config(tmp_path, [_value_step("core.fill_null", {"value": replacement})])
+    config = make_config(
+        tmp_path,
+        [value_step("core.fill_null", {"value": replacement})],
+        wide=source.dtype == pl.UInt128,
+    )
     report = Pipeline(config).compile().run()
     result = pl.read_parquet(report.output_file)
-    assert_frame_equal(
-        result, pl.Series("value", [source[0], expected], dtype=source.dtype).to_frame()
-    )
+    expected_values = pl.Series("value", [source[0], expected], dtype=source.dtype)
+    if source.dtype == pl.UInt128:
+        expected_values = expected_values.cast(pl.String)
+    assert_frame_equal(result, expected_values.to_frame())
 
 
 @pytest.mark.parametrize(
@@ -151,7 +158,7 @@ def test_fill_null_rejects_incompatible_or_inexact_literals(
     tmp_path: Path, dtype: pl.DataType, value: object
 ) -> None:
     pl.DataFrame(schema={"value": dtype}).write_parquet(tmp_path / "input.parquet")
-    config = _config(tmp_path, [_value_step("core.fill_null", {"value": value})])
+    config = make_config(tmp_path, [value_step("core.fill_null", {"value": value})])
     with pytest.raises(StepValidationError, match=r"core\.fill_null.*value"):
         Pipeline(config).compile()
     assert not config.sink.path.exists()
@@ -162,8 +169,8 @@ def test_fill_datetime_keeps_nanoseconds_and_timezone(tmp_path: Path) -> None:
     pl.DataFrame({"value": pl.Series([None], dtype=dtype)}).write_parquet(
         tmp_path / "input.parquet"
     )
-    config = _config(
-        tmp_path, [_value_step("core.fill_null", {"value": "1970-01-01T01:00:00.123456789+01:00"})]
+    config = make_config(
+        tmp_path, [value_step("core.fill_null", {"value": "1970-01-01T01:00:00.123456789+01:00"})]
     )
     result = pl.read_parquet(Pipeline(config).compile().run().output_file)
     assert result.schema == pl.Schema({"value": dtype})
@@ -206,16 +213,19 @@ def test_range_uses_inclusive_typed_bounds(
     tmp_path: Path, values: pl.Series, bounds: dict[str, object], survivors: list[object]
 ) -> None:
     values.to_frame().write_parquet(tmp_path / "input.parquet")
-    config = _config(
-        tmp_path, [_value_step("core.validate.range", bounds, output="checked")], reject=True
+    config = make_config(
+        tmp_path,
+        [value_step("core.validate.range", bounds, output="checked")],
+        reject=True,
+        wide=values.dtype == pl.UInt128,
     )
     report = Pipeline(config).compile().run()
+    expected = pl.Series("value", survivors, dtype=values.dtype)
+    if values.dtype == pl.UInt128:
+        expected = expected.cast(pl.String)
     assert_frame_equal(
         pl.read_parquet(report.output_file),
-        pl.DataFrame(
-            {"value": survivors, "checked": survivors},
-            schema={"value": values.dtype, "checked": values.dtype},
-        ),
+        expected.to_frame().with_columns(pl.col("value").alias("checked")),
     )
     assert report.rejected_rows == report.error_count == len(values) - len(survivors)
     assert report.error_counts_by_code == {"VALUE_OUT_OF_RANGE": report.error_count}
@@ -236,7 +246,7 @@ def test_range_rejects_invalid_bounds(
     tmp_path: Path, dtype: pl.DataType, bounds: dict[str, object], message: str
 ) -> None:
     pl.DataFrame(schema={"value": dtype}).write_parquet(tmp_path / "input.parquet")
-    config = _config(tmp_path, [_value_step("core.validate.range", bounds)])
+    config = make_config(tmp_path, [value_step("core.validate.range", bounds)])
     with pytest.raises(StepValidationError, match=message):
         Pipeline(config).compile()
 
@@ -245,11 +255,11 @@ def test_select_and_simultaneous_rename_preserve_order(tmp_path: Path) -> None:
     pl.DataFrame({"value": [7, 3], "*": [1, None], "^tail$": [4, 8]}).write_parquet(
         tmp_path / "input.parquet"
     )
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _column_step("core.columns.select", {"columns": ["^tail$", "*", "value"]}),
-            _column_step("core.columns.rename", {"mapping": {"*": "value", "value": "*"}}),
+            column_step("core.columns.select", {"columns": ["^tail$", "*", "value"]}),
+            column_step("core.columns.rename", {"mapping": {"*": "value", "value": "*"}}),
         ],
     )
     report = Pipeline(config).compile().run()
@@ -262,9 +272,9 @@ def test_select_and_simultaneous_rename_preserve_order(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("step", "message"),
     [
-        (_value_step("core.text.upper", column="other"), "requires String"),
-        (_value_step("core.text.upper", {"separator": "-"}), "Extra inputs"),
-        (_value_step("core.validate.required", {"value": False}), "Extra inputs"),
+        (value_step("core.text.upper", column="other"), "requires String"),
+        (value_step("core.text.upper", {"separator": "-"}), "Extra inputs"),
+        (value_step("core.validate.required", {"value": False}), "Extra inputs"),
         (
             {
                 "id": "join",
@@ -292,41 +302,41 @@ def test_select_and_simultaneous_rename_preserve_order(tmp_path: Path) -> None:
             },
             "missing input column",
         ),
-        (_column_step("core.columns.select", {"columns": []}), "at least 1"),
-        (_column_step("core.columns.select", {"columns": ["value", "value"]}), "duplicate names"),
-        (_column_step("core.columns.select", {"columns": ["missing"]}), "missing column"),
-        (_column_step("core.columns.rename", {"mapping": {"missing": "new"}}), "missing column"),
+        (column_step("core.columns.select", {"columns": []}), "at least 1"),
+        (column_step("core.columns.select", {"columns": ["value", "value"]}), "duplicate names"),
+        (column_step("core.columns.select", {"columns": ["missing"]}), "missing column"),
+        (column_step("core.columns.rename", {"mapping": {"missing": "new"}}), "missing column"),
         (
-            _column_step("core.columns.rename", {"mapping": {"value": "new", "other": "new"}}),
+            column_step("core.columns.rename", {"mapping": {"value": "new", "other": "new"}}),
             "duplicate targets",
         ),
-        (_column_step("core.columns.rename", {"mapping": {"value": "other"}}), "untouched columns"),
+        (column_step("core.columns.rename", {"mapping": {"value": "other"}}), "untouched columns"),
     ],
 )
 def test_core_compile_rejects_invalid_parameters_and_columns(
     tmp_path: Path, step: dict[str, object], message: str
 ) -> None:
     pl.DataFrame({"value": ["a"], "other": [1]}).write_parquet(tmp_path / "input.parquet")
-    config = _config(tmp_path, [step])
+    config = make_config(tmp_path, [step])
     with pytest.raises(StepValidationError, match=message):
         Pipeline(config).compile()
 
 
 def test_removed_columns_and_private_index_are_invisible(tmp_path: Path) -> None:
     pl.DataFrame({"value": ["a"], "other": ["b"]}).write_parquet(tmp_path / "input.parquet")
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _column_step("core.columns.select", {"columns": ["value"]}),
-            _column_step("core.columns.rename", {"mapping": {"value": "label"}}),
-            _value_step("core.text.upper", column="value"),
+            column_step("core.columns.select", {"columns": ["value"]}),
+            column_step("core.columns.rename", {"mapping": {"value": "label"}}),
+            value_step("core.text.upper", column="value"),
         ],
     )
     with pytest.raises(StepValidationError, match="missing input column 'value'"):
         Pipeline(config).compile()
-    config = _config(
+    config = make_config(
         tmp_path,
-        [_column_step("core.columns.select", {"columns": ["__datamorph_issue_0"]})],
+        [column_step("core.columns.select", {"columns": ["__datamorph_issue_0"]})],
         reject=True,
     )
     with pytest.raises(StepValidationError, match="missing column"):
@@ -338,12 +348,12 @@ def test_abort_keeps_pending_required_mask_through_rename_and_select(tmp_path: P
     target = tmp_path / "output.parquet"
     pl.DataFrame({"existing": ["preserved"]}).write_parquet(target)
     before = target.read_bytes()
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _value_step("core.validate.required", output="copy"),
-            _column_step("core.columns.rename", {"mapping": {"value": "__datamorph_issue_0"}}),
-            _column_step("core.columns.select", {"columns": ["id", "__datamorph_issue_0"]}),
+            value_step("core.validate.required", output="copy"),
+            column_step("core.columns.rename", {"mapping": {"value": "__datamorph_issue_0"}}),
+            column_step("core.columns.select", {"columns": ["id", "__datamorph_issue_0"]}),
         ],
         overwrite=True,
     )
@@ -369,12 +379,12 @@ def test_regional_decimal_validates_syntax_and_scale(tmp_path: Path) -> None:
         None,
     ]
     pl.DataFrame({"value": values}).write_parquet(tmp_path / "input.parquet")
-    step = _value_step(
+    step = value_step(
         "core.number.parse_decimal",
         {"decimal_separator": ",", "grouping_separator": ".", "precision": 38, "scale": 2},
         output="amount",
     )
-    config = _config(tmp_path, [step], reject=True)
+    config = make_config(tmp_path, [step], reject=True)
     report = Pipeline(config).compile().run()
     result = pl.read_parquet(report.output_file)
     assert result.schema["amount"] == pl.Decimal(38, 2)
@@ -398,7 +408,7 @@ def test_money_round_handles_scale_38_and_signed_ties(
         schema={"value": pl.Decimal(38, 38)},
     )
     source.write_parquet(tmp_path / "input.parquet")
-    config = _config(tmp_path, [_value_step("core.money.round", {"scale": 0, "mode": mode})])
+    config = make_config(tmp_path, [value_step("core.money.round", {"scale": 0, "mode": mode})])
     result = pl.read_parquet(Pipeline(config).compile().run().output_file)
     assert result.schema["value"] == pl.Decimal(38, 0)
     assert result["value"].to_list() == [expected, -expected, Decimal("1"), None]
@@ -416,20 +426,20 @@ def test_money_round_trip_with_grouping_and_rounding(tmp_path: Path) -> None:
         "placement": "prefix",
         "separator": "\u00a0",
     }
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _value_step(
+            value_step(
                 "core.money.parse", {**format_params, "precision": 10, "scale": 3}, output="money"
             ),
-            _value_step("core.struct.field", {"field": "amount"}, column="money", output="amount"),
-            _value_step(
+            value_step("core.struct.field", {"field": "amount"}, column="money", output="amount"),
+            value_step(
                 "core.money.round",
                 {"scale": 2, "mode": "half_away_from_zero"},
                 column="amount",
                 output="rounded",
             ),
-            _value_step("core.money.format", format_params, column="rounded", output="display"),
+            value_step("core.money.format", format_params, column="rounded", output="display"),
         ],
         reject=True,
     )
@@ -445,12 +455,12 @@ def test_dates_parse_and_add_calendar_month_before_days(tmp_path: Path) -> None:
     pl.DataFrame(
         {"value": ["31.01.2024", "29.02.2025", "1.02.2024", "31.12.9999", None]}
     ).write_parquet(tmp_path / "input.parquet")
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _value_step("core.date.parse", {"format": "%d.%m.%Y"}, output="date"),
-            _value_step("core.date.add", {"months": 1, "days": 1}, column="date", output="next"),
-            _value_step(
+            value_step("core.date.parse", {"format": "%d.%m.%Y"}, output="date"),
+            value_step("core.date.add", {"months": 1, "days": 1}, column="date", output="next"),
+            value_step(
                 "core.date.format", {"format": "%Y-%m-%d"}, column="next", output="formatted"
             ),
         ],
@@ -491,15 +501,15 @@ def test_timezone_localize_dst_policies_preserve_nanoseconds(
     )
     source = (local.cast(pl.Int64) + 123).cast(pl.Datetime("ns")).to_frame().with_row_index("id")
     source.write_parquet(tmp_path / "input.parquet")
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _value_step(
+            value_step(
                 "core.timezone.localize",
                 {"timezone": "Europe/Berlin", "ambiguous": ambiguous, "nonexistent": nonexistent},
                 output="localized",
             ),
-            _value_step(
+            value_step(
                 "core.timezone.convert", {"timezone": "UTC"}, column="localized", output="utc"
             ),
         ],
@@ -517,12 +527,12 @@ def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -
     pl.DataFrame({"value": ["A-01", "xyz", "N/A", "B-00", None]}).write_parquet(
         tmp_path / "input.parquet"
     )
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _value_step("core.null.normalize", {"values": ["N/A"]}),
-            _value_step("core.validate.regex", {"pattern": r"\A[A-Z]-[0-9]{2}\z"}),
-            _value_step(
+            value_step("core.null.normalize", {"values": ["N/A"]}),
+            value_step("core.validate.regex", {"pattern": r"\A[A-Z]-[0-9]{2}\z"}),
+            value_step(
                 "core.lookup", {"version": "2026-12", "mapping": {"A-01": "4711"}}, output="sku"
             ),
         ],
@@ -566,7 +576,7 @@ def test_standard_plugins_fail_invalid_configuration_at_compile(
     tmp_path: Path, plugin: str, params: dict[str, object], message: str
 ) -> None:
     pl.DataFrame(schema={"value": pl.String}).write_parquet(tmp_path / "input.parquet")
-    config = _config(tmp_path, [_value_step(plugin, params)])
+    config = make_config(tmp_path, [value_step(plugin, params)])
     with pytest.raises(StepValidationError, match=message):
         Pipeline(config).compile()
     assert not config.sink.path.exists()
@@ -587,9 +597,9 @@ def test_datetime_parser_requires_complete_offset_and_preserves_microseconds(
             ]
         }
     ).write_parquet(tmp_path / "input.parquet")
-    config = _config(
+    config = make_config(
         tmp_path,
-        [_value_step("core.datetime.parse", {"format": "%Y-%m-%dT%H:%M:%S%.6f%:z"})],
+        [value_step("core.datetime.parse", {"format": "%Y-%m-%dT%H:%M:%S%.6f%:z"})],
         reject=True,
     )
     report = Pipeline(config).compile().run()
@@ -608,7 +618,7 @@ def test_conditional_and_compare_preserve_nulls_and_reject_nan(tmp_path: Path) -
             "use_value": [True, False, None, True, False],
         }
     ).write_parquet(tmp_path / "input.parquet")
-    config = _config(
+    config = make_config(
         tmp_path,
         [
             {
@@ -634,13 +644,13 @@ def test_conditional_and_compare_preserve_nulls_and_reject_nan(tmp_path: Path) -
 
 def test_split_extracts_literal_fields_and_keeps_unsplit_remainder(tmp_path: Path) -> None:
     pl.DataFrame({"value": ["A|B|C", "", "A|", None]}).write_parquet(tmp_path / "input.parquet")
-    config = _config(
+    config = make_config(
         tmp_path,
         [
-            _value_step(
+            value_step(
                 "core.columns.split", {"separator": "|", "fields": ["name", "*"]}, output="parts"
             ),
-            _value_step("core.struct.field", {"field": "*"}, column="parts", output="selected"),
+            value_step("core.struct.field", {"field": "*"}, column="parts", output="selected"),
         ],
     )
     report = Pipeline(config).compile().run()
@@ -652,3 +662,29 @@ def test_split_extracts_literal_fields_and_keeps_unsplit_remainder(tmp_path: Pat
         {"name": "A", "*": ""},
         None,
     ]
+
+
+def test_cast_rejects_overflow_fractions_and_negative_zero(tmp_path: Path) -> None:
+    values = pl.Series("value", [127.0, 128.0, -0.0, 1.5, None])
+    values.to_frame().write_parquet(tmp_path / "input.parquet")
+    config = make_config(
+        tmp_path, [value_step("core.cast", {"dtype": "Int8"}, output="converted")], reject=True
+    )
+    report = Pipeline(config).compile().run()
+    assert report.error_counts_by_code == {"CAST_INVALID": 3}
+    actual = pl.read_parquet(report.output_file)
+    assert actual["converted"].dtype == pl.Int8
+    assert actual["converted"].to_list() == [127, None]
+
+
+def test_cast_checks_nested_values_and_fixed_width(tmp_path: Path) -> None:
+    source = pl.DataFrame({"value": [[1, None], [1], [1, 200], None]})
+    source.write_parquet(tmp_path / "input.parquet")
+    config = make_config(
+        tmp_path,
+        [value_step("core.cast", {"dtype": "Array(Int8,2)"}, output="converted")],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    assert report.error_counts_by_code == {"CAST_INVALID": 2}
+    assert pl.read_parquet(report.output_file)["converted"].to_list() == [[1, None], None]

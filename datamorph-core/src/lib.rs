@@ -9,7 +9,7 @@ mod parquet;
 
 /// Return Persian New Year boundaries as Polars Date physical values.
 #[pyfunction]
-fn _persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
+fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
     if first_year == 0 || first_year > last_year || last_year > 9_377 {
         return Err(PyValueError::new_err("invalid Persian year range"));
     }
@@ -29,6 +29,6 @@ fn _persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
 
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(_persian_year_starts, module)?)?;
+    module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_class::<parquet::ParquetParts>()
 }

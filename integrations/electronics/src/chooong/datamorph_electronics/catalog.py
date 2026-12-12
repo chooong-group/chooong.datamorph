@@ -7,21 +7,26 @@ from typing import Annotated, Final, Self
 import polars as pl
 from pydantic import Field, field_validator, model_validator
 
-from chooong.datamorph.core.plugin_api import _PluginBindingError
-from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, InputDType, IssueRule
-from chooong.datamorph.plugins.common import _check_pattern, _manifest, _Params
+from chooong.datamorph.plugins import (
+    ExpressionPlugin,
+    ExpressionResult,
+    InputDType,
+    IssueRule,
+    PluginBindingError,
+)
+from chooong.datamorph.plugins.authoring import Params, check_pattern, expression_manifest
 
-_MANUFACTURER: Final = "manufacturer_id"
-_MPN: Final = "mpn"
-_PACKAGE: Final = "package_label"
-_DATE: Final = "issued_on"
-_MAX_CATALOG: Final = 16_384
-_MAX_MANUFACTURERS: Final = 32
-_TEXT = Annotated[str, Field(max_length=128, pattern=r"\S")]
-_LABEL = Annotated[str, Field(pattern=r"\A[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?\z")]
+MANUFACTURER: Final = "manufacturer_id"
+MPN: Final = "mpn"
+PACKAGE: Final = "package_label"
+DATE: Final = "issued_on"
+MAX_CATALOG: Final = 16_384
+MAX_MANUFACTURERS: Final = 32
+TEXT = Annotated[str, Field(max_length=128, pattern=r"\S")]
+LABEL = Annotated[str, Field(pattern=r"\A[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?\z")]
 
 
-class _Code(StrEnum):
+class CurrencyCode(StrEnum):
     MPN_INVALID = "MPN_FORMAT_INVALID"
     MPN_UNKNOWN = "MPN_PROFILE_UNKNOWN"
     PART_UNKNOWN = "ELECTRONICS_PART_UNKNOWN"
@@ -30,13 +35,13 @@ class _Code(StrEnum):
     METADATA_REQUIRED = "DECLARATION_METADATA_REQUIRED"
 
 
-class _Versioned(_Params):
-    source: _TEXT
-    version: _LABEL
+class Versioned(Params):
+    source: TEXT
+    version: LABEL
 
 
-class _Manufacturer(_Params):
-    manufacturer_id: _LABEL
+class Manufacturer(Params):
+    manufacturer_id: LABEL
     pattern: Annotated[str, Field(min_length=1, max_length=128)]
     trim: bool = False
     uppercase: bool = False
@@ -46,14 +51,14 @@ class _Manufacturer(_Params):
     def check_pattern(cls, pattern: str) -> str:
         full = rf"\A(?:{pattern})\z"
         try:
-            _check_pattern(full)
-        except _PluginBindingError:
+            check_pattern(full)
+        except PluginBindingError:
             raise ValueError("An MPN profile contains an invalid regex") from None
         return full
 
 
-class _MpnParams(_Versioned):
-    profiles: Annotated[list[_Manufacturer], Field(min_length=1, max_length=_MAX_MANUFACTURERS)]
+class MpnParams(Versioned):
+    profiles: Annotated[list[Manufacturer], Field(min_length=1, max_length=MAX_MANUFACTURERS)]
 
     @model_validator(mode="after")
     def check_keys(self) -> Self:
@@ -62,8 +67,8 @@ class _MpnParams(_Versioned):
         return self
 
 
-def _normalize_mpn(inputs: Mapping[str, pl.Expr], params: _MpnParams) -> ExpressionResult:
-    manufacturer, mpn = inputs[_MANUFACTURER], inputs[_MPN]
+def normalize_mpn(inputs: Mapping[str, pl.Expr], params: MpnParams) -> ExpressionResult:
+    manufacturer, mpn = inputs[MANUFACTURER], inputs[MPN]
     present = manufacturer.is_not_null() & mpn.is_not_null()
     known = manufacturer.is_in([profile.manufacturer_id for profile in params.profiles]).fill_null(
         False
@@ -81,13 +86,13 @@ def _normalize_mpn(inputs: Mapping[str, pl.Expr], params: _MpnParams) -> Express
         (
             IssueRule(
                 present & ~known,
-                _Code.MPN_UNKNOWN,
+                CurrencyCode.MPN_UNKNOWN,
                 "No MPN profile for this manufacturer",
                 manufacturer.meta.output_name(),
             ),
             IssueRule(
                 present & known & value.is_null(),
-                _Code.MPN_INVALID,
+                CurrencyCode.MPN_INVALID,
                 "Part number does not match the manufacturer profile",
                 mpn.meta.output_name(),
             ),
@@ -95,18 +100,18 @@ def _normalize_mpn(inputs: Mapping[str, pl.Expr], params: _MpnParams) -> Express
     )
 
 
-class _Part(_Params):
-    manufacturer_id: _LABEL
-    mpn: _LABEL
-    product_id: _LABEL
-    package_code: _LABEL
+class Part(Params):
+    manufacturer_id: LABEL
+    mpn: LABEL
+    product_id: LABEL
+    package_code: LABEL
 
     def key(self) -> str:
         return f"{len(self.manufacturer_id)}:{self.manufacturer_id}{self.mpn}"
 
 
-class _BomParams(_Versioned):
-    entries: Annotated[list[_Part], Field(max_length=_MAX_CATALOG)]
+class BomParams(Versioned):
+    entries: Annotated[list[Part], Field(max_length=MAX_CATALOG)]
 
     @model_validator(mode="after")
     def check_keys(self) -> Self:
@@ -115,22 +120,22 @@ class _BomParams(_Versioned):
         return self
 
 
-def _index(key: pl.Expr, keys: Sequence[str]) -> pl.Expr:
+def build_index(key: pl.Expr, keys: Sequence[str]) -> pl.Expr:
     return key.cast(pl.Enum(list(keys)), strict=False).to_physical()
 
 
-def _text_at(index: pl.Expr, values: list[str]) -> pl.Expr:
+def text_at(index: pl.Expr, values: list[str]) -> pl.Expr:
     return pl.lit(values, dtype=pl.List(pl.String())).list.get(index, null_on_oob=True)
 
 
-def _bom(inputs: Mapping[str, pl.Expr], params: _BomParams) -> ExpressionResult:
-    manufacturer, mpn = inputs[_MANUFACTURER], inputs[_MPN]
+def bom(inputs: Mapping[str, pl.Expr], params: BomParams) -> ExpressionResult:
+    manufacturer, mpn = inputs[MANUFACTURER], inputs[MPN]
     # Catalog manufacturer IDs are ASCII. Length-prefix encoding avoids delimiter collisions.
     key = pl.concat_str(manufacturer.str.len_bytes(), pl.lit(":"), manufacturer, mpn)
-    index = _index(key, [entry.key() for entry in params.entries])
+    index = build_index(key, [entry.key() for entry in params.entries])
     value = pl.struct(
-        _text_at(index, [entry.product_id for entry in params.entries]).alias("product_id"),
-        _text_at(index, [entry.package_code for entry in params.entries]).alias("package_code"),
+        text_at(index, [entry.product_id for entry in params.entries]).alias("product_id"),
+        text_at(index, [entry.package_code for entry in params.entries]).alias("package_code"),
         pl.lit(params.version).alias("snapshot_version"),
     )
     return ExpressionResult(
@@ -138,7 +143,7 @@ def _bom(inputs: Mapping[str, pl.Expr], params: _BomParams) -> ExpressionResult:
         (
             IssueRule(
                 key.is_not_null() & index.is_null(),
-                _Code.PART_UNKNOWN,
+                CurrencyCode.PART_UNKNOWN,
                 "Manufacturer and MPN are absent from the BOM snapshot",
                 mpn.meta.output_name(),
             ),
@@ -146,24 +151,24 @@ def _bom(inputs: Mapping[str, pl.Expr], params: _BomParams) -> ExpressionResult:
     )
 
 
-class _System(StrEnum):
+class System(StrEnum):
     METRIC = "metric"
     IMPERIAL = "imperial"
 
 
-class _Alias(_Params):
-    label: _LABEL
-    package_code: _LABEL
-    measurement_system: Annotated[_System, Field(strict=False)] | None = None
+class Alias(Params):
+    label: LABEL
+    package_code: LABEL
+    measurement_system: Annotated[System, Field(strict=False)] | None = None
 
 
-class _PackageParams(_Versioned):
-    measurement_system: Annotated[_System, Field(strict=False)] | None = None
-    entries: Annotated[list[_Alias], Field(min_length=1, max_length=_MAX_CATALOG)]
+class PackageParams(Versioned):
+    measurement_system: Annotated[System, Field(strict=False)] | None = None
+    entries: Annotated[list[Alias], Field(min_length=1, max_length=MAX_CATALOG)]
 
     @model_validator(mode="after")
     def check_aliases(self) -> Self:
-        keys: set[tuple[str, _System | None]] = set()
+        keys: set[tuple[str, System | None]] = set()
         general: set[str] = set()
         specific: set[str] = set()
         for entry in self.entries:
@@ -177,14 +182,14 @@ class _PackageParams(_Versioned):
         return self
 
 
-def _package(inputs: Mapping[str, pl.Expr], params: _PackageParams) -> ExpressionResult:
-    source = inputs[_PACKAGE]
+def package(inputs: Mapping[str, pl.Expr], params: PackageParams) -> ExpressionResult:
+    source = inputs[PACKAGE]
     labels = {
         entry.label: entry.package_code
         for entry in params.entries
         if entry.measurement_system is None or entry.measurement_system is params.measurement_system
     }
-    value = _text_at(_index(source, list(labels)), list(labels.values()))
+    value = text_at(build_index(source, list(labels)), list(labels.values()))
     needs_system = (
         source.is_in(
             sorted(
@@ -200,13 +205,13 @@ def _package(inputs: Mapping[str, pl.Expr], params: _PackageParams) -> Expressio
         (
             IssueRule(
                 needs_system,
-                _Code.PACKAGE_AMBIGUOUS,
+                CurrencyCode.PACKAGE_AMBIGUOUS,
                 "This package label requires a measurement system",
                 field,
             ),
             IssueRule(
                 source.is_not_null() & value.is_null() & ~needs_system,
-                _Code.PACKAGE_UNKNOWN,
+                CurrencyCode.PACKAGE_UNKNOWN,
                 "Package label is absent from the configured profile",
                 field,
             ),
@@ -214,76 +219,76 @@ def _package(inputs: Mapping[str, pl.Expr], params: _PackageParams) -> Expressio
     )
 
 
-_METADATA_TEXT: Final = ("issuer", "reference", "document_version", _MANUFACTURER, _MPN)
-_METADATA_ROLES: Final = (*_METADATA_TEXT, _DATE)
+METADATA_TEXT: Final = ("issuer", "reference", "document_version", MANUFACTURER, MPN)
+METADATA_ROLES: Final = (*METADATA_TEXT, DATE)
 
 
-def _declaration(inputs: Mapping[str, pl.Expr], params: _Versioned) -> ExpressionResult:
+def declaration(inputs: Mapping[str, pl.Expr], params: Versioned) -> ExpressionResult:
     missing = tuple(
         ~inputs[role].str.contains(r"\S").fill_null(False)
-        if role != _DATE
+        if role != DATE
         else inputs[role].is_null()
-        for role in _METADATA_ROLES
+        for role in METADATA_ROLES
     )
     rules = tuple(
         IssueRule(
             mask,
-            _Code.METADATA_REQUIRED,
+            CurrencyCode.METADATA_REQUIRED,
             "Required declaration metadata is missing",
             inputs[role].meta.output_name(),
         )
-        for role, mask in zip(_METADATA_ROLES, missing, strict=True)
+        for role, mask in zip(METADATA_ROLES, missing, strict=True)
     )
     value = pl.struct(
-        *(inputs[role].alias(role) for role in _METADATA_ROLES),
+        *(inputs[role].alias(role) for role in METADATA_ROLES),
         pl.lit(params.version).alias("profile_version"),
         pl.lit(True).alias("metadata_complete"),
     )
     return ExpressionResult(pl.when(~pl.any_horizontal(missing)).then(value), rules)
 
 
-_PART_ROLES: Final = (_MANUFACTURER, _MPN)
-_PART_INPUTS: Final = tuple(InputDType(role, pl.String()) for role in _PART_ROLES)
+PART_ROLES: Final = (MANUFACTURER, MPN)
+PART_INPUTS: Final = tuple(InputDType(role, pl.String()) for role in PART_ROLES)
 NORMALIZE_MPN = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "electronics.mpn.normalize",
-        _MpnParams,
-        input_roles=_PART_ROLES,
-        input_dtypes=_PART_INPUTS,
+        MpnParams,
+        input_roles=PART_ROLES,
+        input_dtypes=PART_INPUTS,
         emits_issues=True,
     ),
-    _normalize_mpn,
+    normalize_mpn,
 )
 LOOKUP_BOM = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "electronics.bom.lookup",
-        _BomParams,
-        input_roles=_PART_ROLES,
-        input_dtypes=_PART_INPUTS,
+        BomParams,
+        input_roles=PART_ROLES,
+        input_dtypes=PART_INPUTS,
         emits_issues=True,
     ),
-    _bom,
+    bom,
 )
 NORMALIZE_PACKAGE = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "electronics.package.normalize",
-        _PackageParams,
-        input_roles=(_PACKAGE,),
-        input_dtypes=(InputDType(_PACKAGE, pl.String()),),
+        PackageParams,
+        input_roles=(PACKAGE,),
+        input_dtypes=(InputDType(PACKAGE, pl.String()),),
         emits_issues=True,
     ),
-    _package,
+    package,
 )
 VALIDATE_DECLARATION_METADATA = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "electronics.declaration.validate_metadata",
-        _Versioned,
-        input_roles=_METADATA_ROLES,
+        Versioned,
+        input_roles=METADATA_ROLES,
         input_dtypes=(
-            *tuple(InputDType(role, pl.String()) for role in _METADATA_TEXT),
-            InputDType(_DATE, pl.Date()),
+            *tuple(InputDType(role, pl.String()) for role in METADATA_TEXT),
+            InputDType(DATE, pl.Date()),
         ),
         emits_issues=True,
     ),
-    _declaration,
+    declaration,
 )

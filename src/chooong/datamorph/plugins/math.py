@@ -14,10 +14,10 @@ from chooong.datamorph.core.plugin_api import (
     InputDType,
     IssueRule,
 )
-from chooong.datamorph.plugins.common import _manifest, _Params
+from chooong.datamorph.plugins.common import Params, expression_manifest
 
 
-class _Operation(StrEnum):
+class Operation(StrEnum):
     ADD = "add"
     SUBTRACT = "subtract"
     MULTIPLY = "multiply"
@@ -26,64 +26,62 @@ class _Operation(StrEnum):
     POWER = "power"
 
 
-class _IssueCode(StrEnum):
+class IssueCode(StrEnum):
     NON_FINITE_INPUT = "MATH_NON_FINITE_INPUT"
     ZERO_DIVISOR = "MATH_ZERO_DIVISOR"
     NON_FINITE_RESULT = "MATH_NON_FINITE_RESULT"
 
 
-_OPERATIONS: Final[Mapping[_Operation, Callable[[pl.Expr, pl.Expr], pl.Expr]]] = {
-    _Operation.ADD: add,
-    _Operation.SUBTRACT: sub,
-    _Operation.MULTIPLY: mul,
-    _Operation.DIVIDE: truediv,
-    _Operation.MODULO: mod,
-    _Operation.POWER: pow,
+OPERATIONS: Final[Mapping[Operation, Callable[[pl.Expr, pl.Expr], pl.Expr]]] = {
+    Operation.ADD: add,
+    Operation.SUBTRACT: sub,
+    Operation.MULTIPLY: mul,
+    Operation.DIVIDE: truediv,
+    Operation.MODULO: mod,
+    Operation.POWER: pow,
 }
 
 
-class _CalculateParams(_Params):
-    operation: Annotated[_Operation, Field(strict=False)]
+class CalculateParams(Params):
+    operation: Annotated[Operation, Field(strict=False)]
 
 
-def _calculate(inputs: Mapping[str, pl.Expr], params: _CalculateParams) -> ExpressionResult:
+def calculate(inputs: Mapping[str, pl.Expr], params: CalculateParams) -> ExpressionResult:
     left, right = inputs["left"], inputs["right"]
     present = left.is_not_null() & right.is_not_null()
     finite = (left.is_finite() & right.is_finite()).fill_null(False)
     zero_divisor = (
         (right == 0).fill_null(False)
-        if params.operation in (_Operation.DIVIDE, _Operation.MODULO)
+        if params.operation in (Operation.DIVIDE, Operation.MODULO)
         else pl.lit(False)
     )
-    result = _OPERATIONS[params.operation](left, right)
+    result = OPERATIONS[params.operation](left, right)
     valid = finite & ~zero_divisor
     finite_result = result.is_finite().fill_null(False)
     return ExpressionResult(
         pl.when(valid & finite_result).then(result),
         (
-            IssueRule(present & ~finite, _IssueCode.NON_FINITE_INPUT, "Operands must be finite"),
+            IssueRule(present & ~finite, IssueCode.NON_FINITE_INPUT, "Operands must be finite"),
             IssueRule(
                 finite & zero_divisor,
-                _IssueCode.ZERO_DIVISOR,
+                IssueCode.ZERO_DIVISOR,
                 "Divisor must be nonzero",
                 right.meta.output_name(),
             ),
-            IssueRule(
-                valid & ~finite_result, _IssueCode.NON_FINITE_RESULT, "Result must be finite"
-            ),
+            IssueRule(valid & ~finite_result, IssueCode.NON_FINITE_RESULT, "Result must be finite"),
         ),
     )
 
 
 PLUGINS = (
     ExpressionPlugin(
-        _manifest(
+        expression_manifest(
             "math.calculate",
-            _CalculateParams,
+            CalculateParams,
             input_roles=("left", "right"),
             input_dtypes=(InputDType("left", pl.Float64()), InputDType("right", pl.Float64())),
             emits_issues=True,
         ),
-        _calculate,
+        calculate,
     ),
 )

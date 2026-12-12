@@ -19,22 +19,28 @@ from chooong.datamorph.core.plugin_api import (
     PluginRegistrationError,
     PythonBatchPlugin,
 )
-from chooong.datamorph.plugins.common import _STRING_INPUT, _VALUE, _manifest, _NoParams, _Params
+from chooong.datamorph.plugins.common import (
+    STRING_INPUT,
+    VALUE,
+    NoParams,
+    Params,
+    expression_manifest,
+)
 
-_MIN_KEY_BYTES: Final = 32
-_DOMAIN: Final = b"chooong.datamorph/privacy.pseudonymize/v1\x00"
+MIN_KEY_BYTES: Final = 32
+DOMAIN: Final = b"chooong.datamorph/privacy.pseudonymize/v1\x00"
 
 
-class _MaskParams(_Params):
+class MaskParams(Params):
     keep_last: Annotated[int, Field(ge=0, le=128)] = 0
 
 
-class _PseudonymizeParams(_Params):
+class PseudonymizeParams(Params):
     scope: Annotated[str, Field(pattern=r"\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\z")]
 
 
-def _mask(inputs: Mapping[str, pl.Expr], params: _MaskParams) -> ExpressionResult:
-    source = inputs[_VALUE]
+def mask(inputs: Mapping[str, pl.Expr], params: MaskParams) -> ExpressionResult:
+    source = inputs[VALUE]
     masked = source.str.replace_all(r"(?s).", "*")
     if params.keep_last == 0:
         return ExpressionResult(masked)
@@ -46,18 +52,18 @@ def _mask(inputs: Mapping[str, pl.Expr], params: _MaskParams) -> ExpressionResul
     )
 
 
-def _anonymize(inputs: Mapping[str, pl.Expr], params: _NoParams) -> ExpressionResult:
+def anonymize(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResult:
     return ExpressionResult(pl.lit(None, dtype=pl.String))
 
 
-def _pseudonymize_plugin(key: bytes) -> PythonBatchPlugin[_PseudonymizeParams]:
-    if not isinstance(key, bytes) or len(key) < _MIN_KEY_BYTES:
+def pseudonymize_plugin(key: bytes) -> PythonBatchPlugin[PseudonymizeParams]:
+    if not isinstance(key, bytes) or len(key) < MIN_KEY_BYTES:
         raise PluginRegistrationError("pseudonymization_key requires at least 32 bytes")
 
-    def apply(batch: BatchInput, params: _PseudonymizeParams) -> BatchResult:
-        prefix = _DOMAIN + params.scope.encode("ascii") + b"\x00"
+    def apply(batch: BatchInput, params: PseudonymizeParams) -> BatchResult:
+        prefix = DOMAIN + params.scope.encode("ascii") + b"\x00"
         base = hmac.new(key, prefix, "sha256")
-        inputs: list[str | None] = batch.frame[_VALUE].to_list()
+        inputs: list[str | None] = batch.frame[VALUE].to_list()
         values: list[str | None] = []
         for value in inputs:
             if value is None:
@@ -74,13 +80,13 @@ def _pseudonymize_plugin(key: bytes) -> PythonBatchPlugin[_PseudonymizeParams]:
             api_version=PLUGIN_API_VERSION,
             kind=PluginKind.EXPRESSION,
             backend=PluginBackend.PYTHON_BATCH,
-            params_model=_PseudonymizeParams,
-            input_roles=(_VALUE,),
+            params_model=PseudonymizeParams,
+            input_roles=(VALUE,),
             streamable=True,
             deterministic=True,
             row_preserving=True,
             emits_issues=False,
-            input_dtypes=_STRING_INPUT,
+            input_dtypes=STRING_INPUT,
         ),
         pl.String(),
         apply,
@@ -89,11 +95,11 @@ def _pseudonymize_plugin(key: bytes) -> PythonBatchPlugin[_PseudonymizeParams]:
 
 PLUGINS = (
     ExpressionPlugin(
-        _manifest("privacy.mask", _MaskParams, input_dtypes=_STRING_INPUT),
-        _mask,
+        expression_manifest("privacy.mask", MaskParams, input_dtypes=STRING_INPUT),
+        mask,
     ),
     ExpressionPlugin(
-        _manifest("privacy.anonymize", _NoParams, input_dtypes=_STRING_INPUT),
-        _anonymize,
+        expression_manifest("privacy.anonymize", NoParams, input_dtypes=STRING_INPUT),
+        anonymize,
     ),
 )

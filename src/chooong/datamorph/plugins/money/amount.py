@@ -10,98 +10,98 @@ from pydantic import Field
 from chooong.datamorph.core.plugin_api import (
     ExpressionPlugin,
     ExpressionResult,
-    _PluginBindingError,
-    _SchemaExpressionPlugin,
+    PluginBindingError,
+    SchemaExpressionPlugin,
 )
-from chooong.datamorph.core.schema import _MAX_DECIMAL_PRECISION, _string
+from chooong.datamorph.core.schema import MAX_PRECISION, string
 from chooong.datamorph.plugins.common import (
-    _STRING_INPUT,
-    _VALUE,
-    _checked,
-    _manifest,
-    _Params,
+    STRING_INPUT,
+    VALUE,
+    Params,
+    checked,
+    expression_manifest,
 )
-from chooong.datamorph.plugins.money.currency import _Code
+from chooong.datamorph.plugins.money.currency import CurrencyCode
 from chooong.datamorph.plugins.money.fixed_point import (
-    _from_coefficient,
-    _round_coefficient,
-    _Rounding,
+    Rounding,
+    decimal_from_coefficient,
+    round_coefficient,
 )
 from chooong.datamorph.plugins.number.decimal import (
-    _DecimalParams,
-    _parse_fixed_point,
-    _RegionalParams,
-    _Scale,
+    DecimalParams,
+    RegionalParams,
+    Scale,
+    parse_fixed_point,
 )
 
-_AMOUNT = "amount"
+AMOUNT = "amount"
 
-_CURRENCY = "currency"
+CURRENCY = "currency"
 
 
-class _Placement(StrEnum):
+class Placement(StrEnum):
     PREFIX = "prefix"
     SUFFIX = "suffix"
 
 
-class _MoneyFormatParams(_RegionalParams):
-    currency: _Code
+class MoneyFormatParams(RegionalParams):
+    currency: CurrencyCode
     symbol: Annotated[str, Field(min_length=1)] | None = None
-    placement: Annotated[_Placement, Field(strict=False)]
+    placement: Annotated[Placement, Field(strict=False)]
     separator: Annotated[str, Field(pattern=r"\A[ \x{00A0}\x{202F}]*\z")] = " "
 
     @property
     def affix(self) -> str:
-        token = self.currency if self.symbol is None else _string(self.symbol)
+        token = self.currency if self.symbol is None else string(self.symbol)
         if token.strip() != token:
-            raise _PluginBindingError("params.symbol must not start or end with whitespace")
-        if self.placement is _Placement.PREFIX:
+            raise PluginBindingError("params.symbol must not start or end with whitespace")
+        if self.placement is Placement.PREFIX:
             return token + self.separator
         return self.separator + token
 
 
-class _MoneyParseParams(_DecimalParams, _MoneyFormatParams):
+class MoneyParseParams(DecimalParams, MoneyFormatParams):
     pass
 
 
-class _RoundParams(_Params):
-    scale: _Scale
-    mode: Annotated[_Rounding, Field(strict=False)]
+class RoundParams(Params):
+    scale: Scale
+    mode: Annotated[Rounding, Field(strict=False)]
 
 
-def _parse_money(inputs: Mapping[str, pl.Expr], params: _MoneyParseParams) -> ExpressionResult:
-    source = inputs[_VALUE]
+def parse_money(inputs: Mapping[str, pl.Expr], params: MoneyParseParams) -> ExpressionResult:
+    source = inputs[VALUE]
     text = source.str.strip_chars()
     affix = params.affix
-    if params.placement is _Placement.PREFIX:
+    if params.placement is Placement.PREFIX:
         amount = pl.when(text.str.starts_with(affix)).then(text.str.strip_prefix(affix))
     else:
         amount = pl.when(text.str.ends_with(affix)).then(text.str.strip_suffix(affix))
-    parsed = _parse_fixed_point(amount, params)
+    parsed = parse_fixed_point(amount, params)
     value = pl.when(parsed.is_not_null()).then(
-        pl.struct(parsed.alias(_AMOUNT), pl.lit(params.currency).alias(_CURRENCY))
+        pl.struct(parsed.alias(AMOUNT), pl.lit(params.currency).alias(CURRENCY))
     )
-    return _checked(
+    return checked(
         source,
         value,
         source.is_not_null() & parsed.is_null(),
-        _IssueCode.MONEY_INVALID,
+        IssueCode.MONEY_INVALID,
         "Amount or currency does not match the configured money format",
     )
 
 
-def _decimal_dtype(source: pl.Expr, schema: pl.Schema) -> pl.Decimal:
+def decimal_dtype(source: pl.Expr, schema: pl.Schema) -> pl.Decimal:
     dtype = schema[source.meta.output_name()]
     if not isinstance(dtype, pl.Decimal):
-        raise _PluginBindingError("input requires Decimal")
+        raise PluginBindingError("input requires Decimal")
     return dtype
 
 
-def _format_money(
-    inputs: Mapping[str, pl.Expr], params: _MoneyFormatParams, schema: pl.Schema
+def format_money(
+    inputs: Mapping[str, pl.Expr], params: MoneyFormatParams, schema: pl.Schema
 ) -> ExpressionResult:
-    source = inputs[_VALUE]
-    dtype = _decimal_dtype(source, schema)
+    source = inputs[VALUE]
+    dtype = decimal_dtype(source, schema)
     text = source.cast(pl.String)
     integer = text.str.extract(r"\A-?([0-9]+)", 1)
     if params.grouping_separator is not None:
@@ -121,40 +121,42 @@ def _format_money(
     affix = pl.lit(params.affix)
     value = (
         pl.concat_str(affix, amount)
-        if params.placement is _Placement.PREFIX
+        if params.placement is Placement.PREFIX
         else pl.concat_str(amount, affix)
     )
     return ExpressionResult(value)
 
 
-def _round_money(
-    inputs: Mapping[str, pl.Expr], params: _RoundParams, schema: pl.Schema
+def round_money(
+    inputs: Mapping[str, pl.Expr], params: RoundParams, schema: pl.Schema
 ) -> ExpressionResult:
-    source = inputs[_VALUE]
-    scale = _decimal_dtype(source, schema).scale
-    target = pl.Decimal(_MAX_DECIMAL_PRECISION, params.scale)
+    source = inputs[VALUE]
+    scale = decimal_dtype(source, schema).scale
+    target = pl.Decimal(MAX_PRECISION, params.scale)
     if params.scale > scale:
-        raise _PluginBindingError("params.scale must not exceed the input scale")
+        raise PluginBindingError("params.scale must not exceed the input scale")
     if params.scale == scale:
         return ExpressionResult(source.cast(target))
 
     # Round the unscaled integer first so a carry never creates a 39-digit
     # intermediate Decimal at the input scale.
-    coefficient = _round_coefficient(source.to_physical(), scale - params.scale, params.mode)
-    return ExpressionResult(_from_coefficient(coefficient, target))
+    coefficient = round_coefficient(source.to_physical(), scale - params.scale, params.mode)
+    return ExpressionResult(decimal_from_coefficient(coefficient, target))
 
 
-class _IssueCode(StrEnum):
+class IssueCode(StrEnum):
     MONEY_INVALID = "MONEY_INVALID"
 
 
 PLUGINS = (
     ExpressionPlugin(
-        _manifest(
-            "core.money.parse", _MoneyParseParams, input_dtypes=_STRING_INPUT, emits_issues=True
+        expression_manifest(
+            "core.money.parse", MoneyParseParams, input_dtypes=STRING_INPUT, emits_issues=True
         ),
-        _parse_money,
+        parse_money,
     ),
-    _SchemaExpressionPlugin(_manifest("core.money.format", _MoneyFormatParams), _format_money),
-    _SchemaExpressionPlugin(_manifest("core.money.round", _RoundParams), _round_money),
+    SchemaExpressionPlugin(
+        expression_manifest("core.money.format", MoneyFormatParams), format_money
+    ),
+    SchemaExpressionPlugin(expression_manifest("core.money.round", RoundParams), round_money),
 )

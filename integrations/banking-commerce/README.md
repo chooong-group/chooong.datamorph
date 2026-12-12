@@ -72,7 +72,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["iban"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -103,7 +106,9 @@ from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step
 
 plugin_id = "banking.iban.validate"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(
+    allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-domains": "0.1.0"}
+)
 
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
@@ -183,7 +188,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["value"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -235,7 +243,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["value"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -287,7 +298,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["gtin14"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -346,7 +360,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     output = pl.read_parquet(report.output_file)
     print(output.select("supplier", "sku", "product").rows())

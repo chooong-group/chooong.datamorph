@@ -17,7 +17,7 @@ def test_native_module_is_importable() -> None:
 
 
 def test_shared_namespace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sibling = tmp_path / "chooong" / "_datamorph_test_sibling"
+    sibling = tmp_path / "chooong" / "datamorph_test_sibling"
     sibling.mkdir(parents=True)
     (sibling / "__init__.py").write_text(
         '"""Synthetic sibling distribution."""\n', encoding="utf-8"
@@ -26,7 +26,7 @@ def test_shared_namespace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     assert chooong.__spec__ is not None
     assert chooong.__spec__.origin is None
-    spec = find_spec("chooong._datamorph_test_sibling")
+    spec = find_spec("chooong.datamorph_test_sibling")
     assert spec is not None
     assert spec.origin == str(sibling / "__init__.py")
     assert find_spec("chooong.datamorph.rust") is not None

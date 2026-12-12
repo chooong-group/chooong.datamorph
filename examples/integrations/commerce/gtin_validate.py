@@ -36,7 +36,10 @@ def main() -> None:
                 },
             }
         )
-        registry = PluginRegistry.with_core(allowed_external_ids={"commerce.gtin.validate"})
+        registry = PluginRegistry.with_core(
+            allowed_external_ids={"commerce.gtin.validate"},
+            trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
+        )
         report = Pipeline(config, registry=registry).compile().run()
         print(pl.read_parquet(report.output_file))
         print(errors.read_text(encoding="utf-8"), end="")

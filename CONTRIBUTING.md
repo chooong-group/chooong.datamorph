@@ -7,8 +7,9 @@ local environments or generated build output. Use the versions listed in
 ## Setup and checks
 
 ```bash
-uv sync --frozen
+uv sync --frozen --python 3.14
 uv lock --check
+uv build --wheel --out-dir dist/plugins tests/fixtures/batch_plugin
 for package in banking-commerce finance tax-geo-industry insurance automotive electronics; do
   uv build --wheel --out-dir dist/plugins "integrations/$package"
 done
@@ -25,6 +26,13 @@ git diff --check
 ```
 
 Optional local hooks: `uv run --frozen pre-commit install`.
+
+CI runs the full test suite on each CPython minor version supported by
+`project.requires-python` in `pyproject.toml`. It measures branch coverage on
+Python 3.14, which traces Python callbacks in Polars worker threads. For local
+compatibility checks, select the desired interpreter with `uv sync --frozen
+--python 3.12` (or `3.13`), reinstall the plugin wheels, then run
+`uv run --frozen --no-sync pytest`.
 
 ## Build and validate distributions
 

@@ -14,14 +14,14 @@ import pytest
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, Step, StepValidationError
 
-_TRANSFORM = "geo.coordinates.transform"
-_VALIDATE = "industry.xml.validate"
-_EXTRACT = "industry.xml.extract"
-_VIES = "tax.vat.vies.validate"
-_IDS = {_TRANSFORM, _VALIDATE, _EXTRACT, _VIES}
-_WGS84 = {"crs": "EPSG:4326", "axis_order": "latitude_longitude", "unit": "degree"}
-_MERCATOR = {"crs": "EPSG:3857", "axis_order": "northing_easting", "unit": "metre"}
-_UBL = """<?xml version="1.0" encoding="UTF-8"?>
+TRANSFORM = "geo.coordinates.transform"
+VALIDATE = "industry.xml.validate"
+EXTRACT = "industry.xml.extract"
+VIES = "tax.vat.vies.validate"
+IDS = {TRANSFORM, VALIDATE, EXTRACT, VIES}
+WGS84 = {"crs": "EPSG:4326", "axis_order": "latitude_longitude", "unit": "degree"}
+MERCATOR = {"crs": "EPSG:3857", "axis_order": "northing_easting", "unit": "metre"}
+UBL = """<?xml version="1.0" encoding="UTF-8"?>
 <Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
        xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
        xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2">
@@ -34,17 +34,17 @@ _UBL = """<?xml version="1.0" encoding="UTF-8"?>
       <cbc:ID>SKU-01</cbc:ID></cac:SellersItemIdentification></cac:Item>
   </cac:LineItem></cac:OrderLine>
 </Order>"""
-_SOAP_START = b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
-_SOAP_END = b"</s:Body></s:Envelope>"
-_OK_RESPONSE = b"".join(
+SOAP_START = b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
+SOAP_END = b"</s:Body></s:Envelope>"
+OK_RESPONSE = b"".join(
     (
-        _SOAP_START,
+        SOAP_START,
         b'<checkVatResponse xmlns="urn:ec.europa.eu:taxud:vies:services:checkVat:types">',
         b"<countryCode>DE</countryCode><vatNumber>100</vatNumber>",
         b"<requestDate>2026-12-11+01:00</requestDate><valid>true</valid>",
         b"<name>discarded test name</name><address>discarded test address</address>",
         b"</checkVatResponse>",
-        _SOAP_END,
+        SOAP_END,
     )
 )
 
@@ -54,12 +54,14 @@ def p2_extensions() -> PluginRegistry:
     installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
     if "geo.coordinates.validate" not in installed:
         pytest.skip("install the separately built DataMorph specialized wheel")
-    assert installed >= _IDS
-    assert not _IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(allowed_external_ids=_IDS)
+    assert installed >= IDS
+    assert not IDS.intersection(PluginRegistry.with_core().plugin_ids)
+    return PluginRegistry.with_core(
+        allowed_external_ids=IDS, trusted_distributions={"chooong.datamorph-specialized": "0.1.0"}
+    )
 
 
-def _config(
+def make_config(
     path: Path, steps: list[Step], *, batch: bool = False, reject: bool = True
 ) -> PipelineConfig:
     return PipelineConfig.model_validate(
@@ -80,7 +82,7 @@ def _config(
     )
 
 
-def _xml_step(plugin: str, **limits: int | str) -> Step:
+def xml_step(plugin: str, **limits: int | str) -> Step:
     return Step(
         id="order",
         plugin=plugin,
@@ -90,11 +92,11 @@ def _xml_step(plugin: str, **limits: int | str) -> Step:
     )
 
 
-def _vies_step(entries: list[dict[str, str]], environment: str = "test") -> Step:
+def vies_step(entries: list[dict[str, str]], environment: str = "test") -> Step:
     return Step.model_validate(
         {
             "id": "vies",
-            "plugin": _VIES,
+            "plugin": VIES,
             "inputs": {"value": "vat"},
             "output": "vies",
             "params": {
@@ -104,7 +106,7 @@ def _vies_step(entries: list[dict[str, str]], environment: str = "test") -> Step
     )
 
 
-def _transform_step(
+def transform_step(
     name: str,
     x: str,
     y: str,
@@ -114,7 +116,7 @@ def _transform_step(
     return Step.model_validate(
         {
             "id": name,
-            "plugin": _TRANSFORM,
+            "plugin": TRANSFORM,
             "inputs": {"x": x, "y": y},
             "output": name,
             "params": {"source": source, "target": target},
@@ -131,7 +133,7 @@ def test_transform_epsg_control_and_envelope(tmp_path: Path, p2_extensions: Plug
             "longitude": [longitude, 180.0, -180.0, 0.0, 0.0, float("inf")],
         }
     ).write_parquet(tmp_path / "source.parquet")
-    forward = _transform_step("projected", "latitude", "longitude", _WGS84, _MERCATOR)
+    forward = transform_step("projected", "latitude", "longitude", WGS84, MERCATOR)
     split_x = Step(
         id="px",
         plugin="core.struct.field",
@@ -146,9 +148,9 @@ def test_transform_epsg_control_and_envelope(tmp_path: Path, p2_extensions: Plug
         output="py",
         params={"field": "y"},
     )
-    reverse = _transform_step("coordinates", "px", "py", _MERCATOR, _WGS84)
+    reverse = transform_step("coordinates", "px", "py", MERCATOR, WGS84)
     report = (
-        Pipeline(_config(tmp_path, [forward, split_x, split_y, reverse]), p2_extensions)
+        Pipeline(make_config(tmp_path, [forward, split_x, split_y, reverse]), p2_extensions)
         .compile()
         .run()
     )
@@ -176,45 +178,45 @@ def test_transform_epsg_control_and_envelope(tmp_path: Path, p2_extensions: Plug
 
 
 @pytest.mark.parametrize(
-    "source", [{**_WGS84, "crs": "EPSG:25832"}, {**_WGS84, "unit": "metre"}, _MERCATOR]
+    "source", [{**WGS84, "crs": "EPSG:25832"}, {**WGS84, "unit": "metre"}, MERCATOR]
 )
 def test_transform_rejects_bad_source_configuration(
     tmp_path: Path, p2_extensions: PluginRegistry, source: dict[str, str]
 ) -> None:
     pl.DataFrame({"x": [0.0], "y": [0.0]}).write_parquet(tmp_path / "source.parquet")
-    step = _transform_step("point", "x", "y", source, _MERCATOR)
+    step = transform_step("point", "x", "y", source, MERCATOR)
     with pytest.raises(StepValidationError, match="params:"):
-        Pipeline(_config(tmp_path, [step]), p2_extensions).compile()
+        Pipeline(make_config(tmp_path, [step]), p2_extensions).compile()
 
 
 def test_xml_validation_preserves_original_value_and_rejects_bad_documents(
     tmp_path: Path, p2_extensions: PluginRegistry
 ) -> None:
-    with_hint = _UBL.replace(
+    with_hint = UBL.replace(
         "<Order xmlns=",
         '<Order xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
         'xsi:schemaLocation="urn:oasis:names:specification:ubl:schema:xsd:Order-2 '
         'file:///unused.xsd" xmlns=',
     )
     documents = [
-        _UBL,
+        UBL,
         None,
         with_hint,
         "",
-        _UBL.replace("</Order>", ""),
-        _UBL.replace("Order-2", "Order-9"),
-        _UBL.replace(">2.1<", ">2.3<"),
-        _UBL.replace("<cac:BuyerCustomerParty/>", ""),
-        _UBL.replace("\n<Order", "\n<!DOCTYPE Order>\n<Order"),
+        UBL.replace("</Order>", ""),
+        UBL.replace("Order-2", "Order-9"),
+        UBL.replace(">2.1<", ">2.3<"),
+        UBL.replace("<cac:BuyerCustomerParty/>", ""),
+        UBL.replace("\n<Order", "\n<!DOCTYPE Order>\n<Order"),
         "ü" * 32_769,
-        _UBL.replace("<cbc:Name>Größe 42</cbc:Name>", "<Extra>" * 33 + "</Extra>" * 33),
+        UBL.replace("<cbc:Name>Größe 42</cbc:Name>", "<Extra>" * 33 + "</Extra>" * 33),
     ]
     pl.DataFrame({"order": documents}).write_parquet(tmp_path / "source.parquet")
-    step = _xml_step(_VALIDATE)
+    step = xml_step(VALIDATE)
     with pytest.raises(StepValidationError, match="allow_python_batch"):
-        Pipeline(_config(tmp_path, [step]), p2_extensions).compile()
-    report = Pipeline(_config(tmp_path, [step], batch=True), p2_extensions).compile().run()
-    assert pl.read_parquet(report.output_file)["order"].to_list() == [_UBL, None, with_hint]
+        Pipeline(make_config(tmp_path, [step]), p2_extensions).compile()
+    report = Pipeline(make_config(tmp_path, [step], batch=True), p2_extensions).compile().run()
+    assert pl.read_parquet(report.output_file)["order"].to_list() == [UBL, None, with_hint]
     assert report.error_file is not None
     issues = pl.read_parquet(report.error_file).sort("record_index")
     assert issues.select("record_index", "code", "raw_value").rows() == [
@@ -232,22 +234,22 @@ def test_xml_validation_preserves_original_value_and_rejects_bad_documents(
 def test_xml_extraction_keeps_typed_lines_and_first_failure(
     tmp_path: Path, p2_extensions: PluginRegistry
 ) -> None:
-    line = _UBL[_UBL.index("  <cac:OrderLine>") : _UBL.index("</Order>")]
-    two = _UBL.replace(
+    line = UBL[UBL.index("  <cac:OrderLine>") : UBL.index("</Order>")]
+    two = UBL.replace(
         "</Order>", line.replace("001", "002").replace("SKU-01", "SKU-02") + "</Order>"
     )
     docs = [
         two,
         None,
-        _UBL.replace("<cbc:ID>00042</cbc:ID>", ""),
-        _UBL.replace("<cbc:ID>00042</cbc:ID>", "<cbc:ID>1</cbc:ID><cbc:ID>2</cbc:ID>"),
-        _UBL.replace("</Order>", line + "</Order>"),
-        _UBL.replace("2.125", "2.1251"),
-        _UBL.replace("2024-02-29", "2025-02-29"),
+        UBL.replace("<cbc:ID>00042</cbc:ID>", ""),
+        UBL.replace("<cbc:ID>00042</cbc:ID>", "<cbc:ID>1</cbc:ID><cbc:ID>2</cbc:ID>"),
+        UBL.replace("</Order>", line + "</Order>"),
+        UBL.replace("2.125", "2.1251"),
+        UBL.replace("2024-02-29", "2025-02-29"),
     ]
     pl.DataFrame({"order": docs}).write_parquet(tmp_path / "source.parquet")
     report = (
-        Pipeline(_config(tmp_path, [_xml_step(_EXTRACT)], batch=True), p2_extensions)
+        Pipeline(make_config(tmp_path, [xml_step(EXTRACT)], batch=True), p2_extensions)
         .compile()
         .run()
     )
@@ -283,13 +285,13 @@ def test_xml_extraction_keeps_typed_lines_and_first_failure(
     }
     with pytest.raises(StepValidationError, match="params:"):
         Pipeline(
-            _config(tmp_path, [_xml_step(_EXTRACT, profile="ubl_order_3_0")], batch=True),
+            make_config(tmp_path, [xml_step(EXTRACT, profile="ubl_order_3_0")], batch=True),
             p2_extensions,
         ).compile()
     existing = report.output_file.read_bytes()
     with pytest.raises(PipelineAbort):
         Pipeline(
-            _config(tmp_path, [_xml_step(_EXTRACT, max_lines=1)], batch=True, reject=False),
+            make_config(tmp_path, [xml_step(EXTRACT, max_lines=1)], batch=True, reject=False),
             p2_extensions,
         ).compile().run()
     assert report.output_file.read_bytes() == existing
@@ -307,7 +309,7 @@ def test_replays_definitive_and_unavailable_vies_results(
         {"value": "DE200", "status": "invalid", "request_date": checked},
         {"value": "DE301", "status": "unavailable"},
     ]
-    compiled = Pipeline(_config(tmp_path, [_vies_step(entries)]), p2_extensions).compile()
+    compiled = Pipeline(make_config(tmp_path, [vies_step(entries)]), p2_extensions).compile()
     report = compiled.run()
     result = pl.read_parquet(report.output_file)
     assert result["vies"].to_list() == [
@@ -334,17 +336,17 @@ def test_replays_definitive_and_unavailable_vies_results(
         (3, "VIES_NOT_CHECKED", None),
     ]
     for step in (
-        _vies_step([*entries, entries[0]]),
-        _vies_step(entries, "production"),
-        _vies_step([{"value": "DE100", "status": "valid"}]),
+        vies_step([*entries, entries[0]]),
+        vies_step(entries, "production"),
+        vies_step([{"value": "DE100", "status": "valid"}]),
     ):
         with pytest.raises(StepValidationError, match="params:"):
-            Pipeline(_config(tmp_path, [step]), p2_extensions).compile()
-    empty = Pipeline(_config(tmp_path, [_vies_step([])]), p2_extensions).compile().run()
+            Pipeline(make_config(tmp_path, [step]), p2_extensions).compile()
+    empty = Pipeline(make_config(tmp_path, [vies_step([])]), p2_extensions).compile().run()
     assert empty.error_counts_by_code == {"VIES_NOT_CHECKED": 5}
 
 
-class _Response:
+class Response:
     def __init__(self, status: int, data: bytes, length: int | None = None) -> None:
         self.status = status
         self.data = data
@@ -365,18 +367,16 @@ def test_vies_client_checks_framing_and_preserves_service_failure(
 ) -> None:
     from chooong.datamorph_specialized import vies
 
-    fault = (
-        _SOAP_START + b"<s:Fault><faultstring>MS_UNAVAILABLE</faultstring></s:Fault>" + _SOAP_END
-    )
+    fault = SOAP_START + b"<s:Fault><faultstring>MS_UNAVAILABLE</faultstring></s:Fault>" + SOAP_END
     responses = iter(
         [
-            _Response(200, _OK_RESPONSE),
-            _Response(200, _OK_RESPONSE.replace(b"true", b"0")),
-            _Response(500, fault),
-            _Response(200, _OK_RESPONSE.replace(b">100<", b">200<")),
-            _Response(200, _OK_RESPONSE, len(_OK_RESPONSE) + 1),
-            _Response(302, _OK_RESPONSE),
-            _Response(200, b" " * (64 * 1024 + 1)),
+            Response(200, OK_RESPONSE),
+            Response(200, OK_RESPONSE.replace(b"true", b"0")),
+            Response(500, fault),
+            Response(200, OK_RESPONSE.replace(b">100<", b">200<")),
+            Response(200, OK_RESPONSE, len(OK_RESPONSE) + 1),
+            Response(302, OK_RESPONSE),
+            Response(200, b" " * (64 * 1024 + 1)),
         ]
     )
 
@@ -395,7 +395,7 @@ def test_vies_client_checks_framing_and_preserves_service_failure(
             assert root.findtext(".//{*}countryCode") == "DE"
             assert root.findtext(".//{*}vatNumber") == "100"
 
-        def getresponse(self) -> _Response:
+        def getresponse(self) -> Response:
             return next(responses)
 
         def close(self) -> None:

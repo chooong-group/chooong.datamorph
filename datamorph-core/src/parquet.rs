@@ -27,7 +27,7 @@ fn shift_optional(offset: &mut Option<i64>, base: i64) -> PyResult<()> {
     Ok(())
 }
 
-#[pyclass(name = "_ParquetParts", module = "chooong.datamorph.rust")]
+#[pyclass(name = "ParquetParts", module = "chooong.datamorph.rust")]
 pub(crate) struct ParquetParts {
     output: Option<BufWriter<File>>,
     position: i64,
@@ -224,5 +224,50 @@ mod tests {
         assert!(shift(3, 4).is_err());
         assert!(shift(i64::MAX, 1).is_err());
         assert_eq!(shift(4, 8).unwrap(), 12);
+    }
+
+    #[test]
+    fn combines_row_groups_and_rebases_offsets_with_original_metadata() {
+        let rows = vec![RowGroup::new(vec![], 3, 5, None, Some(4), Some(3), Some(0))];
+        let tags = vec![KeyValue::new("source".into(), Some("fixture".into()))];
+        let footer = FileMetaData::new(
+            1,
+            vec![],
+            5,
+            rows,
+            Some(tags.clone()),
+            None,
+            None,
+            None,
+            None,
+        );
+        let fragment = encode_fragment(b"row", &footer);
+        let path = std::env::temp_dir().join(format!(
+            "datamorph-parquet-{}-{:?}.parquet",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut writer = ParquetParts::new(path.clone()).unwrap();
+        writer.append(&fragment).unwrap();
+        writer.append(&fragment).unwrap();
+        assert_eq!(writer.finish().unwrap(), 10);
+        let result = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let (body, merged) = read_fragment(&result).unwrap();
+        assert_eq!(body, b"rowrow");
+        assert_eq!(merged.num_rows, 10);
+        assert_eq!(merged.key_value_metadata, Some(tags));
+        assert_eq!(
+            merged
+                .row_groups
+                .iter()
+                .map(|row| row.file_offset)
+                .collect::<Vec<_>>(),
+            [Some(4), Some(7)],
+        );
+        assert!(merged.row_groups.iter().all(|row| row.ordinal.is_none()));
     }
 }

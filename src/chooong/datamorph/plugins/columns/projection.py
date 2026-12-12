@@ -10,21 +10,21 @@ import polars.selectors as cs
 from pydantic import BaseModel, Field
 
 from chooong.datamorph.core.plugin_api import (
+    Identifier,
+    PipelinePluginBase,
     PipelineResult,
+    PluginBindingError,
     PluginKind,
     ResolvedPipeline,
     Step,
     StepValidationError,
-    _context,
-    _Identifier,
-    _PipelinePlugin,
-    _PluginBindingError,
+    step_label,
 )
-from chooong.datamorph.plugins.common import _ColumnsParams, _manifest, _Params
+from chooong.datamorph.plugins.common import ColumnsParams, Params, expression_manifest
 
 
 @dataclass(frozen=True, slots=True)
-class _Column:
+class Column:
     source: str
     target: str
 
@@ -32,93 +32,97 @@ class _Column:
         return cs.by_name(self.source).as_expr().alias(self.target)
 
 
-def _check_sources(names: Iterable[str], schema: pl.Schema) -> None:
+def check_sources(names: Iterable[str], schema: pl.Schema) -> None:
     missing = [name for name in names if name not in schema]
     if missing:
-        raise _PluginBindingError(f"missing column(s) {missing}")
+        raise PluginBindingError(f"missing column(s) {missing}")
 
 
 @dataclass(frozen=True, slots=True)
-class _Select:
+class Select:
     columns: tuple[str, ...]
 
     @property
     def targets(self) -> tuple[str, ...]:
         return self.columns
 
-    def bind(self, schema: pl.Schema) -> tuple[_Column, ...]:
+    def bind(self, schema: pl.Schema) -> tuple[Column, ...]:
         if len(set(self.columns)) != len(self.columns):
-            raise _PluginBindingError("params.columns contains duplicate names")
-        _check_sources(self.columns, schema)
-        return tuple(_Column(name, name) for name in self.columns)
+            raise PluginBindingError("params.columns contains duplicate names")
+        check_sources(self.columns, schema)
+        return tuple(Column(name, name) for name in self.columns)
 
 
 @dataclass(frozen=True, slots=True)
-class _Rename:
+class Rename:
     mapping: Mapping[str, str]
 
     @property
     def targets(self) -> tuple[str, ...]:
         return tuple(self.mapping.values())
 
-    def bind(self, schema: pl.Schema) -> tuple[_Column, ...]:
-        _check_sources(self.mapping, schema)
+    def bind(self, schema: pl.Schema) -> tuple[Column, ...]:
+        check_sources(self.mapping, schema)
         targets = set(self.targets)
         if len(targets) != len(self.mapping):
-            raise _PluginBindingError("params.mapping contains duplicate targets")
+            raise PluginBindingError("params.mapping contains duplicate targets")
         if collisions := sorted(targets.intersection(schema).difference(self.mapping)):
-            raise _PluginBindingError(f"rename targets collide with untouched columns {collisions}")
-        return tuple(_Column(name, self.mapping.get(name, name)) for name in schema)
+            raise PluginBindingError(f"rename targets collide with untouched columns {collisions}")
+        return tuple(Column(name, self.mapping.get(name, name)) for name in schema)
 
 
-type _ColumnOperation = _Select | _Rename
+type ColumnOperation = Select | Rename
 
 
 @dataclass(frozen=True, slots=True)
-class _ResolvedColumns(ResolvedPipeline):
-    operation: _ColumnOperation
+class ResolvedColumns(ResolvedPipeline):
+    operation: ColumnOperation
 
-    def bind(self, schema: pl.Schema) -> tuple[_Column, ...]:
+    def bind(self, schema: pl.Schema) -> tuple[Column, ...]:
         try:
             return self.operation.bind(schema)
-        except _PluginBindingError as exc:
-            raise StepValidationError(f"{_context(self.id, self.plugin)}: {exc}") from exc
+        except PluginBindingError as exc:
+            raise StepValidationError(f"{step_label(self.id, self.plugin)}: {exc}") from exc
 
 
 @dataclass(frozen=True, slots=True)
-class _ColumnPlugin[Model: BaseModel](_PipelinePlugin[Model]):
-    operation: Callable[[Model], _ColumnOperation]
+class ColumnPlugin[Model: BaseModel](PipelinePluginBase[Model]):
+    operation: Callable[[Model], ColumnOperation]
 
-    def _resolve(self, step: Step) -> _ResolvedColumns:
-        operation = self.operation(self._bind(step))
+    def resolve_plugin(self, step: Step) -> ResolvedColumns:
+        operation = self.operation(self.bind_parameters(step))
 
         def apply(frame: pl.LazyFrame) -> PipelineResult:
             columns = resolved.bind(frame.collect_schema())
             return PipelineResult(frame.select(column.expression() for column in columns))
 
-        resolved = _ResolvedColumns(step.id, step.plugin, self.manifest, apply, operation)
+        resolved = ResolvedColumns(step.id, step.plugin, self.manifest, apply, operation)
         return resolved
 
 
-class _RenameParams(_Params):
-    mapping: Annotated[dict[_Identifier, _Identifier], Field(min_length=1)]
+class RenameParams(Params):
+    mapping: Annotated[dict[Identifier, Identifier], Field(min_length=1)]
 
 
-def _select(params: _ColumnsParams) -> _Select:
-    return _Select(tuple(params.columns))
+def select(params: ColumnsParams) -> Select:
+    return Select(tuple(params.columns))
 
 
-def _rename(params: _RenameParams) -> _Rename:
-    return _Rename(MappingProxyType(params.mapping))
+def rename(params: RenameParams) -> Rename:
+    return Rename(MappingProxyType(params.mapping))
 
 
 PLUGINS = (
-    _ColumnPlugin(
-        _manifest("core.columns.select", _ColumnsParams, kind=PluginKind.PIPELINE, input_roles=()),
-        _select,
+    ColumnPlugin(
+        expression_manifest(
+            "core.columns.select", ColumnsParams, kind=PluginKind.PIPELINE, input_roles=()
+        ),
+        select,
     ),
-    _ColumnPlugin(
-        _manifest("core.columns.rename", _RenameParams, kind=PluginKind.PIPELINE, input_roles=()),
-        _rename,
+    ColumnPlugin(
+        expression_manifest(
+            "core.columns.rename", RenameParams, kind=PluginKind.PIPELINE, input_roles=()
+        ),
+        rename,
     ),
 )
