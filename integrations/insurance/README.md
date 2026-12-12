@@ -41,9 +41,142 @@ Snapshot dates use `YYYY-MM-DD`. Overlapping intervals for the same key fail
 compilation. Prepare cancellation and amendment boundaries in the source
 snapshot. The result identifies the effective record and snapshot used.
 
-## Look up the policy revision in effect on a date
+## Examples
 
-Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+| Plugin ID | Example | Script |
+| --- | --- | --- |
+| `insurance.policy.id.normalize` | [Policy ID](#policy-id) | [`policy_id_normalize.py`](../../examples/integrations/insurance/policy_id_normalize.py) |
+| `insurance.policy.period.validate` | [Policy period](#policy-period) | [`policy_period_validate.py`](../../examples/integrations/insurance/policy_period_validate.py) |
+| `insurance.policy.lookup` | [Policy lookup](#policy-lookup) | [`policy_lookup.py`](../../examples/integrations/insurance/policy_lookup.py) |
+| `insurance.claim.dates.validate` | [Claim dates](#claim-dates) | [`claim_dates_validate.py`](../../examples/integrations/insurance/claim_dates_validate.py) |
+
+- [Vehicle claim](../../examples/integrations/insurance/vehicle_claim.py) · With the automotive wheel installed, the staged row has validated vehicle key `1M8GDM9AXKP042788` and revision `r2`. A second row reports `CLAIM_REPORTED_BEFORE_EVENT`.
+
+### Policy ID
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"policy": [" ab-00-42 ", "NO-7"]})
+plugin_id = "insurance.policy.id.normalize"
+step = {
+    "id": "policy_id_normalize",
+    "plugin": plugin_id,
+    "inputs": {"policy_id": "policy"},
+    "output": "result",
+    "params": {
+        "profile": {
+            "insurer_id": "INS-A",
+            "pattern": "[0-9]{4}",
+            "prefix": "AB-",
+            "remove_hyphens": True,
+            "trim": True,
+            "uppercase": True,
+            "version": "ids-1",
+        }
+    },
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['0042']
+Errors by code: {'POLICY_ID_INVALID': 1}
+```
+
+</details>
+
+### Policy period
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame(
+    {"start": [date(2025, 1, 1), date(2025, 1, 1)], "end": [None, date(2025, 1, 1)]}
+)
+plugin_id = "insurance.policy.period.validate"
+step = {
+    "id": "policy_period_validate",
+    "plugin": plugin_id,
+    "inputs": {"valid_from": "start", "valid_until": "end"},
+    "output": "result",
+    "params": {"allow_open_end": True, "end_inclusive": False},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[datetime.date(2025, 1, 1)]
+Errors by code: {'POLICY_PERIOD_INVALID': 1}
+```
+
+</details>
+
+### Policy lookup
+
+<details>
+<summary>Python and expected output</summary>
 
 ```python
 from datetime import date
@@ -70,7 +203,7 @@ with TemporaryDirectory() as directory:
     ).write_parquet(source)
 
     step = Step(
-        id="effective_revision",
+        id="policy_lookup",
         plugin=plugin_id,
         inputs={"insurer_id": "insurer", "policy_id": "policy", "reference_date": "as_of"},
         output="effective_revision",
@@ -128,12 +261,70 @@ Expected output
 Errors by code: {'POLICY_UNKNOWN': 1}
 ```
 
-## Standalone examples
+</details>
 
-| Script | Result and diagnostics |
-| --- | --- |
-| [Policy ID](../../examples/integrations/insurance/policy_id_normalize.py) | ` ab-00-42 ` becomes `0042`. An ID without the configured prefix reports `POLICY_ID_INVALID`. |
-| [Policy period](../../examples/integrations/insurance/policy_period_validate.py) | The open-ended interval returns `2025-01-01`. An equal exclusive end reports `POLICY_PERIOD_INVALID`. |
-| [Policy lookup](../../examples/integrations/insurance/policy_lookup.py) | On `2025-03-01`, policy `0042` resolves to revision `r2`, with an open end and snapshot `policies-1`. The missing policy reports `POLICY_UNKNOWN`. |
-| [Claim dates](../../examples/integrations/insurance/claim_dates_validate.py) | One event passes. An event at the exclusive end with an earlier report generates both claim codes. |
-| [Vehicle claim](../../examples/integrations/insurance/vehicle_claim.py) | With the automotive wheel installed, the staged row has validated vehicle key `1M8GDM9AXKP042788` and revision `r2`. A second row reports `CLAIM_REPORTED_BEFORE_EVENT`. |
+### Claim dates
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame(
+    {
+        "event": [date(2025, 2, 1), date(2025, 3, 1)],
+        "reported": [date(2025, 2, 2), date(2025, 2, 28)],
+        "start": [date(2025, 1, 1)] * 2,
+        "end": [date(2025, 3, 1)] * 2,
+    }
+)
+plugin_id = "insurance.claim.dates.validate"
+step = {
+    "id": "claim_dates_validate",
+    "plugin": plugin_id,
+    "output": "result",
+    "inputs": {
+        "event_date": "event",
+        "reported_on": "reported",
+        "valid_from": "start",
+        "valid_until": "end",
+    },
+    "params": {"end_inclusive": False},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[datetime.date(2025, 2, 1)]
+Errors by code: {'CLAIM_EVENT_OUTSIDE_PERIOD': 1, 'CLAIM_REPORTED_BEFORE_EVENT': 1}
+```
+
+</details>

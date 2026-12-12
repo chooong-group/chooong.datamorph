@@ -23,9 +23,75 @@ The host passes the registry to `Pipeline(config, registry=registry)`. Use the
 same plugin ID in the step's `plugin` field. All six plugins use native Polars
 expressions and propagate nulls. Banking diagnostics omit raw input values.
 
-## Validate IBANs from a Parquet file
+## Examples
 
-Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+| Plugin ID | Example | Script |
+| --- | --- | --- |
+| `banking.iban.normalize` | [IBAN normalization](#iban-normalization) | [`iban_normalize.py`](../../examples/integrations/banking/iban_normalize.py) |
+| `banking.iban.validate` | [IBAN validation](#iban-validation) | [`iban_validate.py`](../../examples/integrations/banking/iban_validate.py) |
+| `banking.bic.validate` | [BIC validation](#bic-validation) | [`bic_validate.py`](../../examples/integrations/banking/bic_validate.py) |
+| `commerce.gtin.validate` | [GTIN validation](#gtin-validation) | [`gtin_validate.py`](../../examples/integrations/commerce/gtin_validate.py) |
+| `commerce.gtin.normalize` | [GTIN normalization](#gtin-normalization) | [`gtin_normalize.py`](../../examples/integrations/commerce/gtin_normalize.py) |
+| `commerce.sku.lookup` | [SKU lookup](#sku-lookup) | [`sku_lookup.py`](../../examples/integrations/commerce/sku_lookup.py) |
+
+### IBAN normalization
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"value": ["de89 3704 0044 0532 0130 00", "DE89-123", None]})
+plugin_id = "banking.iban.normalize"
+step = {
+    "id": "iban_normalize",
+    "plugin": plugin_id,
+    "inputs": {"value": "value"},
+    "output": "iban",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["iban"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['DE89370400440532013000', None]
+Errors by code: {'IBAN_FORMAT_INVALID': 1}
+```
+
+</details>
+
+### IBAN validation
+
+<details>
+<summary>Python and expected output</summary>
 
 ```python
 from pathlib import Path
@@ -47,7 +113,7 @@ with TemporaryDirectory() as directory:
     )
 
     step = Step(
-        id="checked_iban",
+        id="iban_validate",
         plugin=plugin_id,
         inputs={"value": "iban"},
         output="checked_iban",
@@ -79,16 +145,223 @@ Expected output
 Errors by code: {'IBAN_CHECKSUM_INVALID': 1}
 ```
 
-## Standalone examples
+</details>
 
-| Script | Result and diagnostics |
-| --- | --- |
-| [IBAN normalization](../../examples/integrations/banking/iban_normalize.py) | `de89 3704 0044 0532 0130 00` becomes `DE89370400440532013000`. A hyphenated value reports `IBAN_FORMAT_INVALID`. |
-| [IBAN validation](../../examples/integrations/banking/iban_validate.py) | The valid GB IBAN passes through. The changed check digits report `IBAN_CHECKSUM_INVALID`. |
-| [BIC validation](../../examples/integrations/banking/bic_validate.py) | `A1BCDE00` and `ABCDGB00XXX` pass through. The `ZZ` country reports `BIC_COUNTRY_UNSUPPORTED`. |
-| [GTIN validation](../../examples/integrations/commerce/gtin_validate.py) | `036000291452` keeps its original width. The changed 13-digit GTIN reports `GTIN_CHECKSUM_INVALID`. |
-| [GTIN normalization](../../examples/integrations/commerce/gtin_normalize.py) | GTIN-8 `96385074` becomes `00000096385074`. |
-| [SKU lookup](../../examples/integrations/commerce/sku_lookup.py) | SKU `001` resolves to `P-100` for supplier A and `P-200` for supplier B. An unlisted pair reports `SKU_UNKNOWN`. |
+### BIC validation
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"value": ["A1BCDE00", "ABCDGB00XXX", "ABCDZZ00", None]})
+plugin_id = "banking.bic.validate"
+step = {
+    "id": "bic_validate",
+    "plugin": plugin_id,
+    "inputs": {"value": "value"},
+    "output": "value",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["value"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['A1BCDE00', 'ABCDGB00XXX', None]
+Errors by code: {'BIC_COUNTRY_UNSUPPORTED': 1}
+```
+
+</details>
+
+### GTIN validation
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"value": ["036000291452", "6291041500214", None]})
+plugin_id = "commerce.gtin.validate"
+step = {
+    "id": "gtin_validate",
+    "plugin": plugin_id,
+    "inputs": {"value": "value"},
+    "output": "value",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["value"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['036000291452', None]
+Errors by code: {'GTIN_CHECKSUM_INVALID': 1}
+```
+
+</details>
+
+### GTIN normalization
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"value": ["96385074", "036000291452", "6291041500214", None]})
+plugin_id = "commerce.gtin.normalize"
+step = {
+    "id": "gtin_normalize",
+    "plugin": plugin_id,
+    "inputs": {"value": "value"},
+    "output": "gtin14",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["gtin14"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['00000096385074', '00036000291452', None]
+Errors by code: {'GTIN_CHECKSUM_INVALID': 1}
+```
+
+</details>
+
+### SKU lookup
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"supplier": ["A", "B", "A"], "sku": ["001", "001", "404"]})
+plugin_id = "commerce.sku.lookup"
+step = {
+    "id": "sku_lookup",
+    "plugin": plugin_id,
+    "inputs": {"supplier": "supplier", "sku": "sku"},
+    "output": "product",
+    "params": {
+        "catalog_version": "example-2026-12",
+        "entries": [
+            {"supplier": "A", "sku": "001", "product": "P-100"},
+            {"supplier": "B", "sku": "001", "product": "P-200"},
+        ],
+    },
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    output = pl.read_parquet(report.output_file)
+    print(output.select("supplier", "sku", "product").rows())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[('A', '001', 'P-100'), ('B', '001', 'P-200')]
+Errors by code: {'SKU_UNKNOWN': 1}
+```
+
+</details>
 
 National IBAN formats are supplied by the host. For the BBAN notation and
 reference sources, see the [Banking and Commerce reference](../../docs/standard-plugins.md#banking-and-commerce).

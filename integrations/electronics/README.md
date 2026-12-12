@@ -37,9 +37,143 @@ The conversion preserves SI prefix case. A value that needs more fractional
 places than `Decimal(38,18)` reports `COMPONENT_VALUE_OVERFLOW`.
 [BIPM SI prefixes](https://www.bipm.org/en/measurement-units/si-prefixes)
 
-## Parse resistor markings as ohms
+## Examples
 
-Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+| Plugin ID | Example | Script |
+| --- | --- | --- |
+| `electronics.mpn.normalize` | [MPN normalization](#mpn-normalization) | [`mpn_normalize.py`](../../examples/integrations/electronics/mpn_normalize.py) |
+| `electronics.bom.lookup` | [BOM lookup](#bom-lookup) | [`bom_lookup.py`](../../examples/integrations/electronics/bom_lookup.py) |
+| `electronics.component_value.parse` | [Component value](#component-value) | [`component_value_parse.py`](../../examples/integrations/electronics/component_value_parse.py) |
+| `electronics.package.normalize` | [Package alias](#package-alias) | [`package_normalize.py`](../../examples/integrations/electronics/package_normalize.py) |
+| `electronics.declaration.validate_metadata` | [Declaration metadata](#declaration-metadata) | [`declaration_validate_metadata.py`](../../examples/integrations/electronics/declaration_validate_metadata.py) |
+
+### MPN normalization
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"manufacturer": ["VENDOR-A", "VENDOR-B"], "part": [" 000a-B ", "000a-B"]})
+plugin_id = "electronics.mpn.normalize"
+step = {
+    "id": "mpn_normalize",
+    "plugin": plugin_id,
+    "inputs": {"manufacturer_id": "manufacturer", "mpn": "part"},
+    "output": "result",
+    "params": {
+        "profiles": [{"manufacturer_id": "VENDOR-A", "pattern": "[A-Za-z0-9-]+", "trim": True}],
+        "source": "synthetic",
+        "version": "mpn-1",
+    },
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['000a-B']
+Errors by code: {'MPN_PROFILE_UNKNOWN': 1}
+```
+
+</details>
+
+### BOM lookup
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"manufacturer": ["VENDOR-A", "VENDOR-B"], "part": ["000a-B", "000a-B"]})
+plugin_id = "electronics.bom.lookup"
+step = {
+    "id": "bom_lookup",
+    "plugin": plugin_id,
+    "inputs": {"manufacturer_id": "manufacturer", "mpn": "part"},
+    "output": "result",
+    "params": {
+        "entries": [
+            {
+                "manufacturer_id": "VENDOR-A",
+                "mpn": "000a-B",
+                "package_code": "QFN-16",
+                "product_id": "part-42",
+            }
+        ],
+        "source": "synthetic",
+        "version": "bom-1",
+    },
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[{'product_id': 'part-42', 'package_code': 'QFN-16', 'snapshot_version': 'bom-1'}]
+Errors by code: {'ELECTRONICS_PART_UNKNOWN': 1}
+```
+
+</details>
+
+### Component value
+
+<details>
+<summary>Python and expected output</summary>
 
 ```python
 from pathlib import Path
@@ -59,7 +193,7 @@ with TemporaryDirectory() as directory:
     pl.DataFrame({"marking": ["4k7", "1 mΩ", "4F"]}).write_parquet(source)
 
     step = Step(
-        id="resistance",
+        id="component_value_parse",
         plugin=plugin_id,
         inputs={"value": "marking"},
         output="resistance",
@@ -91,12 +225,136 @@ Expected output
 Errors by code: {'COMPONENT_UNIT_UNSUPPORTED': 1}
 ```
 
-## Standalone examples
+</details>
 
-| Script | Result and diagnostics |
-| --- | --- |
-| [MPN normalization](../../examples/integrations/electronics/mpn_normalize.py) | ` 000a-B ` becomes `000a-B`. A manufacturer without a profile reports `MPN_PROFILE_UNKNOWN`. |
-| [BOM lookup](../../examples/integrations/electronics/bom_lookup.py) | `VENDOR-A` and `000a-B` resolve to `part-42` in `QFN-16` from `bom-1`. The same MPN for a different manufacturer reports `ELECTRONICS_PART_UNKNOWN`. |
-| [Component value](../../examples/integrations/electronics/component_value_parse.py) | `4k7`, `1 mΩ` and `1 MΩ` yield `4700`, `0.001` and `1000000 Ω`. A farad value in the resistance profile reports `COMPONENT_UNIT_UNSUPPORTED`. |
-| [Package alias](../../examples/integrations/electronics/package_normalize.py) | `QFN16` becomes `QFN-16`. `0603` without a measurement system reports `PACKAGE_CODE_AMBIGUOUS`. |
-| [Declaration metadata](../../examples/integrations/electronics/declaration_validate_metadata.py) | A complete `DoC-42` record returns profile `declarations-1` and `metadata_complete=true`. A missing issuer produces one `DECLARATION_METADATA_REQUIRED` event. |
+### Package alias
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"label": ["QFN16", "0603"]})
+plugin_id = "electronics.package.normalize"
+step = {
+    "id": "package_normalize",
+    "plugin": plugin_id,
+    "inputs": {"package_label": "label"},
+    "output": "result",
+    "params": {
+        "entries": [
+            {"label": "QFN16", "package_code": "QFN-16"},
+            {"label": "0603", "measurement_system": "metric", "package_code": "metric-0603"},
+            {"label": "0603", "measurement_system": "imperial", "package_code": "imperial-0603"},
+        ],
+        "source": "synthetic",
+        "version": "packages-1",
+    },
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['QFN-16']
+Errors by code: {'PACKAGE_CODE_AMBIGUOUS': 1}
+```
+
+</details>
+
+### Declaration metadata
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame(
+    {
+        "issuer": ["Supplier A", None],
+        "reference": ["DoC-42"] * 2,
+        "document_version": ["v1"] * 2,
+        "manufacturer_id": ["VENDOR-A"] * 2,
+        "mpn": ["000a-B"] * 2,
+        "issued_on": [date(2026, 12, 12)] * 2,
+    }
+)
+plugin_id = "electronics.declaration.validate_metadata"
+step = {
+    "id": "declaration_validate_metadata",
+    "plugin": plugin_id,
+    "output": "result",
+    "inputs": {
+        "document_version": "document_version",
+        "issued_on": "issued_on",
+        "issuer": "issuer",
+        "manufacturer_id": "manufacturer_id",
+        "mpn": "mpn",
+        "reference": "reference",
+    },
+    "params": {"source": "synthetic", "version": "declarations-1"},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    for row in pl.read_parquet(report.output_file)["result"]:
+        print(row["reference"], row["mpn"], row["profile_version"], row["metadata_complete"])
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+DoC-42 000a-B declarations-1 True
+Errors by code: {'DECLARATION_METADATA_REQUIRED': 1}
+```
+
+</details>

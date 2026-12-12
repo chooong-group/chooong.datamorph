@@ -28,9 +28,127 @@ plugins use native Polars expressions. VINs and readings are omitted from
 raw diagnostic fields. The comparison can report time order whenever both
 timestamps exist. A missing operand leaves a null result.
 
-## Convert odometer readings to kilometres
+## Examples
 
-Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+| Plugin ID | Example | Script |
+| --- | --- | --- |
+| `automotive.vin.normalize` | [VIN normalization](#vin-normalization) | [`vin_normalize.py`](../../examples/integrations/automotive/vin_normalize.py) |
+| `automotive.vin.validate` | [VIN validation](#vin-validation) | [`vin_validate.py`](../../examples/integrations/automotive/vin_validate.py) |
+| `automotive.odometer.convert` | [Odometer conversion](#odometer-conversion) | [`odometer_convert.py`](../../examples/integrations/automotive/odometer_convert.py) |
+| `automotive.odometer.compare` | [Odometer comparison](#odometer-comparison) | [`odometer_compare.py`](../../examples/integrations/automotive/odometer_compare.py) |
+
+### VIN normalization
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"vin": [" 1m8-gdm9axkp042788 ", "1M8GDM9AXKP O42788"]})
+plugin_id = "automotive.vin.normalize"
+step = {
+    "id": "vin_normalize",
+    "plugin": plugin_id,
+    "inputs": {"vin": "vin"},
+    "output": "result",
+    "params": {"separator": "hyphen"},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['1M8GDM9AXKP042788']
+Errors by code: {'VIN_FORMAT_INVALID': 1}
+```
+
+</details>
+
+### VIN validation
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"vin": ["1M8GDM9AXKP042788", "1M8GDM9A8KP042788"]})
+plugin_id = "automotive.vin.validate"
+step = {
+    "id": "vin_validate",
+    "plugin": plugin_id,
+    "inputs": {"vin": "vin"},
+    "output": "result",
+    "params": {"profile": "us"},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['1M8GDM9AXKP042788']
+Errors by code: {'VIN_CHECKSUM_INVALID': 1}
+```
+
+</details>
+
+### Odometer conversion
+
+<details>
+<summary>Python and expected output</summary>
 
 ```python
 from decimal import Decimal
@@ -58,7 +176,7 @@ with TemporaryDirectory() as directory:
     ).write_parquet(source)
 
     step = Step(
-        id="kilometres",
+        id="odometer_convert",
         plugin=plugin_id,
         inputs={"reading": "reading", "unit": "unit"},
         output="kilometres",
@@ -86,11 +204,71 @@ Expected output
 Errors by code: {'ODOMETER_NEGATIVE': 1}
 ```
 
-## Standalone examples
+</details>
 
-| Script | Result and diagnostics |
-| --- | --- |
-| [VIN normalization](../../examples/integrations/automotive/vin_normalize.py) | ` 1m8-gdm9axkp042788 ` normalizes to `1M8GDM9AXKP042788` with the hyphen profile. A malformed VIN reports `VIN_FORMAT_INVALID`. |
-| [VIN validation](../../examples/integrations/automotive/vin_validate.py) | The VIN with check digit `X` passes. Changing it to `8` reports `VIN_CHECKSUM_INVALID`. |
-| [Odometer conversion](../../examples/integrations/automotive/odometer_convert.py) | `1 mi` gives `1.609344000000 km`. `-1 km` reports `ODOMETER_NEGATIVE`. |
-| [Odometer comparison](../../examples/integrations/automotive/odometer_compare.py) | `100.000 → 100.000 km` passes. `100.000 → 99.000 km` with advancing time reports `ODOMETER_READING_DECREASED`. |
+### Odometer comparison
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame(
+    {
+        "previous_at": [datetime(2026, 12, 11, tzinfo=UTC)] * 2,
+        "current_at": [datetime(2026, 12, 12, tzinfo=UTC)] * 2,
+        "previous_km": pl.Series([Decimal("100"), Decimal("100")], dtype=pl.Decimal(12, 3)),
+        "current_km": pl.Series([Decimal("100"), Decimal("99")], dtype=pl.Decimal(12, 3)),
+    }
+)
+plugin_id = "automotive.odometer.compare"
+step = {
+    "id": "odometer_compare",
+    "plugin": plugin_id,
+    "output": "result",
+    "inputs": {
+        "current_at": "current_at",
+        "current_km": "current_km",
+        "previous_at": "previous_at",
+        "previous_km": "previous_km",
+    },
+    "params": {},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["result"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[Decimal('100.000')]
+Errors by code: {'ODOMETER_READING_DECREASED': 1}
+```
+
+</details>

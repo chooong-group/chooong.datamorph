@@ -53,3 +53,6 @@ Review package contents and update third-party notices when changing native
 dependencies or Rust. Update relevant documentation and `CHANGELOG.md`, and list
 executed checks and platform gaps in the PR. A PR does not authorize a merge,
 tag or publication.
+
+In each integration package README, give every plugin ID a runnable example
+with input data, the pipeline call, and the expected printed output.

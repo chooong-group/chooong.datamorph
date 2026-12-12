@@ -40,9 +40,502 @@ A definitive entry includes `value`, `status` and `request_date`. A service
 failure produces `unavailable` and has no request date. Running the pipeline
 with the saved snapshot requires no network access.
 
-## Extract a UBL order from an XML column
+## Examples
 
-Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+| Plugin ID | Example | Script |
+| --- | --- | --- |
+| `tax.vat.validate` | [Local VAT](#local-vat) | [`vat_validate.py`](../../examples/integrations/tax/vat_validate.py) |
+| `tax.vat.vies.validate` | [VIES](#vies) | [`vies_validate.py`](../../examples/integrations/tax/vies_validate.py) |
+| `geo.coordinates.validate` | [Coordinate validation](#coordinate-validation) | [`coordinates_validate.py`](../../examples/integrations/geo/coordinates_validate.py) |
+| `geo.distance.haversine` | [Distance](#distance) | [`distance_haversine.py`](../../examples/integrations/geo/distance_haversine.py) |
+| `geo.geojson.point` | [GeoJSON](#geojson) | [`geojson_point.py`](../../examples/integrations/geo/geojson_point.py) |
+| `geo.coordinates.transform` | [Reprojection](#reprojection) | [`coordinates_transform.py`](../../examples/integrations/geo/coordinates_transform.py) |
+| `industry.edifact.orders.parse` | [EDIFACT](#edifact) | [`edifact_orders.py`](../../examples/integrations/industry/edifact_orders.py) |
+| `industry.xml.validate` | [XML validation](#xml-validation) | [`xml_validate.py`](../../examples/integrations/industry/xml_validate.py) |
+| `industry.xml.extract` | [XML extraction](#xml-extraction) | [`xml_extract.py`](../../examples/integrations/industry/xml_extract.py) |
+
+### Local VAT
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"value": ["DE136695976", "DE136695977", "EL123456783", None]})
+plugin_id = "tax.vat.validate"
+step = {
+    "id": "vat_validate",
+    "plugin": plugin_id,
+    "inputs": {"value": "value"},
+    "output": "vat_id",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+            "execution": {"allow_python_batch": True},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["vat_id"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['DE136695976', 'EL123456783', None]
+Errors by code: {'VAT_CHECKSUM_INVALID': 1}
+```
+
+</details>
+
+### VIES
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"vat": ["DE100", "DE200", "DE301", "DE500"]})
+plugin_id = "tax.vat.vies.validate"
+step = {
+    "id": "vies_validate",
+    "plugin": plugin_id,
+    "inputs": {"value": "vat"},
+    "output": "vies_evidence",
+    "params": {
+        "snapshot": {
+            "version": "example-fixture-1",
+            "environment": "test",
+            "entries": [
+                {"value": "DE100", "status": "valid", "request_date": "2026-12-11"},
+                {"value": "DE200", "status": "invalid", "request_date": "2026-12-11"},
+                {"value": "DE301", "status": "unavailable"},
+            ],
+        }
+    },
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    for evidence in pl.read_parquet(report.output_file)["vies_evidence"]:
+        print(evidence["vat_id"], evidence["request_date"], evidence["environment"])
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+DE100 2026-12-11 test
+Errors by code: {'VIES_INVALID': 1, 'VIES_NOT_CHECKED': 1, 'VIES_UNAVAILABLE': 1}
+```
+
+</details>
+
+Run the [VIES script](../../examples/integrations/tax/vies_validate.py) with `--live-test` to query the EU test service with the documented synthetic IDs.
+
+### Coordinate validation
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"lon": [13.4, 181.0, None], "lat": [52.5, 0.0, 10.0]})
+plugin_id = "geo.coordinates.validate"
+step = {
+    "id": "coordinates_validate",
+    "plugin": plugin_id,
+    "inputs": {"longitude": "lon", "latitude": "lat"},
+    "output": "point",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["point"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[{'longitude': 13.4, 'latitude': 52.5}, None]
+Errors by code: {'GEO_COORDINATE_OUT_OF_RANGE': 1}
+```
+
+</details>
+
+### Distance
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame(
+    {
+        "from_lon": [179.0, 0.0],
+        "from_lat": [0.0, 0.0],
+        "to_lon": [-179.0, 0.0],
+        "to_lat": [0.0, 91.0],
+    }
+)
+plugin_id = "geo.distance.haversine"
+step = {
+    "id": "distance_haversine",
+    "plugin": plugin_id,
+    "inputs": {role: role for role in ("from_lon", "from_lat", "to_lon", "to_lat")},
+    "output": "metres",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    for metres in pl.read_parquet(report.output_file)["metres"]:
+        print(f"{metres:.3f} m")
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+222390.160 m
+Errors by code: {'GEO_COORDINATE_OUT_OF_RANGE': 1}
+```
+
+</details>
+
+### GeoJSON
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"lon": [13.4, 10.0], "lat": [52.5, 92.0]})
+plugin_id = "geo.geojson.point"
+step = {
+    "id": "geojson_point",
+    "plugin": plugin_id,
+    "inputs": {"longitude": "lon", "latitude": "lat"},
+    "output": "geometry",
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    print(pl.read_parquet(report.output_file)["geometry"].to_list())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+['{"type":"Point","coordinates":[13.4,52.5]}']
+Errors by code: {'GEO_COORDINATE_OUT_OF_RANGE': 1}
+```
+
+</details>
+
+### Reprojection
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"lon": [13.4, 10.0, None], "lat": [52.5, 86.0, 0.0]})
+plugin_id = "geo.coordinates.transform"
+step = {
+    "id": "coordinates_transform",
+    "plugin": plugin_id,
+    "inputs": {"x": "lon", "y": "lat"},
+    "output": "web_mercator",
+    "params": {
+        "source": {"crs": "EPSG:4326", "axis_order": "longitude_latitude", "unit": "degree"},
+        "target": {"crs": "EPSG:3857", "axis_order": "easting_northing", "unit": "metre"},
+    },
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    output = pl.read_parquet(report.output_file)
+    for point in output["web_mercator"].drop_nulls():
+        print(f"x={point['x']:.3f} m, y={point['y']:.3f} m")
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+x=1491681.177 m, y=6891041.724 m
+Errors by code: {'GEO_COORDINATE_OUT_OF_RANGE': 1}
+```
+
+</details>
+
+### EDIFACT
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+message = (
+    "UNH+42+ORDERS:D:96A:UN'"
+    "BGM+220+SYNTHETIC-ORDER+9'"
+    "DTM+137:20261211:102'"
+    "LIN+1++ITEM-001:SA'"
+    "QTY+21:2.125:PCE'"
+    "UNS+S'"
+    "UNT+7+42'"
+)
+source = pl.DataFrame({"message": [message, message.replace("UNT+7", "UNT+6"), None]})
+plugin_id = "industry.edifact.orders.parse"
+step = {
+    "id": "edifact_orders",
+    "plugin": plugin_id,
+    "inputs": {"message": "message"},
+    "output": "order",
+    "params": {"profile": "d96a_basic"},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+            "execution": {"allow_python_batch": True},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    output = pl.read_parquet(report.output_file)
+    for order in output["order"].drop_nulls():
+        print("Order:", order["order_number"], order["order_date"])
+        for line in order["lines"]:
+            print("Item:", line["item_code"], line["quantity"], line["unit"])
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+Order: SYNTHETIC-ORDER 2026-12-11
+Item: ITEM-001 2.125 PCE
+Errors by code: {'EDI_SYNTAX_INVALID': 1}
+```
+
+</details>
+
+### XML validation
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+ORDER = """<Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
+       xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+       xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2">
+  <cbc:UBLVersionID>2.1</cbc:UBLVersionID>
+  <cbc:ID>00042</cbc:ID><cbc:IssueDate>2026-12-11</cbc:IssueDate>
+  <cac:BuyerCustomerParty/><cac:SellerSupplierParty/>
+  <cac:OrderLine><cac:LineItem>
+    <cbc:ID>001</cbc:ID><cbc:Quantity unitCode="C62">2.125</cbc:Quantity>
+    <cac:Item><cac:SellersItemIdentification><cbc:ID>SKU-01</cbc:ID>
+      </cac:SellersItemIdentification></cac:Item>
+  </cac:LineItem></cac:OrderLine>
+</Order>"""
+source = pl.DataFrame({"xml": [ORDER, ORDER.replace("</Order>", "")]})
+plugin_id = "industry.xml.validate"
+step = {
+    "id": "xml_validate",
+    "plugin": plugin_id,
+    "inputs": {"document": "xml"},
+    "output": "result",
+    "params": {"profile": "ubl_order_2_1"},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+            "execution": {"allow_python_batch": True},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    output = pl.read_parquet(report.output_file)
+    print("XML preserved:", output["result"][0] == ORDER)
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+XML preserved: True
+Errors by code: {'XML_SYNTAX_INVALID': 1}
+```
+
+</details>
+
+### XML extraction
+
+<details>
+<summary>Python and expected output</summary>
 
 ```python
 from pathlib import Path
@@ -75,7 +568,7 @@ with TemporaryDirectory() as directory:
     pl.DataFrame({"document": [order, "<Order"]}).write_parquet(source)
 
     step = Step(
-        id="parsed_order",
+        id="xml_extract",
         plugin=plugin_id,
         inputs={"document": "document"},
         output="parsed_order",
@@ -109,19 +602,7 @@ Item: SKU-01 2.125 C62
 Errors by code: {'XML_SYNTAX_INVALID': 1}
 ```
 
-## Standalone examples
-
-| Script | Result and diagnostics |
-| --- | --- |
-| [Local VAT](../../examples/integrations/tax/vat_validate.py) | Valid `DE` and `EL` IDs pass through. A changed digit reports `VAT_CHECKSUM_INVALID`. |
-| [VIES](../../examples/integrations/tax/vies_validate.py) | The `DE100` test fixture returns a dated positive match. `DE200`, `DE301` and the missing ID exercise the three separate codes. `--live-test` contacts the EU test service with the documented synthetic IDs. |
-| [Coordinate validation](../../examples/integrations/geo/coordinates_validate.py) | `(13.4, 52.5)` passes. Longitude `181` reports `GEO_COORDINATE_OUT_OF_RANGE`. |
-| [Distance](../../examples/integrations/geo/distance_haversine.py) | `179°E` to `179°W` along the equator is about `222,390 m`. Latitude `91` is rejected. |
-| [GeoJSON](../../examples/integrations/geo/geojson_point.py) | Produces a Point with coordinates `[13.4, 52.5]`. Latitude `92` is rejected. |
-| [Reprojection](../../examples/integrations/geo/coordinates_transform.py) | `(13.4°, 52.5°)` becomes about `(1491681.177, 6891041.724)` metres. Latitude `86` is rejected. |
-| [EDIFACT](../../examples/integrations/industry/edifact_orders.py) | `SYNTHETIC-ORDER` has one line with `2.125 PCE`. A wrong segment count reports `EDI_SYNTAX_INVALID`. |
-| [XML validation](../../examples/integrations/industry/xml_validate.py) | The valid input is returned byte-for-byte as text. A truncated document reports `XML_SYNTAX_INVALID`. |
-| [XML extraction](../../examples/integrations/industry/xml_extract.py) | Order `00042` has one line with `2.125 C62`. A missing order ID reports `XML_FIELD_REQUIRED`. |
+</details>
 
 See the [profile reference](../../docs/specialized-plugins.md) and
 [third-party schema notices](NOTICE-UBL-2.1.txt).

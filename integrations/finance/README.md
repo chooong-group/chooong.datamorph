@@ -30,9 +30,160 @@ quotes and coefficients that exceed signed Int128 fail at compilation.
 Use Parquet for the conversion struct. Missing input roles give a null
 result. Row diagnostics omit raw values.
 
-## Convert three USD rows using dated rates
+## Examples
 
-Save this as `example.py` and run `uv run --frozen --no-sync python example.py`.
+Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
+
+| Plugin ID | Example | Script |
+| --- | --- | --- |
+| `finance.currency.minor_units` | [Minor units](#minor-units) | [`minor_units.py`](../../examples/integrations/finance/minor_units.py) |
+| `finance.amount.validate_scale` | [Amount scale](#amount-scale) | [`validate_scale.py`](../../examples/integrations/finance/validate_scale.py) |
+| `finance.fx.convert` | [FX conversion](#fx-conversion) | [`fx_convert.py`](../../examples/integrations/finance/fx_convert.py) |
+
+- [Reporting](../../examples/integrations/finance/reporting.py) · The combined run prints target amounts, dates and snapshot versions alongside row diagnostics.
+
+### Minor units
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame({"code": ["JPY", "EUR", "KWD", "XAU", None]})
+currencies = {
+    "source": "synthetic example",
+    "version": "currency-example-1",
+    "entries": [
+        {"code": "JPY", "exponent": 0},
+        {"code": "USD", "exponent": 2},
+        {"code": "KWD", "exponent": 3},
+        {"code": "EUR", "exponent": 2},
+        {"code": "XAU", "exponent": None},
+    ],
+}
+plugin_id = "finance.currency.minor_units"
+step = {
+    "id": "minor_units",
+    "plugin": plugin_id,
+    "inputs": {"currency": "code"},
+    "output": "exponent",
+    "params": {"currencies": currencies},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    output = pl.read_parquet(report.output_file)
+    print(output.select("code", "exponent").rows())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[('JPY', 0), ('EUR', 2), ('KWD', 3), (None, None)]
+Errors by code: {'CURRENCY_MINOR_UNITS_UNDEFINED': 1}
+```
+
+</details>
+
+### Amount scale
+
+<details>
+<summary>Python and expected output</summary>
+
+```python
+from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
+source = pl.DataFrame(
+    {
+        "amount": pl.Series(
+            [Decimal("1.2340"), Decimal("-1.2340"), Decimal("2.00")], dtype=pl.Decimal(10, 4)
+        ),
+        "code": ["USD", "KWD", "JPY"],
+    }
+)
+currencies = {
+    "source": "synthetic example",
+    "version": "currency-example-1",
+    "entries": [
+        {"code": "JPY", "exponent": 0},
+        {"code": "USD", "exponent": 2},
+        {"code": "KWD", "exponent": 3},
+        {"code": "EUR", "exponent": 2},
+        {"code": "XAU", "exponent": None},
+    ],
+}
+plugin_id = "finance.amount.validate_scale"
+step = {
+    "id": "validate_scale",
+    "plugin": plugin_id,
+    "inputs": {"amount": "amount", "currency": "code"},
+    "output": "amount",
+    "params": {"currencies": currencies},
+}
+
+with TemporaryDirectory() as directory:
+    input_file = Path(directory) / "input.parquet"
+    output_file = Path(directory) / "output.parquet"
+    source.write_parquet(input_file)
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {"format": "parquet", "path": input_file},
+            "steps": [step],
+            "sink": {"format": "parquet", "path": output_file},
+            "error_handling": {"action": "reject_row"},
+        }
+    )
+    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    report = Pipeline(config, registry=registry).compile().run()
+    output = pl.read_parquet(report.output_file)
+    print(output.select("code", "amount").rows())
+    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
+    print("Errors by code:", errors)
+```
+
+Expected output
+
+```text
+[('KWD', Decimal('-1.2340')), ('JPY', Decimal('2.0000'))]
+Errors by code: {'AMOUNT_SCALE_EXCEEDED': 1}
+```
+
+</details>
+
+### FX conversion
+
+<details>
+<summary>Python and expected output</summary>
 
 ```python
 from datetime import date
@@ -60,7 +211,7 @@ with TemporaryDirectory() as directory:
     ).write_parquet(source)
 
     step = Step(
-        id="converted",
+        id="fx_convert",
         plugin=plugin_id,
         inputs={"amount": "amount", "source_currency": "currency", "rate_date": "booked_on"},
         output="converted",
@@ -118,14 +269,7 @@ Expected output
 Errors by code: {'FX_RATE_MISSING': 1}
 ```
 
-## Standalone examples
-
-| Script | Result and diagnostics |
-| --- | --- |
-| [Minor units](../../examples/integrations/finance/minor_units.py) | `JPY`, `EUR` and `KWD` give `0`, `2` and `3`. `XAU` reports `CURRENCY_MINOR_UNITS_UNDEFINED` in the fixture. |
-| [Amount scale](../../examples/integrations/finance/validate_scale.py) | `-1.2340 KWD` and `2.0000 JPY` pass through. `1.2340 USD` reports `AMOUNT_SCALE_EXCEEDED`. |
-| [FX conversion](../../examples/integrations/finance/fx_convert.py) | The same `100.00 USD` gives `91.0000 EUR` and `92.0000 EUR` on two dates. A third date reports `FX_RATE_MISSING`. |
-| [Reporting](../../examples/integrations/finance/reporting.py) | The combined run prints target amounts, dates and snapshot versions alongside row diagnostics. |
+</details>
 
 See the [Finance reference](../../docs/finance-plugins.md) for complete
 snapshot examples and rounding behavior.
