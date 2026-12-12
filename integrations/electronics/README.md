@@ -18,7 +18,7 @@ uv build --wheel --out-dir dist/electronics integrations/electronics
 uv pip install --no-deps dist/electronics/chooong_datamorph_electronics-*.whl
 ```
 
-Approve each configured ID using `PluginRegistry.with_core(allowed_external_ids={...})`
+Approve each configured ID using `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-electronics": "0.1.0"})`
 and pass the registry to `Pipeline(config, registry=registry)`. The component
 parser requires `execution.allow_python_batch=true`. Use Parquet for the
 structured results. Raw values are omitted from row diagnostics.
@@ -90,7 +90,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -154,7 +157,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -185,7 +191,10 @@ from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step
 
 plugin_id = "electronics.component_value.parse"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(
+    allowed_external_ids={plugin_id},
+    trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
+)
 
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
@@ -272,7 +281,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -342,7 +354,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     for row in pl.read_parquet(report.output_file)["result"]:
         print(row["reference"], row["mpn"], row["profile_version"], row["metadata_complete"])

@@ -26,7 +26,7 @@ uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
 uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
 ```
 
-Approve IDs with `PluginRegistry.with_core(allowed_external_ids={...})` and
+Approve IDs with `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-specialized": "0.1.0"})` and
 pass the registry to `Pipeline(config, registry=registry)`. Enable
 `execution.allow_python_batch` for `tax.vat.validate` and the Industry
 plugins. Use Parquet for structured output. An XML input row contains one
@@ -93,7 +93,10 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["vat_id"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -156,7 +159,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     for evidence in pl.read_parquet(report.output_file)["vies_evidence"]:
         print(evidence["vat_id"], evidence["request_date"], evidence["environment"])
@@ -211,7 +217,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["point"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -270,7 +279,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     for metres in pl.read_parquet(report.output_file)["metres"]:
         print(f"{metres:.3f} m")
@@ -323,7 +335,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["geometry"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -379,7 +394,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     output = pl.read_parquet(report.output_file)
     for point in output["web_mercator"].drop_nulls():
@@ -444,7 +462,10 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     output = pl.read_parquet(report.output_file)
     for order in output["order"].drop_nulls():
@@ -515,7 +536,10 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     output = pl.read_parquet(report.output_file)
     print("XML preserved:", output["result"][0] == ORDER)
@@ -560,7 +584,10 @@ order = """<Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
 </Order>"""
 
 plugin_id = "industry.xml.extract"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(
+    allowed_external_ids={plugin_id},
+    trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+)
 
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"

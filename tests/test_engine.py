@@ -226,7 +226,7 @@ def test_compile_rejects_missing_column_and_unknown_dtype(tmp_path: Path) -> Non
     with pytest.raises(StepValidationError, match=r"'trim'.*missing input column 'menge'"):
         Pipeline(config(source, sink)).compile()
     pl.DataFrame({"menge": ["1"]}).write_parquet(source)
-    with pytest.raises(StepValidationError, match=r"'parse'.*params: dtype:.*Int64"):
+    with pytest.raises(StepValidationError, match=r"'parse'.*params: dtype:.*unsupported dtype"):
         Pipeline(config(source, sink, dtype="Integer")).compile()
     assert not sink.exists()
 
@@ -290,8 +290,8 @@ def test_occupied_target_fails_before_staging(
 
     stage = Mock(side_effect=AssertionError("staging must not start"))
     write = Mock(side_effect=AssertionError("writing must not start"))
-    monkeypatch.setattr("chooong.datamorph.core.engine.TemporaryDirectory", stage)
-    monkeypatch.setattr(ExecutionPlan, "_write_checked", write)
+    monkeypatch.setattr("chooong.datamorph.pipeline.TemporaryDirectory", stage)
+    monkeypatch.setattr(ExecutionPlan, "write_checked", write)
     with pytest.raises(FileExistsError) as error:
         plan.run()
     assert error.value.filename == sink

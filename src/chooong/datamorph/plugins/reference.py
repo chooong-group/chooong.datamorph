@@ -16,29 +16,29 @@ from chooong.datamorph.core.plugin_api import (
     InputDType,
     IssueRule,
     PluginBackend,
+    PluginBindingError,
     PluginKind,
     PluginManifest,
-    _PluginBindingError,
 )
 
-_POLARS_VERSION: Final = "1.44.2"
-_VALUE: Final = "value"
+POLARS_VERSION: Final = "1.44.2"
+VALUE: Final = "value"
 
 
-class _IncrementParams(BaseModel):
+class IncrementParams(BaseModel):
     pass
 
 
-def _increment(inputs: Mapping[str, pl.Expr], params: _IncrementParams) -> ExpressionResult:
+def increment(inputs: Mapping[str, pl.Expr], params: IncrementParams) -> ExpressionResult:
     version = pl.build_info()["version"]
-    if pl.__version__ != _POLARS_VERSION or version != _POLARS_VERSION:
-        raise _PluginBindingError(
-            f"the bundled Rust expression requires Polars and its runtime {_POLARS_VERSION} "
+    if pl.__version__ != POLARS_VERSION or version != POLARS_VERSION:
+        raise PluginBindingError(
+            f"the bundled Rust expression requires Polars and its runtime {POLARS_VERSION} "
             f"(installed Polars {pl.__version__}, runtime {version}); "
-            f"install polars=={_POLARS_VERSION} or polars[rt64]=={_POLARS_VERSION}"
+            f"install polars=={POLARS_VERSION} or polars[rt64]=={POLARS_VERSION}"
         )
     path = Path(rust.__file__)
-    source = inputs[_VALUE]
+    source = inputs[VALUE]
 
     def expression(symbol: str) -> pl.Expr:
         return register_plugin_function(
@@ -71,14 +71,14 @@ PLUGINS = (
             api_version=PLUGIN_API_VERSION,
             kind=PluginKind.EXPRESSION,
             backend=PluginBackend.RUST,
-            params_model=_IncrementParams,
-            input_roles=(_VALUE,),
+            params_model=IncrementParams,
+            input_roles=(VALUE,),
             streamable=True,
             deterministic=True,
             row_preserving=True,
             emits_issues=True,
-            input_dtypes=(InputDType(_VALUE, pl.Int64()),),
+            input_dtypes=(InputDType(VALUE, pl.Int64()),),
         ),
-        _increment,
+        increment,
     ),
 )

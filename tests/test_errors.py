@@ -19,9 +19,10 @@ from chooong.datamorph import (
     PipelineConfig,
     PublicationConflictError,
 )
+from chooong.datamorph.adapters.resources import RunBudget
 
 
-def _pipeline(source: Path, sink: Path) -> Pipeline:
+def build_pipeline(source: Path, sink: Path) -> Pipeline:
     config = PipelineConfig.model_validate(
         {
             "schema_version": 1,
@@ -45,7 +46,7 @@ def test_json_config_preserves_validation_cause_without_reflecting_input() -> No
 
 def test_missing_source_and_occupied_sink_have_distinct_codes(tmp_path: Path) -> None:
     source, sink = tmp_path / "source.parquet", tmp_path / "sink.parquet"
-    flow = _pipeline(source, sink)
+    flow = build_pipeline(source, sink)
     with pytest.raises(MissingFileError) as missing:
         flow.compile()
     assert isinstance(missing.value, FileNotFoundError)
@@ -66,12 +67,12 @@ def test_execution_preserves_polars_cause_with_sanitized_message(
     pl.DataFrame({"value": [1]}).write_parquet(source)
     native = ComputeError("private text")
 
-    def fail(_plan: ExecutionPlan) -> ExecutionReport:
+    def fail(plan: ExecutionPlan, budget: RunBudget) -> ExecutionReport:
         raise native
 
-    monkeypatch.setattr(ExecutionPlan, "_run", fail)
+    monkeypatch.setattr(ExecutionPlan, "run_staged", fail)
     with pytest.raises(ExecutionError, match="pipeline execution failed") as error:
-        _pipeline(source, sink).compile().run()
+        build_pipeline(source, sink).compile().run()
     assert error.value.__cause__ is native
     assert "private text" not in str(error.value)
     assert error.value.context == ErrorContext(ErrorOperation.RUN)

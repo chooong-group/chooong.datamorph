@@ -7,14 +7,15 @@ from pathlib import Path
 import pytest
 
 from chooong.datamorph import ExecutionPlan, ExecutionReport, Pipeline, PipelineConfig
-from chooong.datamorph.core.reject import _Diagnostics
+from chooong.datamorph.adapters.checkpoints import Diagnostics
+from chooong.datamorph.adapters.resources import RunBudget
 
 if sys.platform == "win32":
     from ctypes import POINTER, WinDLL, WinError, byref, c_void_p, create_string_buffer
     from ctypes.wintypes import BOOL, DWORD, LPCWSTR
     from struct import unpack_from
 
-    def _win_raw_dacl(path: Path) -> list[bytes]:
+    def win_raw_dacl(path: Path) -> list[bytes]:
         # Get-Acl uses .NET's CommonAcl, which sorts otherwise identical
         # explicit entries by SID. Read the self-relative descriptor directly.
         read = WinDLL("advapi32", use_last_error=True).GetFileSecurityW
@@ -45,7 +46,9 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _plan(parent: Path, *, overwrite: bool = False, manifest: Path | None = None) -> ExecutionPlan:
+def compile_plan(
+    parent: Path, *, overwrite: bool = False, manifest: Path | None = None
+) -> ExecutionPlan:
     source = parent / "source.csv"
     source.write_text("id\n1\nbad\n2\n", encoding="utf-8")
     raw: dict[str, object] = {
@@ -75,7 +78,7 @@ def _plan(parent: Path, *, overwrite: bool = False, manifest: Path | None = None
     return Pipeline(PipelineConfig.model_validate(raw)).compile()
 
 
-def _mac_acl(path: Path) -> list[str]:
+def mac_acl(path: Path) -> list[str]:
     result = subprocess.run(
         ["/bin/ls", "-lde", str(path)],
         check=True,
@@ -86,7 +89,7 @@ def _mac_acl(path: Path) -> list[str]:
     return result.stdout.splitlines()[1:]
 
 
-def _win_read_acl(path: Path, command: str) -> str:
+def win_read_acl(path: Path, command: str) -> str:
     # Quote a literal PowerShell path and never evaluate the file's contents.
     literal = "'" + str(path).replace("'", "''") + "'"
     result = subprocess.run(
@@ -105,15 +108,15 @@ def _win_read_acl(path: Path, command: str) -> str:
     return result.stdout.strip()
 
 
-def _access_acl(path: Path) -> list[str]:
+def access_acl(path: Path) -> list[str]:
     return (
-        _mac_acl(path)
+        mac_acl(path)
         if sys.platform == "darwin"
-        else _win_read_acl(path, "$acl.GetSecurityDescriptorSddlForm('Access')").splitlines()
+        else win_read_acl(path, "$acl.GetSecurityDescriptorSddlForm('Access')").splitlines()
     )
 
 
-def _set_acl(path: Path) -> None:
+def set_acl(path: Path) -> None:
     if sys.platform == "darwin":
         args = ["/bin/chmod", "+a", "everyone allow read", str(path)]
     else:
@@ -121,11 +124,11 @@ def _set_acl(path: Path) -> None:
     subprocess.run(args, check=True, capture_output=True, timeout=10)
 
 
-def _assert_private(path: Path) -> None:
+def assert_private(path: Path) -> None:
     if sys.platform == "darwin":
-        assert _mac_acl(path) == []
+        assert mac_acl(path) == []
     else:
-        principals = _win_read_acl(
+        principals = win_read_acl(
             path,
             "$acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])"
             " | ForEach-Object { $_.IdentityReference.Value }",
@@ -146,21 +149,25 @@ def test_new_files_and_staging_do_not_inherit_public_acl(
     else:
         args = ["icacls.exe", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"]
     subprocess.run(args, check=True, capture_output=True, timeout=10)
-    write = ExecutionPlan._write
+    write = ExecutionPlan.write_staged
 
     def inspect(
-        plan: ExecutionPlan, staged: Path, diagnostics: _Diagnostics | None, scratch: Path | None
+        plan: ExecutionPlan,
+        staged: Path,
+        diagnostics: Diagnostics | None,
+        scratch: Path | None,
+        budget: RunBudget,
     ) -> ExecutionReport:
-        _assert_private(staged.parent)
+        assert_private(staged.parent)
         assert diagnostics is not None
-        _assert_private(diagnostics.path.parent)
-        return write(plan, staged, diagnostics, scratch)
+        assert_private(diagnostics.path.parent)
+        return write(plan, staged, diagnostics, scratch, budget)
 
-    monkeypatch.setattr(ExecutionPlan, "_write", inspect)
-    report = _plan(tmp_path).run()
+    monkeypatch.setattr(ExecutionPlan, "write_staged", inspect)
+    report = compile_plan(tmp_path).run()
     assert report.error_file is not None
-    _assert_private(report.output_file)
-    _assert_private(report.error_file)
+    assert_private(report.output_file)
+    assert_private(report.error_file)
 
 
 def test_overwrite_preserves_explicit_result_and_diagnostic_acls(tmp_path: Path) -> None:
@@ -168,11 +175,11 @@ def test_overwrite_preserves_explicit_result_and_diagnostic_acls(tmp_path: Path)
     error = tmp_path / "errors.ndjson"
     for path in (output, error):
         path.write_text("previous result", encoding="utf-8")
-        _set_acl(path)
-    expected = [_access_acl(output), _access_acl(error)]
+        set_acl(path)
+    expected = [access_acl(output), access_acl(error)]
     assert all(expected)
-    report = _plan(tmp_path, overwrite=True).run()
-    assert [_access_acl(output), _access_acl(error)] == expected
+    report = compile_plan(tmp_path, overwrite=True).run()
+    assert [access_acl(output), access_acl(error)] == expected
     assert (report.input_rows, report.rejected_rows) == (3, 1)
 
 
@@ -195,22 +202,22 @@ def test_windows_overwrite_preserves_inherited_access_entries(tmp_path: Path) ->
         " | ForEach-Object { '{0}:{1}:{2}' -f $_.IdentityReference.Value,"
         " $_.AccessControlType, [int]$_.FileSystemRights }"
     )
-    expected = _win_read_acl(output, entries).splitlines()
+    expected = win_read_acl(output, entries).splitlines()
     assert any(line.startswith("S-1-5-32-545:Allow:") for line in expected)
     assert any(line.startswith("S-1-5-32-546:Deny:") for line in expected)
     if sys.platform == "win32":
-        ordered_acl = _win_raw_dacl(output)
-        _plan(tmp_path, overwrite=True).run()
-        assert _win_raw_dacl(output) == ordered_acl
+        ordered_acl = win_raw_dacl(output)
+        compile_plan(tmp_path, overwrite=True).run()
+        assert win_raw_dacl(output) == ordered_acl
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS generation ACL")
 def test_generation_manifest_preserves_macos_acl(tmp_path: Path) -> None:
     manifest = tmp_path / "latest.json"
-    first = _plan(tmp_path, manifest=manifest).run()
-    _assert_private(first.output_file)
-    _assert_private(manifest)
-    _set_acl(manifest)
-    expected = _mac_acl(manifest)
-    _plan(tmp_path, overwrite=True, manifest=manifest).run()
-    assert _mac_acl(manifest) == expected
+    first = compile_plan(tmp_path, manifest=manifest).run()
+    assert_private(first.output_file)
+    assert_private(manifest)
+    set_acl(manifest)
+    expected = mac_acl(manifest)
+    compile_plan(tmp_path, overwrite=True, manifest=manifest).run()
+    assert mac_acl(manifest) == expected

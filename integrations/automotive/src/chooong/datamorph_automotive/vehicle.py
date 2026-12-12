@@ -8,34 +8,46 @@ from typing import Annotated, Final
 import polars as pl
 from pydantic import Field
 
-from chooong.datamorph.core.plugin_api import _PluginBindingError, _SchemaExpressionPlugin
-from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, InputDType, IssueRule
-from chooong.datamorph.plugins.common import _manifest, _NoParams, _Params
-from chooong.datamorph.plugins.money.amount import _decimal_dtype
-from chooong.datamorph.plugins.money.fixed_point import _bounded, _from_coefficient, _wide
+from chooong.datamorph.plugins import (
+    ExpressionPlugin,
+    ExpressionResult,
+    InputDType,
+    IssueRule,
+    PluginBindingError,
+    SchemaExpressionPlugin,
+)
+from chooong.datamorph.plugins.authoring import (
+    NoParams,
+    Params,
+    bounded_coefficient,
+    decimal_dtype,
+    decimal_from_coefficient,
+    expression_manifest,
+    int128_literal,
+)
 
-_VIN: Final = "vin"
-_READING: Final = "reading"
-_UNIT: Final = "unit"
-_PREVIOUS_AT: Final = "previous_at"
-_CURRENT_AT: Final = "current_at"
-_PREVIOUS_KM: Final = "previous_km"
-_CURRENT_KM: Final = "current_km"
-_COMPARE_ROLES: Final = (_PREVIOUS_AT, _PREVIOUS_KM, _CURRENT_AT, _CURRENT_KM)
-_VIN_PATTERN: Final = r"\A[A-HJ-NPR-Z0-9]{17}\z"
-_US_NINTH_POSITION: Final = 8
-_REMAINDER_X: Final = 10
-_WEIGHTS: Final = (8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
-_TRANSLITERATION: Final = dict(
+VIN: Final = "vin"
+READING: Final = "reading"
+UNIT: Final = "unit"
+PREVIOUS_AT: Final = "previous_at"
+CURRENT_AT: Final = "current_at"
+PREVIOUS_KM: Final = "previous_km"
+CURRENT_KM: Final = "current_km"
+COMPARE_ROLES: Final = (PREVIOUS_AT, PREVIOUS_KM, CURRENT_AT, CURRENT_KM)
+VIN_PATTERN: Final = r"\A[A-HJ-NPR-Z0-9]{17}\z"
+US_NINTH_POSITION: Final = 8
+REMAINDER_X: Final = 10
+WEIGHTS: Final = (8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
+TRANSLITERATION: Final = dict(
     zip("ABCDEFGHJKLMNPRSTUVWXYZ", "12345678123457923456789", strict=True)
 )
-_KM: Final = pl.Decimal(38, 12)
-_MAX_COEFFICIENT: Final = 10**38 - 1
-_MI_TO_KM_UNSCALED: Final = 1_609_344
-_MI_SCALE: Final = 6
+KM: Final = pl.Decimal(38, 12)
+MAX_COEFFICIENT: Final = 10**38 - 1
+MI_TO_KM_UNSCALED: Final = 1_609_344
+MI_SCALE: Final = 6
 
 
-class _Code(StrEnum):
+class CurrencyCode(StrEnum):
     VIN_FORMAT = "VIN_FORMAT_INVALID"
     VIN_CHECKSUM = "VIN_CHECKSUM_INVALID"
     UNIT = "ODOMETER_UNIT_UNKNOWN"
@@ -45,31 +57,31 @@ class _Code(StrEnum):
     DECREASED = "ODOMETER_READING_DECREASED"
 
 
-class _Separator(StrEnum):
+class Separator(StrEnum):
     NONE = "none"
     SPACE = "space"
     HYPHEN = "hyphen"
 
 
-class _NormalizeParams(_Params):
-    separator: Annotated[_Separator, Field(strict=False)] = _Separator.NONE
+class NormalizeParams(Params):
+    separator: Annotated[Separator, Field(strict=False)] = Separator.NONE
 
 
-class _VinProfile(StrEnum):
+class VinProfile(StrEnum):
     FORMAT = "format"
     US = "us"
 
 
-class _ValidateParams(_Params):
-    profile: Annotated[_VinProfile, Field(strict=False)]
+class ValidateParams(Params):
+    profile: Annotated[VinProfile, Field(strict=False)]
 
 
-def _normalize(inputs: Mapping[str, pl.Expr], params: _NormalizeParams) -> ExpressionResult:
-    raw = inputs[_VIN]
+def normalize(inputs: Mapping[str, pl.Expr], params: NormalizeParams) -> ExpressionResult:
+    raw = inputs[VIN]
     text = raw.str.strip_chars(" \t\r\n")
-    if params.separator is _Separator.SPACE:
+    if params.separator is Separator.SPACE:
         text = text.str.replace_all(" ", "", literal=True)
-    elif params.separator is _Separator.HYPHEN:
+    elif params.separator is Separator.HYPHEN:
         text = text.str.replace_all("-", "", literal=True)
     # Match ASCII before uppercase so Unicode case expansion cannot create a valid VIN.
     valid = text.str.contains(r"\A[A-HJ-NPR-Za-hj-npr-z0-9]{17}\z")
@@ -78,7 +90,7 @@ def _normalize(inputs: Mapping[str, pl.Expr], params: _NormalizeParams) -> Expre
         (
             IssueRule(
                 (~valid).fill_null(False),
-                _Code.VIN_FORMAT,
+                CurrencyCode.VIN_FORMAT,
                 "VIN must contain 17 permitted ASCII characters",
                 raw.meta.output_name(),
             ),
@@ -86,51 +98,52 @@ def _normalize(inputs: Mapping[str, pl.Expr], params: _NormalizeParams) -> Expre
     )
 
 
-def _checksum_invalid(vin: pl.Expr, valid: pl.Expr) -> pl.Expr:
-    digits = pl.when(valid).then(vin).str.replace_many(_TRANSLITERATION)
+def checksum_invalid(vin: pl.Expr, valid: pl.Expr) -> pl.Expr:
+    digits = pl.when(valid).then(vin).str.replace_many(TRANSLITERATION)
     weight_sum = pl.sum_horizontal(
         (
             digits.str.slice(index, 1).cast(pl.UInt16, strict=False) * weight
-            for index, weight in enumerate(_WEIGHTS)
+            for index, weight in enumerate(WEIGHTS)
             if weight
         ),
         ignore_nulls=False,
     )
     check_digit = weight_sum % 11
     expected = (
-        pl.when(check_digit == _REMAINDER_X)
-        .then(pl.lit("X"))
-        .otherwise(check_digit.cast(pl.String))
+        pl.when(check_digit == REMAINDER_X).then(pl.lit("X")).otherwise(check_digit.cast(pl.String))
     )
-    return (vin.str.slice(_US_NINTH_POSITION, 1) != expected).fill_null(False)
+    return (vin.str.slice(US_NINTH_POSITION, 1) != expected).fill_null(False)
 
 
-def _validate(inputs: Mapping[str, pl.Expr], params: _ValidateParams) -> ExpressionResult:
-    vin = inputs[_VIN]
-    us = params.profile is _VinProfile.US
-    valid = vin.str.contains(_VIN_PATTERN)
+def validate(inputs: Mapping[str, pl.Expr], params: ValidateParams) -> ExpressionResult:
+    vin = inputs[VIN]
+    us = params.profile is VinProfile.US
+    valid = vin.str.contains(VIN_PATTERN)
     if us:
-        valid &= vin.str.slice(_US_NINTH_POSITION, 1).str.contains(r"\A[0-9X]\z")
+        valid &= vin.str.slice(US_NINTH_POSITION, 1).str.contains(r"\A[0-9X]\z")
     field = vin.meta.output_name()
     issue = IssueRule(
-        (~valid).fill_null(False), _Code.VIN_FORMAT, "VIN does not match the selected format", field
+        (~valid).fill_null(False),
+        CurrencyCode.VIN_FORMAT,
+        "VIN does not match the selected format",
+        field,
     )
     if not us:
         return ExpressionResult(pl.when(valid).then(vin), (issue,))
-    wrong_check = _checksum_invalid(vin, valid)
+    wrong_check = checksum_invalid(vin, valid)
     return ExpressionResult(
         pl.when(valid & ~wrong_check).then(vin),
         (
             issue,
-            IssueRule(wrong_check, _Code.VIN_CHECKSUM, "US VIN check digit does not match", field),
+            IssueRule(
+                wrong_check, CurrencyCode.VIN_CHECKSUM, "US VIN check digit does not match", field
+            ),
         ),
     )
 
 
-def _target_coefficient(
-    coefficient: pl.Expr, scale: int, factor: int, factor_scale: int
-) -> pl.Expr:
-    shift = _KM.scale - scale - factor_scale
+def target_coefficient(coefficient: pl.Expr, scale: int, factor: int, factor_scale: int) -> pl.Expr:
+    shift = KM.scale - scale - factor_scale
     if shift >= 0:
         divisor = 1
         multiplier = factor * 10**shift
@@ -139,44 +152,44 @@ def _target_coefficient(
         common = gcd(factor, denominator)
         divisor = denominator // common
         multiplier = factor // common
-    quotient = coefficient // _wide(divisor)
-    bounded = _bounded(quotient, 0, _MAX_COEFFICIENT // multiplier)
-    return pl.when(coefficient % _wide(divisor) == 0).then(bounded * _wide(multiplier))
+    quotient = coefficient // int128_literal(divisor)
+    bounded = bounded_coefficient(quotient, 0, MAX_COEFFICIENT // multiplier)
+    return pl.when(coefficient % int128_literal(divisor) == 0).then(
+        bounded * int128_literal(multiplier)
+    )
 
 
-def _convert(
-    inputs: Mapping[str, pl.Expr], params: _NoParams, schema: pl.Schema
-) -> ExpressionResult:
-    reading, unit = inputs[_READING], inputs[_UNIT]
-    dtype = _decimal_dtype(reading, schema)
+def convert(inputs: Mapping[str, pl.Expr], params: NoParams, schema: pl.Schema) -> ExpressionResult:
+    reading, unit = inputs[READING], inputs[UNIT]
+    dtype = decimal_dtype(reading, schema)
     present = reading.is_not_null() & unit.is_not_null()
     known = unit.is_in(("km", "mi")).fill_null(False)
     negative = (reading < 0).fill_null(False)
     coefficient = reading.to_physical()
     target = (
         pl.when(unit == "km")
-        .then(_target_coefficient(coefficient, dtype.scale, 1, 0))
+        .then(target_coefficient(coefficient, dtype.scale, 1, 0))
         .when(unit == "mi")
-        .then(_target_coefficient(coefficient, dtype.scale, _MI_TO_KM_UNSCALED, _MI_SCALE))
+        .then(target_coefficient(coefficient, dtype.scale, MI_TO_KM_UNSCALED, MI_SCALE))
     )
     return ExpressionResult(
-        _from_coefficient(target, _KM),
+        decimal_from_coefficient(target, KM),
         (
             IssueRule(
                 present & ~known,
-                _Code.UNIT,
+                CurrencyCode.UNIT,
                 "Use km or international land miles (mi)",
                 unit.meta.output_name(),
             ),
             IssueRule(
                 present & negative,
-                _Code.NEGATIVE,
+                CurrencyCode.NEGATIVE,
                 "Odometer reading must be nonnegative",
                 reading.meta.output_name(),
             ),
             IssueRule(
                 present & known & ~negative & target.is_null(),
-                _Code.OVERFLOW,
+                CurrencyCode.OVERFLOW,
                 "Kilometres cannot be represented exactly as Decimal(38,12)",
                 reading.meta.output_name(),
             ),
@@ -184,18 +197,16 @@ def _convert(
     )
 
 
-def _compare(
-    inputs: Mapping[str, pl.Expr], params: _NoParams, schema: pl.Schema
-) -> ExpressionResult:
-    previous_at, previous_km, current_at, current_km = (inputs[role] for role in _COMPARE_ROLES)
-    if _decimal_dtype(previous_km, schema) != _decimal_dtype(current_km, schema):
-        raise _PluginBindingError("odometer reading inputs require the same Decimal dtype")
+def compare(inputs: Mapping[str, pl.Expr], params: NoParams, schema: pl.Schema) -> ExpressionResult:
+    previous_at, previous_km, current_at, current_km = (inputs[role] for role in COMPARE_ROLES)
+    if decimal_dtype(previous_km, schema) != decimal_dtype(current_km, schema):
+        raise PluginBindingError("odometer reading inputs require the same Decimal dtype")
     previous_dtype = schema[previous_at.meta.output_name()]
     if (
         not isinstance(previous_dtype, pl.Datetime)
         or previous_dtype != schema[current_at.meta.output_name()]
     ):
-        raise _PluginBindingError(
+        raise PluginBindingError(
             "odometer timestamps require the same Datetime dtype and time zone"
         )
     time_ok = (current_at > previous_at).fill_null(False)
@@ -206,13 +217,13 @@ def _compare(
         (
             IssueRule(
                 bad_order,
-                _Code.TIMESTAMP,
+                CurrencyCode.TIMESTAMP,
                 "Current timestamp must be after the previous timestamp",
                 current_at.meta.output_name(),
             ),
             IssueRule(
                 decreased,
-                _Code.DECREASED,
+                CurrencyCode.DECREASED,
                 "Current odometer reading is below the previous reading",
                 current_km.meta.output_name(),
             ),
@@ -220,40 +231,40 @@ def _compare(
     )
 
 
-_VIN_INPUTS: Final = (InputDType(_VIN, pl.String()),)
+VIN_INPUTS: Final = (InputDType(VIN, pl.String()),)
 NORMALIZE_VIN = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "automotive.vin.normalize",
-        _NormalizeParams,
-        input_roles=(_VIN,),
-        input_dtypes=_VIN_INPUTS,
+        NormalizeParams,
+        input_roles=(VIN,),
+        input_dtypes=VIN_INPUTS,
         emits_issues=True,
     ),
-    _normalize,
+    normalize,
 )
 VALIDATE_VIN = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "automotive.vin.validate",
-        _ValidateParams,
-        input_roles=(_VIN,),
-        input_dtypes=_VIN_INPUTS,
+        ValidateParams,
+        input_roles=(VIN,),
+        input_dtypes=VIN_INPUTS,
         emits_issues=True,
     ),
-    _validate,
+    validate,
 )
-CONVERT_ODOMETER = _SchemaExpressionPlugin(
-    _manifest(
+CONVERT_ODOMETER = SchemaExpressionPlugin(
+    expression_manifest(
         "automotive.odometer.convert",
-        _NoParams,
-        input_roles=(_READING, _UNIT),
-        input_dtypes=(InputDType(_UNIT, pl.String()),),
+        NoParams,
+        input_roles=(READING, UNIT),
+        input_dtypes=(InputDType(UNIT, pl.String()),),
         emits_issues=True,
     ),
-    _convert,
+    convert,
 )
-COMPARE_ODOMETER = _SchemaExpressionPlugin(
-    _manifest(
-        "automotive.odometer.compare", _NoParams, input_roles=_COMPARE_ROLES, emits_issues=True
+COMPARE_ODOMETER = SchemaExpressionPlugin(
+    expression_manifest(
+        "automotive.odometer.compare", NoParams, input_roles=COMPARE_ROLES, emits_issues=True
     ),
-    _compare,
+    compare,
 )

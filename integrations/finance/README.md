@@ -16,7 +16,7 @@ uv build --wheel --out-dir dist/finance integrations/finance
 uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
 ```
 
-Add the IDs you use to `PluginRegistry.with_core(allowed_external_ids={...})`
+Add the IDs you use to `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"})`
 and pass the registry to `Pipeline(config, registry=registry)`. Give every
 step `params.currencies` with `source`, `version` and `entries`. Each entry
 has a unique uppercase `code` and an `exponent` of 0–4 or null.
@@ -90,7 +90,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-finance": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     output = pl.read_parquet(report.output_file)
     print(output.select("code", "exponent").rows())
@@ -163,7 +166,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-finance": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     output = pl.read_parquet(report.output_file)
     print(output.select("code", "amount").rows())
@@ -197,7 +203,9 @@ from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step
 
 plugin_id = "finance.fx.convert"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(
+    allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"}
+)
 
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"

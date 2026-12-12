@@ -1,26 +1,19 @@
-"""Streaming issue checkpoints for the reject-row execution mode."""
+"""Compiled steps and the reject-row rules applied to their results."""
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
-from enum import Enum, auto
-from pathlib import Path
 from typing import ClassVar, Final, Never
 
 import polars as pl
-import polars.selectors as cs
-from polars.io.partition import SinkedPathsCallbackArgs
 
-from chooong.datamorph.core.config import _ErrorFormat
-from chooong.datamorph.core.diagnostics import _DiagnosticValue
+from chooong.datamorph.core.diagnostics import DiagnosticValue
 from chooong.datamorph.core.errors import ErrorContext, ErrorOperation
-from chooong.datamorph.core.parquet import ROW_GROUP_SIZE
 from chooong.datamorph.core.plugin_api import IssueRule, PluginExecutionError
-from chooong.datamorph.plugins.records import _RecordsOperation
 
-_ERROR_SCHEMA: Final = pl.Schema(
+ERROR_SCHEMA: Final = pl.Schema(
     {
         "record_index": pl.UInt64,
         "step_id": pl.String,
@@ -34,13 +27,13 @@ _ERROR_SCHEMA: Final = pl.Schema(
 
 
 @dataclass(frozen=True, slots=True)
-class _BoundIssue:
+class BoundIssue:
     alias: str
     step_id: str
     plugin_id: str
     rule: IssueRule
     raw_alias: str | None = None
-    diagnostic_value: _DiagnosticValue | None = None
+    diagnostic_value: DiagnosticValue | None = None
 
     def null_mask(self) -> PluginExecutionError:
         return PluginExecutionError(
@@ -70,10 +63,10 @@ class _BoundIssue:
 
 
 @dataclass(frozen=True, slots=True)
-class _CompiledExpression:
+class CompiledExpression:
     id: str
     value: pl.Expr
-    issues: tuple[_BoundIssue, ...]
+    issues: tuple[BoundIssue, ...]
     packed: pl.Expr | None = None
 
     def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
@@ -93,28 +86,28 @@ class _CompiledExpression:
 
 
 @dataclass(frozen=True, slots=True)
-class _CompiledColumns:
+class CompiledColumns:
     id: str
     columns: tuple[pl.Expr, ...]
-    issues: ClassVar[tuple[_BoundIssue, ...]] = ()
+    issues: ClassVar[tuple[BoundIssue, ...]] = ()
 
     def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
         return frame.select(self.columns)
 
 
 @dataclass(frozen=True, slots=True)
-class _CompiledRecords:
+class CompiledRecords:
     id: str
-    operation: _RecordsOperation
-    issues: ClassVar[tuple[_BoundIssue, ...]] = ()
+    operation: Callable[[pl.LazyFrame], pl.LazyFrame]
+    issues: ClassVar[tuple[BoundIssue, ...]] = ()
 
     def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
-        return self.operation.apply(frame)
+        return self.operation(frame)
 
 
 @dataclass(frozen=True, slots=True)
-class _CompiledSource:
-    issues: tuple[_BoundIssue, ...]
+class CompiledSource:
+    issues: tuple[BoundIssue, ...]
     id: ClassVar[str] = "source"
 
     def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
@@ -122,61 +115,19 @@ class _CompiledSource:
         return frame
 
 
-type _CompiledStep = _CompiledExpression | _CompiledColumns | _CompiledRecords | _CompiledSource
-
-
-def _scan(path: Path) -> pl.LazyFrame:
-    return pl.scan_parquet(
-        path, glob=False, hive_partitioning=False, low_memory=True, parallel="none"
-    )
-
-
-def _write_parquet(frame: pl.LazyFrame, path: Path) -> int:
-    rows: int | None = None
-
-    def finished(result: SinkedPathsCallbackArgs) -> None:
-        nonlocal rows
-        rows = result.paths[0].num_rows if result.paths else 0
-
-    frame.sink_parquet(
-        path, row_group_size=ROW_GROUP_SIZE, engine="streaming", sinked_paths_callback=finished
-    )
-    if rows is None:
-        raise RuntimeError("Polars did not report the completed Parquet sink")
-    return rows
+type CompiledStep = CompiledExpression | CompiledColumns | CompiledRecords | CompiledSource
 
 
 @dataclass(frozen=True, slots=True)
-class _Diagnostics:
-    path: Path
-    format: _ErrorFormat
-
-    def write(self, frame: pl.LazyFrame) -> None:
-        if self.format is _ErrorFormat.NDJSON:
-            frame.sink_ndjson(self.path, engine="streaming")
-        else:
-            _write_parquet(frame, self.path)
-        self.path.chmod(0o600)
-
-
-@dataclass(frozen=True, slots=True)
-class _Rejections:
-    output_rows: int
-    rejected_rows: int
-    by_code: Counter[str]
-    duplicate_rows_removed: int
-
-
-@dataclass(frozen=True, slots=True)
-class _Checkpoint:
+class Checkpoint:
     frame: pl.LazyFrame
-    issues: tuple[_BoundIssue, ...]
+    issues: tuple[BoundIssue, ...]
 
     def rejected(self) -> pl.Expr:
         return pl.any_horizontal(pl.col(issue.alias) for issue in self.issues)
 
     def count(
-        self, by_code: Counter[str], abort: Callable[[_BoundIssue], Never] | None = None
+        self, by_code: Counter[str], abort: Callable[[BoundIssue], Never] | None = None
     ) -> int:
         # Keep sums wide even when using the default (UInt32) Polars runtime.
         totals = self.frame.select(
@@ -202,7 +153,7 @@ class _Checkpoint:
                 by_code[issue.rule.code] += hits
         rejected = int(totals.item(0, 0))
         if abort is not None and rejected:
-            abort(self._first_issue())
+            abort(self.first_issue())
         return rejected
 
     def valid(self) -> pl.LazyFrame:
@@ -210,7 +161,7 @@ class _Checkpoint:
         private.extend(issue.raw_alias for issue in self.issues if issue.raw_alias is not None)
         return self.frame.filter(~self.rejected()).drop(private)
 
-    def _first_issue(self) -> _BoundIssue:
+    def first_issue(self) -> BoundIssue:
         flags = (
             self.frame.filter(self.rejected())
             .select(pl.col(issue.alias) for issue in self.issues)
@@ -237,140 +188,3 @@ class _Checkpoint:
             .explode("event", empty_as_null=False)
             .unnest("event")
         )
-
-
-class _DiagnosticRoute(Enum):
-    DISABLED = auto()
-    EMPTY = auto()
-    DIRECT = auto()
-    FRAGMENTS = auto()
-
-
-@dataclass(frozen=True, slots=True)
-class _RejectStage:
-    step: _CompiledStep
-    checkpoint: str | None = None
-    fragment: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _RejectPlan:
-    source: pl.LazyFrame
-    steps: tuple[_CompiledStep, ...]
-    index: str
-    output_columns: tuple[str, ...]
-    removes_duplicates: bool = False
-
-    def _stages(self) -> Iterator[_RejectStage]:
-        for number, step in enumerate(self.steps):
-            if step.issues:
-                yield _RejectStage(step, f"step-{number}.parquet", f"step-{number}-errors.parquet")
-            else:
-                yield _RejectStage(step)
-
-    def _diagnostic_route(self, *, enabled: bool) -> _DiagnosticRoute:
-        if not enabled:
-            return _DiagnosticRoute.DISABLED
-        checkpoints = sum(bool(step.issues) for step in self.steps)
-        if checkpoints == 0:
-            return _DiagnosticRoute.EMPTY
-        if checkpoints == 1:
-            return _DiagnosticRoute.DIRECT
-        return _DiagnosticRoute.FRAGMENTS
-
-    def explain(self, output: Path, label: str, diagnostics: _Diagnostics | None) -> str:
-        route = self._diagnostic_route(enabled=diagnostics is not None)
-        lines = ["Planned logical I/O (physical device traffic is measured separately)"]
-        if self.removes_duplicates:
-            lines.append("  Count original source rows for duplicate-removal reporting")
-        for stage in self._stages():
-            lines.append(f"  Evaluate step {stage.step.id!r}")
-            if stage.checkpoint is not None:
-                lines.extend(
-                    (
-                        f"    Write Parquet checkpoint {stage.checkpoint}",
-                        f"    Read {stage.checkpoint} for counts and null-mask validation",
-                    )
-                )
-                if route in (_DiagnosticRoute.DIRECT, _DiagnosticRoute.FRAGMENTS):
-                    lines.append(f"    Read {stage.checkpoint} for diagnostics")
-                if route is _DiagnosticRoute.FRAGMENTS:
-                    lines.append(f"    Write Parquet error fragment {stage.fragment}")
-                elif route is _DiagnosticRoute.DIRECT and diagnostics is not None:
-                    lines.append(f"    Write {diagnostics.format} error sink {diagnostics.path}")
-                lines.append(f"    Read {stage.checkpoint} for valid rows")
-        lines.append(f"  Write {label} result sink {output}")
-        if diagnostics is not None and route is not _DiagnosticRoute.DIRECT:
-            if route is _DiagnosticRoute.FRAGMENTS:
-                lines.append("  Read and concatenate Parquet error fragments")
-            elif route is _DiagnosticRoute.EMPTY:
-                lines.append("  Create empty diagnostic records with the error schema")
-            lines.append(f"  Write {diagnostics.format} error sink {diagnostics.path}")
-        return "\n".join(lines)
-
-    def write(
-        self,
-        output: Path,
-        diagnostics: _Diagnostics | None,
-        write_result: Callable[[pl.LazyFrame, Path], int],
-        *,
-        write_checkpoint: Callable[[pl.LazyFrame, Path], int],
-        abort: Callable[[_BoundIssue], Never] | None = None,
-        scratch: Path | None = None,
-    ) -> _Rejections:
-        frame = self.source
-        route = self._diagnostic_route(enabled=diagnostics is not None)
-        checkpoint_path: Path | None = None
-        fragments: list[Path] = []
-        by_code: Counter[str] = Counter()
-        rejected_rows = 0
-        source_rows = None
-        for stage in self._stages():
-            step = stage.step
-            frame = step.apply(frame)
-            if stage.checkpoint is None:
-                continue
-            path = (scratch or output.parent) / stage.checkpoint
-            checkpoint_rows = write_checkpoint(frame, path)
-            if isinstance(step, _CompiledSource):
-                source_rows = checkpoint_rows
-            if checkpoint_path is not None:
-                checkpoint_path.unlink()
-            checkpoint_path = path
-            checkpoint = _Checkpoint(_scan(path), step.issues)
-            rejected_rows += checkpoint.count(by_code, abort)
-            if diagnostics is not None:
-                events = checkpoint.events(self.index)
-                if route is _DiagnosticRoute.DIRECT:
-                    diagnostics.write(events)
-                elif stage.fragment is not None:
-                    fragment = (scratch or diagnostics.path.parent) / stage.fragment
-                    _write_parquet(events, fragment)
-                    fragments.append(fragment)
-            frame = checkpoint.valid()
-
-        rows = write_result(frame.select(cs.by_name(*self.output_columns)), output)
-        if checkpoint_path is not None:
-            checkpoint_path.unlink()
-        if diagnostics is not None:
-            self._finish_diagnostics(diagnostics, route, fragments)
-        removed = self._duplicate_count(rows, rejected_rows, source_rows)
-        return _Rejections(rows, rejected_rows, by_code, removed)
-
-    @staticmethod
-    def _finish_diagnostics(
-        diagnostics: _Diagnostics, route: _DiagnosticRoute, fragments: list[Path]
-    ) -> None:
-        if route is _DiagnosticRoute.FRAGMENTS:
-            diagnostics.write(pl.concat([_scan(path) for path in fragments], parallel=False))
-        elif route is _DiagnosticRoute.EMPTY:
-            diagnostics.write(pl.LazyFrame(schema=_ERROR_SCHEMA))
-
-    def _duplicate_count(
-        self, output_rows: int, rejected_rows: int, source_rows: int | None
-    ) -> int:
-        if not self.removes_duplicates:
-            return 0
-        if source_rows is None:
-            source_rows = int(self.source.select(pl.len()).collect(engine="streaming").item())
-        return source_rows - output_rows - rejected_rows

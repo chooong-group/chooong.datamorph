@@ -7,7 +7,7 @@ from typing import Final
 
 import pytest
 
-_CONTACT: Final = Path(__file__).resolve().parents[1] / "examples" / "plugins" / "contact"
+CONTACT: Final = Path(__file__).resolve().parents[1] / "examples" / "plugins" / "contact"
 
 
 @pytest.mark.parametrize(
@@ -21,7 +21,7 @@ def test_contact_example_runs_directly(
     script: str, normalized: str, code: str, tmp_path: Path
 ) -> None:
     result = subprocess.run(
-        [sys.executable, "-E", str(_CONTACT / script)],
+        [sys.executable, "-E", str(CONTACT / script)],
         cwd=tmp_path,
         capture_output=True,
         check=False,

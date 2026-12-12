@@ -118,7 +118,16 @@ def main() -> None:
         )
         allowed = {step.plugin for step in steps if not step.plugin.startswith("core.")}
         report = (
-            Pipeline(config, registry=PluginRegistry.with_core(allowed_external_ids=allowed))
+            Pipeline(
+                config,
+                registry=PluginRegistry.with_core(
+                    allowed_external_ids=allowed,
+                    trusted_distributions={
+                        "chooong.datamorph-insurance": "0.1.0",
+                        "chooong.datamorph-automotive": "0.1.0",
+                    },
+                ),
+            )
             .compile()
             .run()
         )

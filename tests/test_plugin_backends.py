@@ -30,13 +30,13 @@ from chooong.datamorph.plugins import (
     StepValidationError,
 )
 
-_MIN: Final = -(1 << 63)
-_MAX: Final = (1 << 63) - 1
-_CODE: Final = "INT64_OVERFLOW"
-_FIELD: Final = "amount"
+MIN: Final = -(1 << 63)
+MAX: Final = (1 << 63) - 1
+CODE: Final = "INT64_OVERFLOW"
+FIELD: Final = "amount"
 
 
-class _Reference(StrEnum):
+class Reference(StrEnum):
     RUST = "reference.rust.increment"
     BATCH = "reference.python_batch.increment"
 
@@ -49,19 +49,19 @@ def external_package() -> None:
         pytest.skip("install the separately built batch example wheel")
 
 
-@pytest.fixture(params=list(_Reference))
-def reference(request: pytest.FixtureRequest) -> _Reference:
-    plugin = _Reference(request.param)
-    if plugin is _Reference.BATCH:
+@pytest.fixture(params=list(Reference))
+def reference(request: pytest.FixtureRequest) -> Reference:
+    plugin = Reference(request.param)
+    if plugin is Reference.BATCH:
         request.getfixturevalue("external_package")
     return plugin
 
 
-def _step(plugin: str, step: str = "increment") -> dict[str, object]:
-    return {"id": step, "plugin": plugin, "inputs": {"value": _FIELD}, "output": _FIELD}
+def make_step(plugin: str, step: str = "increment") -> dict[str, object]:
+    return {"id": step, "plugin": plugin, "inputs": {"value": FIELD}, "output": FIELD}
 
 
-def _config(
+def make_config(
     source: Path,
     sink: Path,
     steps: list[dict[str, object]],
@@ -90,47 +90,55 @@ def _config(
     )
 
 
-def _pipeline(config: PipelineConfig, plugin: _Reference) -> Pipeline:
-    if plugin is _Reference.RUST:
+def build_pipeline(config: PipelineConfig, plugin: Reference) -> Pipeline:
+    if plugin is Reference.RUST:
         return Pipeline(config)
-    return Pipeline(config, PluginRegistry.with_core(allowed_external_ids={plugin}))
-
-
-def _input(values: list[int | None]) -> pl.DataFrame:
-    return pl.DataFrame(
-        {"id": list(range(len(values), 0, -1)), _FIELD: values},
-        schema={"id": pl.Int64, _FIELD: pl.Int64},
+    return Pipeline(
+        config,
+        PluginRegistry.with_core(
+            allowed_external_ids={plugin},
+            trusted_distributions={"datamorph-batch-example": "0.1.0"},
+        ),
     )
 
 
-@pytest.mark.parametrize("values", [[], [_MIN, 0, None, -1, _MAX - 1]], ids=["empty", "valid"])
-def test_reference_success(tmp_path: Path, reference: _Reference, values: list[int | None]) -> None:
+def input(values: list[int | None]) -> pl.DataFrame:
+    return pl.DataFrame(
+        {"id": list(range(len(values), 0, -1)), FIELD: values},
+        schema={"id": pl.Int64, FIELD: pl.Int64},
+    )
+
+
+@pytest.mark.parametrize("values", [[], [MIN, 0, None, -1, MAX - 1]], ids=["empty", "valid"])
+def test_reference_success(tmp_path: Path, reference: Reference, values: list[int | None]) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    frame = _input(values)
+    frame = input(values)
     frame.write_parquet(source)
 
-    report = _pipeline(_config(source, sink, [_step(reference)]), reference).compile().run()
+    report = (
+        build_pipeline(make_config(source, sink, [make_step(reference)]), reference).compile().run()
+    )
 
-    assert_frame_equal(pl.read_parquet(sink), frame.with_columns(pl.col(_FIELD) + 1))
+    assert_frame_equal(pl.read_parquet(sink), frame.with_columns(pl.col(FIELD) + 1))
     assert report.input_rows == report.output_rows == len(values)
     assert report.rejected_rows == report.error_count == 0
     assert report.error_counts_by_code == {}
     assert report.error_file is None
 
 
-def test_reference_abort_preserves_existing_output(tmp_path: Path, reference: _Reference) -> None:
+def test_reference_abort_preserves_existing_output(tmp_path: Path, reference: Reference) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    _input([4, None, _MIN, _MAX, 1]).write_parquet(source)
-    _input([90]).write_parquet(sink)
+    input([4, None, MIN, MAX, 1]).write_parquet(source)
+    input([90]).write_parquet(sink)
     previous = sink.read_bytes()
 
-    plan = _pipeline(_config(source, sink, [_step(reference)]), reference).compile()
+    plan = build_pipeline(make_config(source, sink, [make_step(reference)]), reference).compile()
     with pytest.raises(PipelineAbort) as error:
         plan.run()
 
     assert (error.value.code, error.value.field, error.value.step_id, error.value.plugin_id) == (
-        _CODE,
-        _FIELD,
+        CODE,
+        FIELD,
         "increment",
         reference,
     )
@@ -139,58 +147,58 @@ def test_reference_abort_preserves_existing_output(tmp_path: Path, reference: _R
 
 
 def test_reference_reject_keeps_source_positions_and_batch_invariance(
-    tmp_path: Path, reference: _Reference
+    tmp_path: Path, reference: Reference
 ) -> None:
     source = tmp_path / "input.parquet"
     values: list[int | None] = list(range(2048))
-    values[0], values[1], values[2047] = _MIN, None, None
-    values[33], values[257], values[1025] = _MAX, _MAX - 1, _MAX
-    frame = _input(values)
+    values[0], values[1], values[2047] = MIN, None, None
+    values[33], values[257], values[1025] = MAX, MAX - 1, MAX
+    frame = input(values)
     frame.write_parquet(source)
 
     def run(size: int) -> ExecutionReport:
         sink, errors = tmp_path / f"output-{size}.parquet", tmp_path / f"errors-{size}.ndjson"
-        config = _config(
+        config = make_config(
             source,
             sink,
-            [_step(reference, "first"), _step(reference, "second")],
+            [make_step(reference, "first"), make_step(reference, "second")],
             errors=errors,
             batch_size=size,
         )
-        return _pipeline(config, reference).compile().run()
+        return build_pipeline(config, reference).compile().run()
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         reports = list(pool.map(run, (2, 5)))
 
-    expected = frame.filter((pl.col(_FIELD) < _MAX - 1).fill_null(True)).with_columns(
-        pl.col(_FIELD) + 2
+    expected = frame.filter((pl.col(FIELD) < MAX - 1).fill_null(True)).with_columns(
+        pl.col(FIELD) + 2
     )
     for report in reports:
         assert_frame_equal(pl.read_parquet(report.output_file), expected)
         assert report.input_rows == 2048
         assert report.output_rows == 2045
         assert report.rejected_rows == report.error_count == 3
-        assert report.error_counts_by_code == {_CODE: 3}
+        assert report.error_counts_by_code == {CODE: 3}
         assert report.error_file is not None
         assert pl.read_ndjson(report.error_file).to_dicts() == [
             {
                 "record_index": index,
                 "step_id": step,
                 "plugin": reference,
-                "code": _CODE,
+                "code": CODE,
                 "message": "Increment exceeds Int64 maximum",
-                "field": _FIELD,
-                "raw_value": str(_MAX),
+                "field": FIELD,
+                "raw_value": str(MAX),
             }
             for index, step in [(33, "first"), (1025, "first"), (257, "second")]
         ]
 
 
-def test_reference_input_dtype_checked_at_compile(tmp_path: Path, reference: _Reference) -> None:
+def test_reference_input_dtype_checked_at_compile(tmp_path: Path, reference: Reference) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    pl.DataFrame({_FIELD: [1.5]}).write_parquet(source)
+    pl.DataFrame({FIELD: [1.5]}).write_parquet(source)
     with pytest.raises(StepValidationError, match="requires Int64, got Float64"):
-        _pipeline(_config(source, sink, [_step(reference)]), reference).compile()
+        build_pipeline(make_config(source, sink, [make_step(reference)]), reference).compile()
     assert not sink.exists()
 
 
@@ -207,7 +215,8 @@ def test_installed_entry_point_requires_allowlist_and_execution_opt_in(
             "plugin = 'reference.python_batch.increment'; "
             "assert plugin not in PluginRegistry.with_core().plugin_ids; "
             "assert 'datamorph_batch_example' not in sys.modules; "
-            "registry = PluginRegistry.with_core(allowed_external_ids={plugin}); "
+            "registry = PluginRegistry.with_core(allowed_external_ids={plugin}, "
+            "trusted_distributions={'datamorph-batch-example': '0.1.0'}); "
             "assert plugin in registry.plugin_ids; "
             "assert 'datamorph_batch_example' in sys.modules",
         ],
@@ -215,13 +224,13 @@ def test_installed_entry_point_requires_allowlist_and_execution_opt_in(
         check=True,
     )
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    _input([1]).write_parquet(source)
-    raw = _config(source, sink, [_step(_Reference.BATCH)]).model_dump(exclude={"execution"})
+    input([1]).write_parquet(source)
+    raw = make_config(source, sink, [make_step(Reference.BATCH)]).model_dump(exclude={"execution"})
     config = PipelineConfig.model_validate(raw)
     with pytest.raises(StepValidationError, match="unknown plugin"):
         Pipeline(config).compile()
     with pytest.raises(StepValidationError, match=r"execution\.allow_python_batch=true"):
-        _pipeline(config, _Reference.BATCH).compile()
+        build_pipeline(config, Reference.BATCH).compile()
     assert not sink.exists()
 
 
@@ -229,17 +238,17 @@ def test_rust_runtime_mismatch_is_rejected_during_compile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    _input([1]).write_parquet(source)
+    input([1]).write_parquet(source)
     monkeypatch.setattr(pl, "build_info", lambda: {"version": "1.45.0"})
     with pytest.raises(StepValidationError, match=r"requires Polars and its runtime 1\.44\.2"):
-        Pipeline(_config(source, sink, [_step(_Reference.RUST)])).compile()
+        Pipeline(make_config(source, sink, [make_step(Reference.RUST)])).compile()
 
 
-class _Params(BaseModel):
+class Params(BaseModel):
     pass
 
 
-class _Failure(StrEnum):
+class Failure(StrEnum):
     RAISE = "callback failed"
     RESULT = "must return BatchResult"
     ORDER = "row IDs must match"
@@ -250,41 +259,41 @@ class _Failure(StrEnum):
     MASK_NULL = "issue 'TEST' requires a non-null"
 
 
-def _fail_batch(result: BatchResult, failure: _Failure) -> BatchResult:
+def fail_batch(result: BatchResult, failure: Failure) -> BatchResult:
     match failure:
-        case _Failure.RAISE:
+        case Failure.RAISE:
             raise RuntimeError("callback bug")
-        case _Failure.RESULT:
+        case Failure.RESULT:
             return cast(BatchResult, result.value)
-        case _Failure.ORDER:
+        case Failure.ORDER:
             return replace(result, row_ids=result.row_ids.reverse())
-        case _Failure.COUNT:
+        case Failure.COUNT:
             return replace(result, value=result.value.clear())
-        case _Failure.DTYPE:
+        case Failure.DTYPE:
             return replace(result, value=result.value.cast(pl.String))
-        case _Failure.MASK_COUNT:
+        case Failure.MASK_COUNT:
             masks: tuple[pl.Series, ...] = ()
-        case _Failure.MASK_LENGTH:
+        case Failure.MASK_LENGTH:
             masks = (result.masks[0].clear(),)
-        case _Failure.MASK_NULL:
+        case Failure.MASK_NULL:
             masks = (pl.Series([None] * len(result.row_ids), dtype=pl.Boolean),)
     return replace(result, masks=masks)
 
 
-@pytest.mark.parametrize("failure", list(_Failure))
-def test_batch_contract_violations_are_technical(tmp_path: Path, failure: _Failure) -> None:
+@pytest.mark.parametrize("failure", list(Failure))
+def test_batch_contract_violations_are_technical(tmp_path: Path, failure: Failure) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     errors = tmp_path / "errors.ndjson"
-    _input([3] * 2048).write_parquet(source)
-    _input([90]).write_parquet(sink)
+    input([3] * 2048).write_parquet(source)
+    input([90]).write_parquet(sink)
     previous = sink.read_bytes()
     observed: list[int] = []
 
-    def apply(batch: BatchInput, params: _Params) -> BatchResult:
+    def apply(batch: BatchInput, params: Params) -> BatchResult:
         observed.append(batch.frame.height)
         values = batch.frame["value"]
         result = BatchResult(batch.row_ids, values, (values < 0,))
-        return _fail_batch(result, failure)
+        return fail_batch(result, failure)
 
     plugin = PythonBatchPlugin(
         PluginManifest(
@@ -292,7 +301,7 @@ def test_batch_contract_violations_are_technical(tmp_path: Path, failure: _Failu
             api_version=PLUGIN_API_VERSION,
             kind=PluginKind.EXPRESSION,
             backend=PluginBackend.PYTHON_BATCH,
-            params_model=_Params,
+            params_model=Params,
             input_roles=("value",),
             streamable=True,
             deterministic=True,
@@ -304,7 +313,7 @@ def test_batch_contract_violations_are_technical(tmp_path: Path, failure: _Failu
         apply,
         (BatchIssue("TEST", "Test issue"),),
     )
-    config = _config(source, sink, [_step(plugin.manifest.name)], errors=errors)
+    config = make_config(source, sink, [make_step(plugin.manifest.name)], errors=errors)
     plan = Pipeline(config, PluginRegistry([plugin])).compile()
     assert not observed
     with pytest.raises(PluginExecutionError, match=failure.value) as error:

@@ -41,7 +41,10 @@ def main() -> None:
                 },
             }
         )
-        registry = PluginRegistry.with_core(allowed_external_ids={plugin})
+        registry = PluginRegistry.with_core(
+            allowed_external_ids={plugin},
+            trusted_distributions={"chooong.datamorph-insurance": "0.1.0"},
+        )
         report = Pipeline(config, registry=registry).compile().run()
         print(pl.read_parquet(report.output_file)["result"].to_list())
         print(errors.read_text(encoding="utf-8"), end="")

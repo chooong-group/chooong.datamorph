@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from chooong.datamorph.core.plugin_api import (
     PLUGIN_API_VERSION,
+    Identifier,
+    PipelinePluginBase,
     PipelineResult,
     PluginBackend,
     PluginKind,
@@ -18,28 +20,26 @@ from chooong.datamorph.core.plugin_api import (
     ResolvedPipeline,
     Step,
     StepValidationError,
-    _context,
-    _Identifier,
-    _PipelinePlugin,
+    step_label,
 )
-from chooong.datamorph.plugins.common import _ColumnsParams
+from chooong.datamorph.plugins.common import ColumnsParams
 
 
-class _Keep(StrEnum):
+class Keep(StrEnum):
     FIRST = "first"
     LAST = "last"
 
 
-class _MarkParams(_ColumnsParams):
-    output: _Identifier
+class MarkParams(ColumnsParams):
+    output: Identifier
 
 
-class _RemoveParams(_ColumnsParams):
-    keep: Annotated[_Keep, Field(strict=False)] = _Keep.FIRST
+class RemoveParams(ColumnsParams):
+    keep: Annotated[Keep, Field(strict=False)] = Keep.FIRST
 
 
 @dataclass(frozen=True, slots=True)
-class _Mark:
+class Mark:
     columns: tuple[str, ...]
     output: str
 
@@ -49,22 +49,22 @@ class _Mark:
 
 
 @dataclass(frozen=True, slots=True)
-class _Remove:
+class Remove:
     columns: tuple[str, ...]
-    keep: _Keep
+    keep: Keep
 
     def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:
         key = pl.struct(cs.by_name(*self.columns))
-        keep = key.is_first_distinct() if self.keep is _Keep.FIRST else key.is_last_distinct()
+        keep = key.is_first_distinct() if self.keep is Keep.FIRST else key.is_last_distinct()
         return frame.filter(keep)
 
 
-type _RecordsOperation = _Mark | _Remove
+type RecordsOperation = Mark | Remove
 
 
 @dataclass(frozen=True, slots=True)
-class _ResolvedRecords(ResolvedPipeline):
-    operation: _RecordsOperation
+class ResolvedRecords(ResolvedPipeline):
+    operation: RecordsOperation
 
     def schema(self, schema: pl.Schema) -> pl.Schema:
         columns = self.operation.columns
@@ -76,36 +76,36 @@ class _ResolvedRecords(ResolvedPipeline):
         elif nested := [name for name in columns if schema[name].is_nested()]:
             failure = f"duplicate keys require scalar columns, got {nested}"
         if failure is not None:
-            raise StepValidationError(f"{_context(self.id, self.plugin)}: {failure}")
-        if isinstance(self.operation, _Mark):
+            raise StepValidationError(f"{step_label(self.id, self.plugin)}: {failure}")
+        if isinstance(self.operation, Mark):
             return pl.Schema({**schema, self.operation.output: pl.Boolean()})
         return schema
 
 
 @dataclass(frozen=True, slots=True)
-class _RecordsPlugin[Model: BaseModel](_PipelinePlugin[Model]):
-    operation: Callable[[Model], _RecordsOperation]
+class RecordsPlugin[Model: BaseModel](PipelinePluginBase[Model]):
+    operation: Callable[[Model], RecordsOperation]
 
-    def _resolve(self, step: Step) -> _ResolvedRecords:
-        operation = self.operation(self._bind(step))
+    def resolve_plugin(self, step: Step) -> ResolvedRecords:
+        operation = self.operation(self.bind_parameters(step))
 
         def apply(frame: pl.LazyFrame) -> PipelineResult:
             resolved.schema(frame.collect_schema())
             return PipelineResult(operation.apply(frame))
 
-        resolved = _ResolvedRecords(step.id, step.plugin, self.manifest, apply, operation)
+        resolved = ResolvedRecords(step.id, step.plugin, self.manifest, apply, operation)
         return resolved
 
 
-def _mark(params: _MarkParams) -> _Mark:
-    return _Mark(tuple(params.columns), params.output)
+def mark(params: MarkParams) -> Mark:
+    return Mark(tuple(params.columns), params.output)
 
 
-def _remove(params: _RemoveParams) -> _Remove:
-    return _Remove(tuple(params.columns), params.keep)
+def remove(params: RemoveParams) -> Remove:
+    return Remove(tuple(params.columns), params.keep)
 
 
-def _manifest[Model: BaseModel](
+def records_manifest[Model: BaseModel](
     name: str, params: type[Model], *, row_preserving: bool
 ) -> PluginManifest[Model]:
     return PluginManifest(
@@ -123,6 +123,8 @@ def _manifest[Model: BaseModel](
 
 
 PLUGINS = (
-    _RecordsPlugin(_manifest("dedup.mark", _MarkParams, row_preserving=True), _mark),
-    _RecordsPlugin(_manifest("records.deduplicate", _RemoveParams, row_preserving=False), _remove),
+    RecordsPlugin(records_manifest("dedup.mark", MarkParams, row_preserving=True), mark),
+    RecordsPlugin(
+        records_manifest("records.deduplicate", RemoveParams, row_preserving=False), remove
+    ),
 )

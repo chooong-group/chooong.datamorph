@@ -17,8 +17,8 @@ from chooong.datamorph.plugins import (
     PythonBatchPlugin,
 )
 
-_VALUE: Final = "value"
-_INT64_MAX: Final = (1 << 63) - 1
+VALUE: Final = "value"
+INT64_MAX: Final = (1 << 63) - 1
 
 
 class IncrementParams(BaseModel):
@@ -26,11 +26,11 @@ class IncrementParams(BaseModel):
 
 
 def increment(batch: BatchInput, params: IncrementParams) -> BatchResult:
-    inputs: list[int | None] = batch.frame[_VALUE].to_list()
+    inputs: list[int | None] = batch.frame[VALUE].to_list()
     values: list[int | None] = []
     overflow: list[bool] = []
     for value in inputs:
-        invalid = value == _INT64_MAX
+        invalid = value == INT64_MAX
         values.append(None if value is None or invalid else value + 1)
         overflow.append(invalid)
     return BatchResult(
@@ -45,14 +45,14 @@ PLUGIN = PythonBatchPlugin(
         kind=PluginKind.EXPRESSION,
         backend=PluginBackend.PYTHON_BATCH,
         params_model=IncrementParams,
-        input_roles=(_VALUE,),
+        input_roles=(VALUE,),
         streamable=True,
         deterministic=True,
         row_preserving=True,
         emits_issues=True,
-        input_dtypes=(InputDType(_VALUE, pl.Int64()),),
+        input_dtypes=(InputDType(VALUE, pl.Int64()),),
     ),
     output_dtype=pl.Int64(),
     apply=increment,
-    issues=(BatchIssue("INT64_OVERFLOW", "Increment exceeds Int64 maximum", _VALUE),),
+    issues=(BatchIssue("INT64_OVERFLOW", "Increment exceeds Int64 maximum", VALUE),),
 )

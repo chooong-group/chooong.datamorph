@@ -22,7 +22,7 @@ uv build --wheel --out-dir dist/automotive integrations/automotive
 uv pip install --no-deps dist/automotive/chooong_datamorph_automotive-*.whl
 ```
 
-Approve IDs through `PluginRegistry.with_core(allowed_external_ids={...})`
+Approve IDs through `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-automotive": "0.1.0"})`
 and pass the registry to `Pipeline(config, registry=registry)`. All four
 plugins use native Polars expressions. VINs and readings are omitted from
 raw diagnostic fields. The comparison can report time order whenever both
@@ -76,7 +76,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -129,7 +132,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -161,7 +167,10 @@ from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step
 
 plugin_id = "automotive.odometer.convert"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+registry = PluginRegistry.with_core(
+    allowed_external_ids={plugin_id},
+    trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
+)
 
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
@@ -257,7 +266,10 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(allowed_external_ids={plugin_id})
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin_id},
+        trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
+    )
     report = Pipeline(config, registry=registry).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}

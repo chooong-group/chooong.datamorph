@@ -98,10 +98,10 @@ unsafe fn field(
 pub unsafe extern "C" fn _polars_plugin_datamorph_increment(
     input: *mut SeriesExport,
     count: usize,
-    _kwargs: *const u8,
-    _kwargs_len: usize,
+    _: *const u8,
+    _: usize,
     output: *mut SeriesExport,
-    _context: *const CallerContext,
+    _: *const CallerContext,
 ) {
     // SAFETY: Polars supplies the owned exports and the return slot.
     unsafe {
@@ -121,8 +121,8 @@ pub unsafe extern "C" fn _polars_plugin_field_datamorph_increment(
     input: *const ArrowSchema,
     count: usize,
     output: *mut ArrowSchema,
-    _kwargs: *const u8,
-    _kwargs_len: usize,
+    _: *const u8,
+    _: usize,
 ) {
     // SAFETY: Polars supplies the fields and the return slot.
     unsafe { field(input, count, output, ArrowDataType::Int64) };
@@ -132,10 +132,10 @@ pub unsafe extern "C" fn _polars_plugin_field_datamorph_increment(
 pub unsafe extern "C" fn _polars_plugin_datamorph_increment_overflow(
     input: *mut SeriesExport,
     count: usize,
-    _kwargs: *const u8,
-    _kwargs_len: usize,
+    _: *const u8,
+    _: usize,
     output: *mut SeriesExport,
-    _context: *const CallerContext,
+    _: *const CallerContext,
 ) {
     // SAFETY: Polars supplies the owned exports and the return slot.
     unsafe {
@@ -155,8 +155,8 @@ pub unsafe extern "C" fn _polars_plugin_field_datamorph_increment_overflow(
     input: *const ArrowSchema,
     count: usize,
     output: *mut ArrowSchema,
-    _kwargs: *const u8,
-    _kwargs_len: usize,
+    _: *const u8,
+    _: usize,
 ) {
     // SAFETY: Polars supplies the fields and the return slot.
     unsafe { field(input, count, output, ArrowDataType::Boolean) };

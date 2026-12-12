@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from chooong.datamorph import RunInterrupted, cancel_on_sigterm, cleanup_workspaces
-from chooong.datamorph.core.workspace import _hold_workspace
+from chooong.datamorph.adapters.workspace import hold_workspace
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX workspace locks")
@@ -23,8 +23,8 @@ def test_cleanup_after_hard_kill(tmp_path: Path) -> None:
 import sys
 import time
 from pathlib import Path
-from chooong.datamorph.core.workspace import _hold_workspace
-with _hold_workspace(Path(sys.argv[1])):
+from chooong.datamorph.adapters.workspace import hold_workspace
+with hold_workspace(Path(sys.argv[1])):
     print("locked", flush=True)
     time.sleep(20)
 """
@@ -48,7 +48,7 @@ with _hold_workspace(Path(sys.argv[1])):
 def test_retention_and_signal_handler(tmp_path: Path) -> None:
     scratch = tmp_path.resolve() / ".datamorph-run-retain00"
     scratch.mkdir(mode=0o700)
-    with _hold_workspace(scratch):
+    with hold_workspace(scratch):
         pass
     assert cleanup_workspaces(scratch.parent) == ()
     previous = signal.getsignal(signal.SIGTERM)

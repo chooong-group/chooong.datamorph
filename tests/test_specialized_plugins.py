@@ -13,17 +13,17 @@ import pytest
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, Step, StepValidationError
 
-_TAX = "tax.vat.validate"
-_COORDINATES = "geo.coordinates.validate"
-_GEOJSON = "geo.geojson.point"
-_DISTANCE = "geo.distance.haversine"
-_ORDERS = "industry.edifact.orders.parse"
-_IDS = frozenset({_TAX, _COORDINATES, _GEOJSON, _DISTANCE, _ORDERS})
-_PROFILE = "d96a_basic"
-_RADIUS = 6_371_008.8
-_POINT = {"longitude": "lon", "latitude": "lat"}
-_PAIRS = {"from_lon": "from_lon", "from_lat": "from_lat", "to_lon": "to_lon", "to_lat": "to_lat"}
-_ORDER = (
+TAX = "tax.vat.validate"
+COORDINATES = "geo.coordinates.validate"
+GEOJSON = "geo.geojson.point"
+DISTANCE = "geo.distance.haversine"
+ORDERS = "industry.edifact.orders.parse"
+IDS = frozenset({TAX, COORDINATES, GEOJSON, DISTANCE, ORDERS})
+PROFILE = "d96a_basic"
+RADIUS = 6_371_008.8
+POINT = {"longitude": "lon", "latitude": "lat"}
+PAIRS = {"from_lon": "from_lon", "from_lat": "from_lat", "to_lon": "to_lon", "to_lat": "to_lat"}
+ORDER = (
     "UNH+42+ORDERS:D:96A:UN'\r\n"
     "BGM+220+PO?+42+9'\r\n"
     "DTM+137:20240229:102'\r\n"
@@ -31,14 +31,14 @@ _ORDER = (
     "LIN+2++ITEM??B:SA'QTY+21:4'\r\n"
     "UNS+S'CNT+2:2'UNT+10+42'"
 )
-_ORDER_CUSTOM_UNA = (
+ORDER_CUSTOM_UNA = (
     "UNA;|,! ~"
     "UNH|7|ORDERS;D;96A;UN~BGM|220|PO!~X|9~DTM|137;20261211;102~"
     "LIN|15||SKU!|01;SA~QTY|21;2,125;PCE~UNS|S~UNT|7|7~"
 )
 
 
-def _config(
+def make_config(
     path: Path,
     steps: list[Step],
     *,
@@ -65,38 +65,43 @@ def _config(
     )
 
 
-def _orders(**limits: int) -> Step:
+def orders(**limits: int) -> Step:
     return Step(
         id="orders",
-        plugin=_ORDERS,
+        plugin=ORDERS,
         inputs={"message": "message"},
         output="order",
-        params={"profile": _PROFILE, **limits},
+        params={"profile": PROFILE, **limits},
     )
 
 
 @pytest.fixture
 def specialized() -> PluginRegistry:
     installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if not installed & _IDS:
+    if not installed & IDS:
         pytest.skip("install the separately built DataMorph specialized wheel")
-    assert installed >= _IDS
-    assert not _IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(allowed_external_ids=_IDS)
+    assert installed >= IDS
+    assert not IDS.intersection(PluginRegistry.with_core().plugin_ids)
+    return PluginRegistry.with_core(
+        allowed_external_ids=IDS, trusted_distributions={"chooong.datamorph-specialized": "0.1.0"}
+    )
 
 
 def test_installed_wheel_needs_host_and_batch_opt_in(
     tmp_path: Path, specialized: PluginRegistry
 ) -> None:
     pl.DataFrame({"value": ["DE136695976"]}).write_parquet(tmp_path / "source.parquet")
-    step = Step(id="vat", plugin=_TAX, inputs={"value": "value"}, output="value")
-    config = _config(tmp_path, [step], batch=True)
+    step = Step(id="vat", plugin=TAX, inputs={"value": "value"}, output="value")
+    config = make_config(tmp_path, [step], batch=True)
     with pytest.raises(StepValidationError, match="unknown plugin"):
         Pipeline(config).compile()
-    partial = PluginRegistry.with_core(allowed_external_ids={_GEOJSON})
-    assert _IDS.intersection(partial.plugin_ids) == {_GEOJSON}
+    partial = PluginRegistry.with_core(
+        allowed_external_ids={GEOJSON},
+        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+    )
+    assert IDS.intersection(partial.plugin_ids) == {GEOJSON}
     with pytest.raises(StepValidationError, match="allow_python_batch"):
-        Pipeline(_config(tmp_path, [step]), specialized).compile()
+        Pipeline(make_config(tmp_path, [step]), specialized).compile()
 
 
 def test_vat_canonical_prefixes_and_redacted_diagnostics(
@@ -123,8 +128,8 @@ def test_vat_canonical_prefixes_and_redacted_diagnostics(
     bad_checksum = ["DE136695977"]
     source = pl.DataFrame({"value": [*valid, *malformed, *unknown, *bad_checksum, None]})
     source.write_parquet(tmp_path / "source.parquet")
-    step = Step(id="vat", plugin=_TAX, inputs={"value": "value"}, output="value")
-    report = Pipeline(_config(tmp_path, [step], batch=True), specialized).compile().run()
+    step = Step(id="vat", plugin=TAX, inputs={"value": "value"}, output="value")
+    report = Pipeline(make_config(tmp_path, [step], batch=True), specialized).compile().run()
     assert pl.read_parquet(report.output_file)["value"].to_list() == [*valid, None]
     assert report.error_counts_by_code == {
         "VAT_FORMAT_INVALID": len(malformed),
@@ -146,9 +151,9 @@ def test_geo_validation_distinguishes_axis_errors_and_preserves_nulls(
             "lat": [52.0, 90.0, -90.0, 91.0, float("inf"), 0.0, 35.0, float("nan")],
         }
     ).write_parquet(tmp_path / "source.parquet")
-    valid = Step(id="coords", plugin=_COORDINATES, inputs=_POINT, output="point")
-    render = Step(id="json", plugin=_GEOJSON, inputs=_POINT, output="geojson")
-    report = Pipeline(_config(tmp_path, [valid, render]), specialized).compile().run()
+    valid = Step(id="coords", plugin=COORDINATES, inputs=POINT, output="point")
+    render = Step(id="json", plugin=GEOJSON, inputs=POINT, output="geojson")
+    report = Pipeline(make_config(tmp_path, [valid, render]), specialized).compile().run()
     result = pl.read_parquet(report.output_file)
     assert result.schema["point"] == pl.Struct(
         {"longitude": pl.Float64(), "latitude": pl.Float64()}
@@ -196,15 +201,15 @@ def test_haversine_reference_angles_and_invalid_inputs(
         (0.0, 0.0, 0.0, 91.0),
         (0.0, 0.0, None, 2.0),
     ]
-    pl.DataFrame(positions, schema=list(_PAIRS), orient="row").write_parquet(
+    pl.DataFrame(positions, schema=list(PAIRS), orient="row").write_parquet(
         tmp_path / "source.parquet"
     )
-    step = Step(id="dist", plugin=_DISTANCE, inputs=_PAIRS, output="metres")
-    report = Pipeline(_config(tmp_path, [step]), specialized).compile().run()
+    step = Step(id="dist", plugin=DISTANCE, inputs=PAIRS, output="metres")
+    report = Pipeline(make_config(tmp_path, [step]), specialized).compile().run()
     actual = pl.read_parquet(report.output_file)["metres"].to_list()
     degrees = [0.0, 1e-8, 0.2, 0.0, 0.0, 180.0, 179.999999, 90.0]
     assert actual[:-1] == pytest.approx(
-        [math.radians(delta) * _RADIUS for delta in degrees], abs=1e-7, rel=0
+        [math.radians(delta) * RADIUS for delta in degrees], abs=1e-7, rel=0
     )
     assert actual[-1] is None
     assert report.error_counts_by_code == {"GEO_COORDINATE_OUT_OF_RANGE": 1}
@@ -214,12 +219,12 @@ def test_geojson_handles_its_own_validation_and_compile_rejects_wrong_dtype(
     tmp_path: Path, specialized: PluginRegistry
 ) -> None:
     source = tmp_path / "source.parquet"
-    step = Step(id="point", plugin=_GEOJSON, inputs=_POINT, output="point")
+    step = Step(id="point", plugin=GEOJSON, inputs=POINT, output="point")
     pl.DataFrame({"lon": [13.0], "lat": [52]}).write_parquet(source)
     with pytest.raises(StepValidationError, match="requires Float64"):
-        Pipeline(_config(tmp_path, [step]), specialized).compile()
+        Pipeline(make_config(tmp_path, [step]), specialized).compile()
     pl.DataFrame({"lon": [30.0, 30.0], "lat": [100.0, 50.0]}).write_parquet(source)
-    report = Pipeline(_config(tmp_path, [step]), specialized).compile().run()
+    report = Pipeline(make_config(tmp_path, [step]), specialized).compile().run()
     assert report.error_counts_by_code == {"GEO_COORDINATE_OUT_OF_RANGE": 1}
     (point,) = pl.read_parquet(report.output_file)["point"].to_list()
     assert json.loads(point) == {"type": "Point", "coordinates": [30.0, 50.0]}
@@ -228,13 +233,13 @@ def test_geojson_handles_its_own_validation_and_compile_rejects_wrong_dtype(
 def test_edifact_struct_escapes_una_and_batch_invariance(
     tmp_path: Path, specialized: PluginRegistry
 ) -> None:
-    messages = [_ORDER, _ORDER_CUSTOM_UNA, None, _ORDER.replace("96A", "01B")] * 40
+    messages = [ORDER, ORDER_CUSTOM_UNA, None, ORDER.replace("96A", "01B")] * 40
     pl.DataFrame({"message": messages}).write_parquet(
         tmp_path / "source.parquet", row_group_size=145
     )
     outputs = []
     for batch_size in (1, 200):
-        config = _config(tmp_path, [_orders()], batch=True, batch_size=batch_size)
+        config = make_config(tmp_path, [orders()], batch=True, batch_size=batch_size)
         report = Pipeline(config, specialized).compile().run()
         assert report.error_counts_by_code == {"EDI_PROFILE_UNSUPPORTED": 40}
         assert report.error_file is not None
@@ -296,26 +301,26 @@ def test_edifact_rejects_malformed_and_unsupported_documents(
 ) -> None:
     cases = [
         ("", "EDI_SYNTAX_INVALID"),
-        (_ORDER[:-1], "EDI_SYNTAX_INVALID"),
-        (_ORDER + "?", "EDI_SYNTAX_INVALID"),
-        (_ORDER.replace("PO?+", "PO?X"), "EDI_SYNTAX_INVALID"),
-        (_ORDER.replace("PO?+", "POñ"), "EDI_SYNTAX_INVALID"),
-        (_ORDER.replace("UNT+10+42", "UNT+9+42"), "EDI_SYNTAX_INVALID"),
-        (_ORDER.replace("UNT+10+42", "UNT+10+43"), "EDI_SYNTAX_INVALID"),
-        (_ORDER + _ORDER, "EDI_SYNTAX_INVALID"),
-        (_ORDER.replace("96A", "01B"), "EDI_PROFILE_UNSUPPORTED"),
-        (_ORDER.replace("DTM+", "NAD+"), "EDI_PROFILE_UNSUPPORTED"),
-        (_ORDER.replace("20240229", "20260229"), "EDI_SEGMENT_INVALID"),
-        (_ORDER.replace("LIN+2", "LIN+1"), "EDI_SEGMENT_INVALID"),
-        (_ORDER.replace("QTY+21:4", "QTY+21:4.0001"), "EDI_SEGMENT_INVALID"),
-        (_ORDER_CUSTOM_UNA.replace("2,125", "2.125"), "EDI_SEGMENT_INVALID"),
-        (_ORDER.replace("CNT+2:2", "CNT+2:3"), "EDI_SEGMENT_INVALID"),
-        (_ORDER.replace("DTM+137:20240229:102'\r\n", ""), "EDI_SEGMENT_INVALID"),
+        (ORDER[:-1], "EDI_SYNTAX_INVALID"),
+        (ORDER + "?", "EDI_SYNTAX_INVALID"),
+        (ORDER.replace("PO?+", "PO?X"), "EDI_SYNTAX_INVALID"),
+        (ORDER.replace("PO?+", "POñ"), "EDI_SYNTAX_INVALID"),
+        (ORDER.replace("UNT+10+42", "UNT+9+42"), "EDI_SYNTAX_INVALID"),
+        (ORDER.replace("UNT+10+42", "UNT+10+43"), "EDI_SYNTAX_INVALID"),
+        (ORDER + ORDER, "EDI_SYNTAX_INVALID"),
+        (ORDER.replace("96A", "01B"), "EDI_PROFILE_UNSUPPORTED"),
+        (ORDER.replace("DTM+", "NAD+"), "EDI_PROFILE_UNSUPPORTED"),
+        (ORDER.replace("20240229", "20260229"), "EDI_SEGMENT_INVALID"),
+        (ORDER.replace("LIN+2", "LIN+1"), "EDI_SEGMENT_INVALID"),
+        (ORDER.replace("QTY+21:4", "QTY+21:4.0001"), "EDI_SEGMENT_INVALID"),
+        (ORDER_CUSTOM_UNA.replace("2,125", "2.125"), "EDI_SEGMENT_INVALID"),
+        (ORDER.replace("CNT+2:2", "CNT+2:3"), "EDI_SEGMENT_INVALID"),
+        (ORDER.replace("DTM+137:20240229:102'\r\n", ""), "EDI_SEGMENT_INVALID"),
     ]
     pl.DataFrame({"message": [message for message, _ in cases]}).write_parquet(
         tmp_path / "source.parquet"
     )
-    report = Pipeline(_config(tmp_path, [_orders()], batch=True), specialized).compile().run()
+    report = Pipeline(make_config(tmp_path, [orders()], batch=True), specialized).compile().run()
     assert report.output_rows == 0
     assert report.rejected_rows == len(cases)
     assert report.error_file is not None
@@ -328,18 +333,20 @@ def test_edifact_rejects_malformed_and_unsupported_documents(
 def test_edifact_limits_count_utf8_bytes_and_abort_preserves_output(
     tmp_path: Path, specialized: PluginRegistry
 ) -> None:
-    allowed_bytes = max(len(_ORDER), len(_ORDER_CUSTOM_UNA))
+    allowed_bytes = max(len(ORDER), len(ORDER_CUSTOM_UNA))
     pl.DataFrame(
-        {"message": [_ORDER_CUSTOM_UNA, _ORDER, "é" * (allowed_bytes // 2 + 1)]}
+        {"message": [ORDER_CUSTOM_UNA, ORDER, "é" * (allowed_bytes // 2 + 1)]}
     ).write_parquet(tmp_path / "source.parquet")
-    step = _orders(max_lines=1, max_message_bytes=allowed_bytes)
-    report = Pipeline(_config(tmp_path, [step], batch=True), specialized).compile().run()
+    step = orders(max_lines=1, max_message_bytes=allowed_bytes)
+    report = Pipeline(make_config(tmp_path, [step], batch=True), specialized).compile().run()
     assert report.error_counts_by_code == {"EDI_LIMIT_EXCEEDED": 2}
     assert report.output_rows == 1
     original = report.output_file.read_bytes()
     with pytest.raises(PipelineAbort, match="EDI_LIMIT_EXCEEDED"):
-        Pipeline(_config(tmp_path, [step], batch=True, reject=False), specialized).compile().run()
+        Pipeline(
+            make_config(tmp_path, [step], batch=True, reject=False), specialized
+        ).compile().run()
     assert report.output_file.read_bytes() == original
     invalid = step.model_copy(update={"params": {"profile": "invalid"}})
     with pytest.raises(StepValidationError, match="profile"):
-        Pipeline(_config(tmp_path, [invalid], batch=True), specialized).compile()
+        Pipeline(make_config(tmp_path, [invalid], batch=True), specialized).compile()

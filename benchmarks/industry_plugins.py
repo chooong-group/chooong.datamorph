@@ -12,25 +12,25 @@ from typing import Final
 
 import polars as pl
 
-from benchmarks.parquet_engine import _CGROUP, _bytes_or_none, _sample_staging
+from benchmarks.parquet_engine import CGROUP, bytes_or_none, sample_staging
 from chooong.datamorph import Pipeline, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step
 
-_DATE: Final = date(2026, 12, 12)
-_QUANTITY: Final = Decimal("2.125")
-_XML_PROFILE: Final = "ubl_order_2_1"
-_MAX_LINES: Final = 64
-_MIN_INTERVAL: Final = 2
+DATE: Final = date(2026, 12, 12)
+QUANTITY: Final = Decimal("2.125")
+XML_PROFILE: Final = "ubl_order_2_1"
+MAX_LINES: Final = 64
+MIN_INTERVAL: Final = 2
 
 
-class _Format(StrEnum):
+class Format(StrEnum):
     XML = "xml"
     EDIFACT = "edifact"
 
 
 @dataclass(frozen=True, slots=True)
-class _Case:
-    format: _Format
+class Case:
+    format: Format
     rows: int
     lines: int
     invalid_every: int
@@ -38,7 +38,7 @@ class _Case:
 
     @property
     def error(self) -> str:
-        return "XML_SYNTAX_INVALID" if self.format is _Format.XML else "EDI_SYNTAX_INVALID"
+        return "XML_SYNTAX_INVALID" if self.format is Format.XML else "EDI_SYNTAX_INVALID"
 
     @property
     def rejected(self) -> int:
@@ -46,21 +46,21 @@ class _Case:
 
 
 @dataclass(frozen=True, slots=True)
-class _Document:
+class Document:
     before_id: str
     after_id: str
     invalid: str
 
 
-def _document(case: _Case) -> _Document:
-    if case.format is _Format.EDIFACT:
+def document(case: Case) -> Document:
+    if case.format is Format.EDIFACT:
         lines = "".join(
             f"LIN+{number}++SKU-{number}:SA'QTY+21:2.125:PCE'"
             for number in range(1, case.lines + 1)
         )
         start = "UNH+42+ORDERS:D:96A:UN'BGM+220+PO-"
         end = f"+9'DTM+137:20261212:102'{lines}UNS+S'UNT+{5 + 2 * case.lines}+42'"
-        return _Document(start, end, "INVALID")
+        return Document(start, end, "INVALID")
     lines = "".join(
         f"<cac:OrderLine><cac:LineItem><cbc:ID>{number}</cbc:ID>"
         '<cbc:Quantity unitCode="PCE">2.125</cbc:Quantity>'
@@ -75,14 +75,14 @@ def _document(case: _Case) -> _Document:
         "<cbc:UBLVersionID>2.1</cbc:UBLVersionID><cbc:ID>PO-"
     )
     end = (
-        f"</cbc:ID><cbc:IssueDate>{_DATE}</cbc:IssueDate>"
+        f"</cbc:ID><cbc:IssueDate>{DATE}</cbc:IssueDate>"
         f"<cac:BuyerCustomerParty/><cac:SellerSupplierParty/>{lines}</Order>"
     )
-    return _Document(start, end, "<Order")
+    return Document(start, end, "<Order")
 
 
-def _generate(path: Path, case: _Case) -> None:
-    doc = _document(case)
+def generate_input(path: Path, case: Case) -> None:
+    doc = document(case)
     index = pl.col("id")
     (
         pl.LazyFrame()
@@ -97,8 +97,8 @@ def _generate(path: Path, case: _Case) -> None:
     )
 
 
-def _steps(format: _Format) -> list[Step]:
-    if format is _Format.EDIFACT:
+def steps(format: Format) -> list[Step]:
+    if format is Format.EDIFACT:
         return [
             Step(
                 id="parse",
@@ -114,19 +114,19 @@ def _steps(format: _Format) -> list[Step]:
             plugin="industry.xml.validate",
             inputs={"document": "document"},
             output="document",
-            params={"profile": _XML_PROFILE},
+            params={"profile": XML_PROFILE},
         ),
         Step(
             id="extract",
             plugin="industry.xml.extract",
             inputs={"document": "document"},
             output="order",
-            params={"profile": _XML_PROFILE},
+            params={"profile": XML_PROFILE},
         ),
     ]
 
 
-def _config(directory: Path, source: Path, case: _Case, diagnostic_sink: bool) -> PipelineConfig:
+def make_config(directory: Path, source: Path, case: Case, diagnostic_sink: bool) -> PipelineConfig:
     errors: dict[str, object] = {"action": "reject_row"}
     if diagnostic_sink:
         errors["sink"] = {"format": "parquet", "path": directory / "issues.parquet"}
@@ -135,20 +135,20 @@ def _config(directory: Path, source: Path, case: _Case, diagnostic_sink: bool) -
             "schema_version": 1,
             "source": {"format": "parquet", "path": source},
             "sink": {"format": "parquet", "path": directory / "output.parquet"},
-            "steps": _steps(case.format),
+            "steps": steps(case.format),
             "error_handling": errors,
             "execution": {"allow_python_batch": True, "python_batch_size": case.batch_size},
         }
     )
 
 
-def _verify_rows(output: Path, case: _Case) -> None:
+def verify_rows(output: Path, case: Case) -> None:
     index, order = pl.col("id"), pl.col("order")
     lines = order.struct.field("lines")
-    xml = case.format is _Format.XML
+    xml = case.format is Format.XML
     line = pl.element()
     model = (
-        (line.struct.field("quantity") == _QUANTITY)
+        (line.struct.field("quantity") == QUANTITY)
         & (line.struct.field("unit") == "PCE")
         & (
             line.struct.field("seller_item_id" if xml else "item_code")
@@ -163,7 +163,7 @@ def _verify_rows(output: Path, case: _Case) -> None:
             order.struct.field("order_id" if xml else "order_number")
             == pl.concat_str(pl.lit("PO-"), index)
         )
-        & (order.struct.field("issue_date" if xml else "order_date") == _DATE)
+        & (order.struct.field("issue_date" if xml else "order_date") == DATE)
         & (lines.list.len() == case.lines)
         & lines.list.eval(model.fill_null(False)).list.all()
     )
@@ -176,7 +176,7 @@ def _verify_rows(output: Path, case: _Case) -> None:
         raise ValueError("Industry output disagrees with the generated document model")
 
 
-def _verify_diagnostics(errors: Path, case: _Case) -> None:
+def verify_diagnostics(errors: Path, case: Case) -> None:
     index = pl.col("record_index")
     matches = (
         index.is_between(0, case.rows - 1)
@@ -193,18 +193,25 @@ def _verify_diagnostics(errors: Path, case: _Case) -> None:
         raise ValueError("Unexpected Industry diagnostic codes or original positions")
 
 
-def _measure(directory: Path, source: Path, case: _Case, diagnostics: bool) -> None:
-    limit = _bytes_or_none(_CGROUP / "memory.max")
-    if limit is None or _bytes_or_none(_CGROUP / "memory.swap.max") != 0:
+def measure_run(directory: Path, source: Path, case: Case, diagnostics: bool) -> None:
+    limit = bytes_or_none(CGROUP / "memory.max")
+    if limit is None or bytes_or_none(CGROUP / "memory.swap.max") != 0:
         raise ValueError("Measurement requires a fixed cgroup memory.max with swap disabled")
-    config = _config(directory, source, case, diagnostics)
-    registry = PluginRegistry.with_core(allowed_external_ids={step.plugin for step in config.steps})
+    config = make_config(directory, source, case, diagnostics)
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={step.plugin for step in config.steps},
+        trusted_distributions={
+            "chooong.datamorph-insurance": "0.1.0",
+            "chooong.datamorph-automotive": "0.1.0",
+            "chooong.datamorph-electronics": "0.1.0",
+        },
+    )
     errors = None if config.error_handling.sink is None else config.error_handling.sink.path
-    with _sample_staging(config.sink.path, errors, enabled=True) as staged:
+    with sample_staging(config.sink.path, errors, enabled=True) as staged:
         started = perf_counter()
         report = Pipeline(config, registry=registry).compile().run()
         elapsed = perf_counter() - started
-    peak = _bytes_or_none(_CGROUP / "memory.peak")
+    peak = bytes_or_none(CGROUP / "memory.peak")
     if (
         report.input_rows != case.rows
         or report.rejected_rows != case.rejected
@@ -212,9 +219,9 @@ def _measure(directory: Path, source: Path, case: _Case, diagnostics: bool) -> N
         or report.error_counts_by_code != {case.error: case.rejected}
     ):
         raise ValueError(f"Unexpected Industry execution counts: {report.error_counts_by_code}")
-    _verify_rows(report.output_file, case)
+    verify_rows(report.output_file, case)
     if report.error_file is not None:
-        _verify_diagnostics(report.error_file, case)
+        verify_diagnostics(report.error_file, case)
     utf8_bytes = (
         pl.scan_parquet(source)
         .select(pl.col("document").str.len_bytes().cast(pl.UInt64).sum())
@@ -245,7 +252,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("generate", "measure"))
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--format", type=_Format, required=True)
+    parser.add_argument("--format", type=Format, required=True)
     parser.add_argument("--rows", type=int, required=True)
     parser.add_argument("--lines", type=int, default=1)
     parser.add_argument("--invalid-every", type=int, default=997)
@@ -253,15 +260,15 @@ def main() -> None:
     parser.add_argument("--diagnostics", action="store_true")
     parser.add_argument("--input", type=Path)
     args = parser.parse_args()
-    if args.rows < 1 or args.invalid_every < _MIN_INTERVAL or not 1 <= args.lines <= _MAX_LINES:
+    if args.rows < 1 or args.invalid_every < MIN_INTERVAL or not 1 <= args.lines <= MAX_LINES:
         parser.error("Require positive rows, at least two rows per error, and 1 to 64 order lines")
-    case = _Case(args.format, args.rows, args.lines, args.invalid_every, args.batch_size)
+    case = Case(args.format, args.rows, args.lines, args.invalid_every, args.batch_size)
     args.directory.mkdir(parents=True, exist_ok=True)
     path = args.input if args.input is not None else args.directory / "input.parquet"
     if args.action == "generate":
-        _generate(path, case)
+        generate_input(path, case)
     else:
-        _measure(args.directory, path, case, args.diagnostics)
+        measure_run(args.directory, path, case, args.diagnostics)
 
 
 if __name__ == "__main__":

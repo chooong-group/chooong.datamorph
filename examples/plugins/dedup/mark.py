@@ -24,7 +24,7 @@ def main() -> None:
         config = PipelineConfig.model_validate(
             {
                 "schema_version": 1,
-                "source": {"format": "parquet", "path": input_file},
+                "source": {"format": "parquet", "path": input_file, "max_rows": source.height},
                 "steps": [step],
                 "sink": {"format": "parquet", "path": root / "output.parquet"},
             }

@@ -12,7 +12,6 @@ from typing import Annotated, Final, Self
 import polars as pl
 from pydantic import Field, field_validator, model_validator
 
-from chooong.datamorph.core.plugin_api import _PluginBindingError
 from chooong.datamorph.plugins import (
     BatchInput,
     BatchIssue,
@@ -22,23 +21,24 @@ from chooong.datamorph.plugins import (
     InputDType,
     IssueRule,
     PluginBackend,
+    PluginBindingError,
     PythonBatchPlugin,
 )
-from chooong.datamorph.plugins.common import _check_pattern, _IsoDate, _manifest, _Params
+from chooong.datamorph.plugins.authoring import IsoDate, Params, check_pattern, expression_manifest
 
-_POLICY: Final = "policy_id"
-_INSURER: Final = "insurer_id"
-_START: Final = "valid_from"
-_END: Final = "valid_until"
-_WHEN: Final = "reference_date"
-_EVENT: Final = "event_date"
-_REPORTED: Final = "reported_on"
-_MAX_ENTRIES: Final = 16_384
-_IDENTIFIER = Annotated[str, Field(pattern=r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\z")]
-_RAW_ID = Annotated[str, Field(min_length=1, max_length=256)]
+POLICY: Final = "policy_id"
+INSURER: Final = "insurer_id"
+START: Final = "valid_from"
+END: Final = "valid_until"
+WHEN: Final = "reference_date"
+EVENT: Final = "event_date"
+REPORTED: Final = "reported_on"
+MAX_ENTRIES: Final = 16_384
+IDENTIFIER = Annotated[str, Field(pattern=r"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\z")]
+RAW_ID = Annotated[str, Field(min_length=1, max_length=256)]
 
 
-class _Code(StrEnum):
+class CurrencyCode(StrEnum):
     ID_INVALID = "POLICY_ID_INVALID"
     START_MISSING = "POLICY_PERIOD_START_MISSING"
     PERIOD_INVALID = "POLICY_PERIOD_INVALID"
@@ -49,15 +49,15 @@ class _Code(StrEnum):
     REPORTED_EARLY = "CLAIM_REPORTED_BEFORE_EVENT"
 
 
-class _IdProfile(_Params):
-    insurer_id: _IDENTIFIER
-    version: _IDENTIFIER
+class IdProfile(Params):
+    insurer_id: IDENTIFIER
+    version: IDENTIFIER
     trim: bool = False
     uppercase: bool = False
     remove_hyphens: bool = False
-    prefix: _IDENTIFIER | None = None
+    prefix: IDENTIFIER | None = None
     pattern: Annotated[str, Field(min_length=1, max_length=128)] | None = None
-    reference_ids: Annotated[list[_RAW_ID], Field(max_length=_MAX_ENTRIES)] = Field(
+    reference_ids: Annotated[list[RAW_ID], Field(max_length=MAX_ENTRIES)] = Field(
         default_factory=list
     )
 
@@ -68,22 +68,22 @@ class _IdProfile(_Params):
             return None
         full = rf"\A(?:{pattern})\z"
         try:
-            _check_pattern(full)
-        except _PluginBindingError:
+            check_pattern(full)
+        except PluginBindingError:
             raise ValueError("The insurer profile contains an invalid regex") from None
         return full
 
 
-class _IdParams(_Params):
-    profile: _IdProfile
+class IdParams(Params):
+    profile: IdProfile
 
     @model_validator(mode="after")
     def check_reference_ids(self) -> Self:
         raw = sorted(set(self.profile.reference_ids))
         if raw:
             normalized = (
-                pl.DataFrame({_POLICY: raw})
-                .select(_canonical_id(pl.col(_POLICY), self.profile))
+                pl.DataFrame({POLICY: raw})
+                .select(canonical_id(pl.col(POLICY), self.profile))
                 .to_series()
             )
             if normalized.null_count():
@@ -93,7 +93,7 @@ class _IdParams(_Params):
         return self
 
 
-def _canonical_id(value: pl.Expr, profile: _IdProfile) -> pl.Expr:
+def canonical_id(value: pl.Expr, profile: IdProfile) -> pl.Expr:
     normalized = value.str.strip_chars(" \t\r\n") if profile.trim else value
     # Verify ASCII before changing case and before removing optional separators.
     raw_ok = normalized.str.contains(r"\A[A-Za-z0-9._/-]{1,256}\z")
@@ -110,15 +110,15 @@ def _canonical_id(value: pl.Expr, profile: _IdProfile) -> pl.Expr:
     return pl.when(raw_ok & shape_ok).then(normalized)
 
 
-def _normalize(inputs: Mapping[str, pl.Expr], params: _IdParams) -> ExpressionResult:
-    source = inputs[_POLICY]
-    result = _canonical_id(source, params.profile)
+def normalize(inputs: Mapping[str, pl.Expr], params: IdParams) -> ExpressionResult:
+    source = inputs[POLICY]
+    result = canonical_id(source, params.profile)
     return ExpressionResult(
         result,
         (
             IssueRule(
                 source.is_not_null() & result.is_null(),
-                _Code.ID_INVALID,
+                CurrencyCode.ID_INVALID,
                 "Policy ID does not match the insurer profile",
                 source.meta.output_name(),
             ),
@@ -126,16 +126,16 @@ def _normalize(inputs: Mapping[str, pl.Expr], params: _IdParams) -> ExpressionRe
     )
 
 
-class _EndConvention(_Params):
+class EndConvention(Params):
     end_inclusive: bool
 
 
-class _PeriodParams(_EndConvention):
+class PeriodParams(EndConvention):
     allow_open_end: bool
 
 
-def _period(inputs: Mapping[str, pl.Expr], params: _PeriodParams) -> ExpressionResult:
-    start, end = inputs[_START], inputs[_END]
+def period(inputs: Mapping[str, pl.Expr], params: PeriodParams) -> ExpressionResult:
+    start, end = inputs[START], inputs[END]
     missing_start = start.is_null()
     invalid = ((end < start) if params.end_inclusive else (end <= start)).fill_null(False)
     missing_end = end.is_null() & pl.lit(not params.allow_open_end)
@@ -144,19 +144,19 @@ def _period(inputs: Mapping[str, pl.Expr], params: _PeriodParams) -> ExpressionR
         (
             IssueRule(
                 missing_start,
-                _Code.START_MISSING,
+                CurrencyCode.START_MISSING,
                 "The policy start date is required",
                 start.meta.output_name(),
             ),
             IssueRule(
                 invalid,
-                _Code.PERIOD_INVALID,
+                CurrencyCode.PERIOD_INVALID,
                 "The policy period is reversed or empty",
                 end.meta.output_name(),
             ),
             IssueRule(
                 missing_end,
-                _Code.END_MISSING,
+                CurrencyCode.END_MISSING,
                 "The policy end date is required by the profile",
                 end.meta.output_name(),
             ),
@@ -164,29 +164,29 @@ def _period(inputs: Mapping[str, pl.Expr], params: _PeriodParams) -> ExpressionR
     )
 
 
-class _Revision(_Params):
-    insurer_id: _IDENTIFIER
-    policy_id: _IDENTIFIER
-    policy_key: _IDENTIFIER
-    revision: _IDENTIFIER
-    valid_from: _IsoDate
-    valid_until: _IsoDate | None = None
+class Revision(Params):
+    insurer_id: IDENTIFIER
+    policy_id: IDENTIFIER
+    policy_key: IDENTIFIER
+    revision: IDENTIFIER
+    valid_from: IsoDate
+    valid_until: IsoDate | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class _History:
+class History:
     starts: tuple[date, ...]
-    revisions: tuple[_Revision, ...]
+    revisions: tuple[Revision, ...]
 
 
-class _Snapshot(_Params):
+class Snapshot(Params):
     source: Annotated[str, Field(max_length=128, pattern=r"\S")]
-    version: _IDENTIFIER
-    entries: Annotated[list[_Revision], Field(max_length=_MAX_ENTRIES)]
+    version: IDENTIFIER
+    entries: Annotated[list[Revision], Field(max_length=MAX_ENTRIES)]
 
 
-class _LookupParams(_EndConvention):
-    snapshot: _Snapshot
+class LookupParams(EndConvention):
+    snapshot: Snapshot
 
     @model_validator(mode="after")
     def check_history(self) -> Self:
@@ -195,18 +195,18 @@ class _LookupParams(_EndConvention):
         return self
 
     @cached_property
-    def histories(self) -> Mapping[tuple[str, str], _History]:
-        grouped: dict[tuple[str, str], list[_Revision]] = {}
+    def histories(self) -> Mapping[tuple[str, str], History]:
+        grouped: dict[tuple[str, str], list[Revision]] = {}
         for entry in self.snapshot.entries:
             grouped.setdefault((entry.insurer_id, entry.policy_id), []).append(entry)
-        result: dict[tuple[str, str], _History] = {}
+        result: dict[tuple[str, str], History] = {}
         for key, entries in grouped.items():
             entries.sort(key=lambda entry: entry.valid_from)
             self.check_revisions(entries)
-            result[key] = _History(tuple(e.valid_from for e in entries), tuple(entries))
+            result[key] = History(tuple(e.valid_from for e in entries), tuple(entries))
         return MappingProxyType(result)
 
-    def check_revisions(self, entries: list[_Revision]) -> None:
+    def check_revisions(self, entries: list[Revision]) -> None:
         for entry in entries:
             end = entry.valid_until
             if end is not None and (
@@ -221,7 +221,7 @@ class _LookupParams(_EndConvention):
 
 
 @dataclass(frozen=True, slots=True)
-class _Selection:
+class Selection:
     policy_key: str
     revision: str
     valid_from: date
@@ -229,62 +229,62 @@ class _Selection:
     snapshot_version: str
 
 
-_SELECTION_DTYPE: Final = pl.Struct(
+SELECTION_DTYPE: Final = pl.Struct(
     {
         "policy_key": pl.String(),
         "revision": pl.String(),
-        _START: pl.Date(),
-        _END: pl.Date(),
+        START: pl.Date(),
+        END: pl.Date(),
         "snapshot_version": pl.String(),
     }
 )
-_LOOKUP_ISSUES: Final = (
-    BatchIssue(_Code.UNKNOWN, "Policy and insurer are absent from the snapshot"),
-    BatchIssue(_Code.REVISION_MISSING, "No policy revision covers the reference date"),
+LOOKUP_ISSUES: Final = (
+    BatchIssue(CurrencyCode.UNKNOWN, "Policy and insurer are absent from the snapshot"),
+    BatchIssue(CurrencyCode.REVISION_MISSING, "No policy revision covers the reference date"),
 )
 
 
-def _lookup_one(
-    insurer: str | None, policy: str | None, when: date | None, params: _LookupParams
-) -> _Selection | _Code | None:
+def lookup_one(
+    insurer: str | None, policy: str | None, when: date | None, params: LookupParams
+) -> Selection | CurrencyCode | None:
     if insurer is None or policy is None or when is None:
         return None
     history = params.histories.get((insurer, policy))
     if history is None:
-        return _Code.UNKNOWN
+        return CurrencyCode.UNKNOWN
     index = bisect_right(history.starts, when) - 1
     if index < 0:
-        return _Code.REVISION_MISSING
+        return CurrencyCode.REVISION_MISSING
     revision = history.revisions[index]
     end = revision.valid_until
     if end is not None and (when > end or (when == end and not params.end_inclusive)):
-        return _Code.REVISION_MISSING
-    return _Selection(
+        return CurrencyCode.REVISION_MISSING
+    return Selection(
         revision.policy_key, revision.revision, revision.valid_from, end, params.snapshot.version
     )
 
 
-def _lookup(batch: BatchInput, params: _LookupParams) -> BatchResult:
+def lookup(batch: BatchInput, params: LookupParams) -> BatchResult:
     rows: list[dict[str, object] | None] = []
-    failures: list[_Code | None] = []
+    failures: list[CurrencyCode | None] = []
     for insurer, policy, when in zip(
-        batch.frame[_INSURER], batch.frame[_POLICY], batch.frame[_WHEN], strict=True
+        batch.frame[INSURER], batch.frame[POLICY], batch.frame[WHEN], strict=True
     ):
-        result = _lookup_one(insurer, policy, when, params)
-        rows.append(asdict(result) if isinstance(result, _Selection) else None)
-        failures.append(result if isinstance(result, _Code) else None)
+        result = lookup_one(insurer, policy, when, params)
+        rows.append(asdict(result) if isinstance(result, Selection) else None)
+        failures.append(result if isinstance(result, CurrencyCode) else None)
     return BatchResult(
         batch.row_ids,
-        pl.Series(rows, dtype=_SELECTION_DTYPE),
+        pl.Series(rows, dtype=SELECTION_DTYPE),
         tuple(
             pl.Series([code == issue.code for code in failures], dtype=pl.Boolean())
-            for issue in _LOOKUP_ISSUES
+            for issue in LOOKUP_ISSUES
         ),
     )
 
 
-def _claim(inputs: Mapping[str, pl.Expr], params: _EndConvention) -> ExpressionResult:
-    event, reported, start, end = (inputs[role] for role in (_EVENT, _REPORTED, _START, _END))
+def claim(inputs: Mapping[str, pl.Expr], params: EndConvention) -> ExpressionResult:
+    event, reported, start, end = (inputs[role] for role in (EVENT, REPORTED, START, END))
     before = (event < start).fill_null(False)
     after = ((event > end) if params.end_inclusive else (event >= end)).fill_null(False)
     early = (reported < event).fill_null(False)
@@ -293,13 +293,13 @@ def _claim(inputs: Mapping[str, pl.Expr], params: _EndConvention) -> ExpressionR
         (
             IssueRule(
                 before | after,
-                _Code.EVENT_OUTSIDE,
+                CurrencyCode.EVENT_OUTSIDE,
                 "The event date is outside the policy period",
                 event.meta.output_name(),
             ),
             IssueRule(
                 early,
-                _Code.REPORTED_EARLY,
+                CurrencyCode.REPORTED_EARLY,
                 "The claim report predates the event",
                 reported.meta.output_name(),
             ),
@@ -308,52 +308,52 @@ def _claim(inputs: Mapping[str, pl.Expr], params: _EndConvention) -> ExpressionR
 
 
 NORMALIZE_ID = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "insurance.policy.id.normalize",
-        _IdParams,
-        input_roles=(_POLICY,),
-        input_dtypes=(InputDType(_POLICY, pl.String()),),
+        IdParams,
+        input_roles=(POLICY,),
+        input_dtypes=(InputDType(POLICY, pl.String()),),
         emits_issues=True,
     ),
-    _normalize,
+    normalize,
 )
 VALIDATE_PERIOD = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "insurance.policy.period.validate",
-        _PeriodParams,
-        input_roles=(_START, _END),
-        input_dtypes=(InputDType(_START, pl.Date()), InputDType(_END, pl.Date())),
+        PeriodParams,
+        input_roles=(START, END),
+        input_dtypes=(InputDType(START, pl.Date()), InputDType(END, pl.Date())),
         emits_issues=True,
     ),
-    _period,
+    period,
 )
 LOOKUP = PythonBatchPlugin(
     replace(
-        _manifest(
+        expression_manifest(
             "insurance.policy.lookup",
-            _LookupParams,
-            input_roles=(_INSURER, _POLICY, _WHEN),
+            LookupParams,
+            input_roles=(INSURER, POLICY, WHEN),
             input_dtypes=(
-                InputDType(_INSURER, pl.String()),
-                InputDType(_POLICY, pl.String()),
-                InputDType(_WHEN, pl.Date()),
+                InputDType(INSURER, pl.String()),
+                InputDType(POLICY, pl.String()),
+                InputDType(WHEN, pl.Date()),
             ),
             emits_issues=True,
         ),
         backend=PluginBackend.PYTHON_BATCH,
     ),
-    _SELECTION_DTYPE,
-    _lookup,
-    _LOOKUP_ISSUES,
+    SELECTION_DTYPE,
+    lookup,
+    LOOKUP_ISSUES,
 )
-_CLAIM_ROLES: Final = (_EVENT, _REPORTED, _START, _END)
+CLAIM_ROLES: Final = (EVENT, REPORTED, START, END)
 VALIDATE_CLAIM_DATES = ExpressionPlugin(
-    _manifest(
+    expression_manifest(
         "insurance.claim.dates.validate",
-        _EndConvention,
-        input_roles=_CLAIM_ROLES,
-        input_dtypes=tuple(InputDType(role, pl.Date()) for role in _CLAIM_ROLES),
+        EndConvention,
+        input_roles=CLAIM_ROLES,
+        input_dtypes=tuple(InputDType(role, pl.Date()) for role in CLAIM_ROLES),
         emits_issues=True,
     ),
-    _claim,
+    claim,
 )

@@ -9,63 +9,64 @@ from pydantic import Field, FiniteFloat
 from chooong.datamorph.core.plugin_api import (
     ExpressionPlugin,
     ExpressionResult,
-    _PluginBindingError,
-    _SchemaExpressionPlugin,
+    PluginBindingError,
+    SchemaExpressionPlugin,
 )
-from chooong.datamorph.core.schema import _boolean, _string, _timestamp
+from chooong.datamorph.core.schema import boolean, string, timestamp
 from chooong.datamorph.plugins.common import (
-    _STRING_INPUT,
-    _VALUE,
-    _manifest,
-    _Params,
+    STRING_INPUT,
+    VALUE,
+    Params,
+    expression_manifest,
 )
-from chooong.datamorph.plugins.number.literals import _DType, _Number, _number
+from chooong.datamorph.plugins.number.literals import DType, Number, number
 
-type _Literal = _Number | str | bool
+type Literal = Number | str | bool
 
 
-class _FillParams(_Params):
+class FillParams(Params):
     value: str | bool | int | FiniteFloat
 
 
-def _replacement(value: object, dtype: _DType) -> _Literal:
+def replacement_literal(value: object, dtype: DType) -> Literal:
     if dtype.is_numeric():
-        return _number(value, dtype)
+        return number(value, dtype)
     if dtype == pl.String:
-        return _string(value)
+        return string(value)
     if dtype == pl.Boolean:
-        return _boolean(value, csv=False)
+        return boolean(value, csv=False)
     if isinstance(dtype, pl.Datetime) and dtype.time_zone is not None:
-        return _timestamp(value, dtype)
+        return timestamp(value, dtype)
     raise ValueError(f"replacements for {dtype} are unsupported")
 
 
-def _fill_null(
-    inputs: Mapping[str, pl.Expr], params: _FillParams, schema: pl.Schema
+def fill_null(
+    inputs: Mapping[str, pl.Expr], params: FillParams, schema: pl.Schema
 ) -> ExpressionResult:
-    source = inputs[_VALUE]
+    source = inputs[VALUE]
     name = source.meta.output_name()
     dtype = schema[name]
     try:
-        replacement = _replacement(params.value, dtype)
+        replacement = replacement_literal(params.value, dtype)
     except ValueError as exc:
-        raise _PluginBindingError(f"params.value for column {name!r} ({dtype}): {exc}") from exc
+        raise PluginBindingError(f"params.value for column {name!r} ({dtype}): {exc}") from exc
     return ExpressionResult(source.fill_null(pl.lit(replacement, dtype=dtype)))
 
 
-class _NullParams(_Params):
+class NullParams(Params):
     values: Annotated[list[str], Field(min_length=1)]
 
 
-def _normalize_null(inputs: Mapping[str, pl.Expr], params: _NullParams) -> ExpressionResult:
-    source = inputs[_VALUE]
-    markers = pl.Series([_string(value) for value in params.values], dtype=pl.String)
+def normalize_null(inputs: Mapping[str, pl.Expr], params: NullParams) -> ExpressionResult:
+    source = inputs[VALUE]
+    markers = pl.Series([string(value) for value in params.values], dtype=pl.String)
     return ExpressionResult(pl.when(source.is_in(markers.implode())).then(None).otherwise(source))
 
 
 PLUGINS = (
-    _SchemaExpressionPlugin(_manifest("core.fill_null", _FillParams), _fill_null),
+    SchemaExpressionPlugin(expression_manifest("core.fill_null", FillParams), fill_null),
     ExpressionPlugin(
-        _manifest("core.null.normalize", _NullParams, input_dtypes=_STRING_INPUT), _normalize_null
+        expression_manifest("core.null.normalize", NullParams, input_dtypes=STRING_INPUT),
+        normalize_null,
     ),
 )

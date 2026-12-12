@@ -48,7 +48,10 @@ def main() -> None:
                 "execution": {"allow_python_batch": True},
             }
         )
-        registry = PluginRegistry.with_core(allowed_external_ids={plugin})
+        registry = PluginRegistry.with_core(
+            allowed_external_ids={plugin},
+            trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
+        )
         report = Pipeline(config, registry=registry).compile().run()
         print(pl.read_parquet(report.output_file))
         print(errors.read_text(encoding="utf-8"), end="")

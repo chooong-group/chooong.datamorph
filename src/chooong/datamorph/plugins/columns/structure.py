@@ -9,49 +9,49 @@ from pydantic import Field, model_validator
 from chooong.datamorph.core.plugin_api import (
     ExpressionPlugin,
     ExpressionResult,
-    _Identifier,
-    _PluginBindingError,
-    _SchemaExpressionPlugin,
+    Identifier,
+    PluginBindingError,
+    SchemaExpressionPlugin,
 )
-from chooong.datamorph.core.schema import _string
+from chooong.datamorph.core.schema import string
 from chooong.datamorph.plugins.common import (
-    _STRING_INPUT,
-    _VALUE,
-    _manifest,
-    _Params,
+    STRING_INPUT,
+    VALUE,
+    Params,
+    expression_manifest,
 )
 
 
-class _SplitParams(_Params):
+class SplitParams(Params):
     separator: Annotated[str, Field(min_length=1)]
-    fields: Annotated[list[_Identifier], Field(min_length=2, max_length=256)]
+    fields: Annotated[list[Identifier], Field(min_length=2, max_length=256)]
 
     @model_validator(mode="after")
-    def _unique_fields(self) -> Self:
+    def unique_fields(self) -> Self:
         if len(set(self.fields)) != len(self.fields):
             raise ValueError("fields must be unique")
         return self
 
 
-class _FieldParams(_Params):
-    field: _Identifier
+class FieldParams(Params):
+    field: Identifier
 
 
-def _split(inputs: Mapping[str, pl.Expr], params: _SplitParams) -> ExpressionResult:
-    source = inputs[_VALUE]
-    result = source.str.splitn(_string(params.separator), len(params.fields))
+def split(inputs: Mapping[str, pl.Expr], params: SplitParams) -> ExpressionResult:
+    source = inputs[VALUE]
+    result = source.str.splitn(string(params.separator), len(params.fields))
     return ExpressionResult(
         pl.when(source.is_not_null()).then(result.struct.rename_fields(params.fields))
     )
 
 
-def _struct_field(
-    inputs: Mapping[str, pl.Expr], params: _FieldParams, schema: pl.Schema
+def struct_field(
+    inputs: Mapping[str, pl.Expr], params: FieldParams, schema: pl.Schema
 ) -> ExpressionResult:
-    source = inputs[_VALUE]
+    source = inputs[VALUE]
     dtype = schema[source.meta.output_name()]
     if not isinstance(dtype, pl.Struct) or params.field not in dtype.to_schema():
-        raise _PluginBindingError(f"input must be a Struct with field {params.field!r}")
+        raise PluginBindingError(f"input must be a Struct with field {params.field!r}")
     if params.field == "*" or (params.field.startswith("^") and params.field.endswith("$")):
         # Polars expands wildcard fields even after resolving an index.
         names = {field.name: f"field_{index}" for index, field in enumerate(dtype.fields)}
@@ -63,7 +63,7 @@ def _struct_field(
 
 PLUGINS = (
     ExpressionPlugin(
-        _manifest("core.columns.split", _SplitParams, input_dtypes=_STRING_INPUT), _split
+        expression_manifest("core.columns.split", SplitParams, input_dtypes=STRING_INPUT), split
     ),
-    _SchemaExpressionPlugin(_manifest("core.struct.field", _FieldParams), _struct_field),
+    SchemaExpressionPlugin(expression_manifest("core.struct.field", FieldParams), struct_field),
 )

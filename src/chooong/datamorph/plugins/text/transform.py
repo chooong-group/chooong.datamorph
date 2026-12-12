@@ -11,94 +11,103 @@ from pydantic import Field
 from chooong.datamorph.core.plugin_api import (
     ExpressionPlugin,
     ExpressionResult,
-    _PluginBindingError,
-    _SchemaExpressionPlugin,
+    PluginBindingError,
+    SchemaExpressionPlugin,
 )
-from chooong.datamorph.core.schema import _string
+from chooong.datamorph.core.schema import string
 from chooong.datamorph.plugins.common import (
-    _STRING_INPUT,
-    _VALUE,
-    _check_pattern,
-    _ColumnsParams,
-    _manifest,
-    _NoParams,
-    _Params,
-    _PatternParams,
+    STRING_INPUT,
+    VALUE,
+    ColumnsParams,
+    NoParams,
+    Params,
+    PatternParams,
+    check_pattern,
+    expression_manifest,
 )
 
 
-class _ConcatParams(_ColumnsParams):
+class ConcatParams(ColumnsParams):
     separator: str = ""
 
 
-def _strip(inputs: Mapping[str, pl.Expr], params: _NoParams) -> ExpressionResult:
-    return ExpressionResult(inputs[_VALUE].str.strip_chars())
+def strip(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResult:
+    return ExpressionResult(inputs[VALUE].str.strip_chars())
 
 
-def _upper(inputs: Mapping[str, pl.Expr], params: _NoParams) -> ExpressionResult:
-    return ExpressionResult(inputs[_VALUE].str.to_uppercase())
+def upper(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResult:
+    return ExpressionResult(inputs[VALUE].str.to_uppercase())
 
 
-def _concat(
-    inputs: Mapping[str, pl.Expr], params: _ConcatParams, schema: pl.Schema
+def concat(
+    inputs: Mapping[str, pl.Expr], params: ConcatParams, schema: pl.Schema
 ) -> ExpressionResult:
     for name in params.columns:
         if name not in schema:
-            raise _PluginBindingError(f"params.columns: missing input column {name!r}")
+            raise PluginBindingError(f"params.columns: missing input column {name!r}")
         if schema[name] != pl.String:
-            raise _PluginBindingError(f"input column {name!r} requires String, got {schema[name]}")
+            raise PluginBindingError(f"input column {name!r} requires String, got {schema[name]}")
     try:
-        separator = _string(params.separator)
+        separator = string(params.separator)
     except ValueError as exc:
-        raise _PluginBindingError(f"params.separator: {exc}") from exc
+        raise PluginBindingError(f"params.separator: {exc}") from exc
     values = [cs.by_name(name).as_expr() for name in params.columns]
     return ExpressionResult(pl.concat_str(values, separator=separator))
 
 
-class _UnicodeForm(StrEnum):
+class UnicodeForm(StrEnum):
     NFC = "NFC"
     NFD = "NFD"
     NFKC = "NFKC"
     NFKD = "NFKD"
 
 
-class _NormalizeParams(_Params):
-    form: Annotated[_UnicodeForm, Field(strict=False)] = _UnicodeForm.NFC
+class NormalizeParams(Params):
+    form: Annotated[UnicodeForm, Field(strict=False)] = UnicodeForm.NFC
 
 
-class _ReplaceParams(_PatternParams):
+class ReplaceParams(PatternParams):
     replacement: str
     regex: bool = False
 
 
-def _lower(inputs: Mapping[str, pl.Expr], params: _NoParams) -> ExpressionResult:
-    return ExpressionResult(inputs[_VALUE].str.to_lowercase())
+def lower(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResult:
+    return ExpressionResult(inputs[VALUE].str.to_lowercase())
 
 
-def _normalize(inputs: Mapping[str, pl.Expr], params: _NormalizeParams) -> ExpressionResult:
+def normalize(inputs: Mapping[str, pl.Expr], params: NormalizeParams) -> ExpressionResult:
     form: Literal["NFC", "NFD", "NFKC", "NFKD"] = params.form.value
-    return ExpressionResult(inputs[_VALUE].str.normalize(form))
+    return ExpressionResult(inputs[VALUE].str.normalize(form))
 
 
-def _replace(inputs: Mapping[str, pl.Expr], params: _ReplaceParams) -> ExpressionResult:
+def replace(inputs: Mapping[str, pl.Expr], params: ReplaceParams) -> ExpressionResult:
     if params.regex:
-        _check_pattern(params.pattern)
+        check_pattern(params.pattern)
     return ExpressionResult(
-        inputs[_VALUE].str.replace_all(
-            _string(params.pattern), _string(params.replacement), literal=not params.regex
+        inputs[VALUE].str.replace_all(
+            string(params.pattern), string(params.replacement), literal=not params.regex
         )
     )
 
 
 PLUGINS = (
-    ExpressionPlugin(_manifest("core.text.strip", _NoParams, input_dtypes=_STRING_INPUT), _strip),
-    ExpressionPlugin(_manifest("core.text.upper", _NoParams, input_dtypes=_STRING_INPUT), _upper),
-    _SchemaExpressionPlugin(_manifest("core.text.concat", _ConcatParams, input_roles=()), _concat),
-    ExpressionPlugin(_manifest("core.text.lower", _NoParams, input_dtypes=_STRING_INPUT), _lower),
     ExpressionPlugin(
-        _manifest("core.text.normalize", _NormalizeParams, input_dtypes=_STRING_INPUT), _normalize
+        expression_manifest("core.text.strip", NoParams, input_dtypes=STRING_INPUT), strip
     ),
     ExpressionPlugin(
-        _manifest("core.text.replace", _ReplaceParams, input_dtypes=_STRING_INPUT), _replace
+        expression_manifest("core.text.upper", NoParams, input_dtypes=STRING_INPUT), upper
+    ),
+    SchemaExpressionPlugin(
+        expression_manifest("core.text.concat", ConcatParams, input_roles=()), concat
+    ),
+    ExpressionPlugin(
+        expression_manifest("core.text.lower", NoParams, input_dtypes=STRING_INPUT), lower
+    ),
+    ExpressionPlugin(
+        expression_manifest("core.text.normalize", NormalizeParams, input_dtypes=STRING_INPUT),
+        normalize,
+    ),
+    ExpressionPlugin(
+        expression_manifest("core.text.replace", ReplaceParams, input_dtypes=STRING_INPUT), replace
     ),
 )

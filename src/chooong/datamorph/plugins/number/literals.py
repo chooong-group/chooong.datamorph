@@ -8,16 +8,16 @@ import polars as pl
 from polars.datatypes import DataTypeClass
 
 from chooong.datamorph.core.schema import (
-    _MAX_DECIMAL_PRECISION,
-    _decimal,
-    _IntegerBounds,
+    MAX_PRECISION,
+    IntegerBounds,
+    decimal,
 )
 
-type _DType = pl.DataType | DataTypeClass
-type _Number = int | float | Decimal
+type DType = pl.DataType | DataTypeClass
+type Number = int | float | Decimal
 
 
-def _float(value: object, dtype: _DType) -> float:
+def parse_float(value: object, dtype: DType) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError("expected a finite number")
     try:
@@ -31,13 +31,13 @@ def _float(value: object, dtype: _DType) -> float:
     return converted
 
 
-def _number(value: object, dtype: _DType) -> _Number:
+def number(value: object, dtype: DType) -> Number:
     if dtype.is_integer():
-        return _IntegerBounds.for_type(str(dtype)).parse(value, csv=False)
+        return IntegerBounds.for_type(str(dtype)).parse(value, csv=False)
     if dtype.is_float():
-        return _float(value, dtype)
+        return parse_float(value, dtype)
     if isinstance(dtype, pl.Decimal):
-        if type(value) is int and abs(value) < 10**_MAX_DECIMAL_PRECISION:
+        if type(value) is int and abs(value) < 10**MAX_PRECISION:
             value = str(value)
-        return _decimal(value, dtype, trim_trailing_zeros=True)
+        return decimal(value, dtype, trim_trailing_zeros=True)
     raise ValueError("expected an Integer, Float or Decimal input column")

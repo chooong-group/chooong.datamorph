@@ -47,7 +47,10 @@ def main() -> None:
 
         increment(source, RUST_PLUGIN, PluginRegistry.with_core())
         # Host allowlist and pipeline execution permission are separate opt-ins.
-        registry = PluginRegistry.with_core(allowed_external_ids={PYTHON_PLUGIN})
+        registry = PluginRegistry.with_core(
+            allowed_external_ids={PYTHON_PLUGIN},
+            trusted_distributions={"datamorph-batch-example": "0.1.0"},
+        )
         increment(source, PYTHON_PLUGIN, registry)
 
 
