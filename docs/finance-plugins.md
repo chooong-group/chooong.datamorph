@@ -8,8 +8,10 @@ native Polars expressions.
 
 ```bash
 uv build --wheel --out-dir dist/finance integrations/finance
-uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
+uv pip install --find-links dist/finance chooong.datamorph-finance==0.1.0
 ```
+
+Run these commands after [installing DataMorph in the checkout](installation.md#install-from-a-checkout).
 
 | Plugin | Input roles | Output |
 | --- | --- | --- |

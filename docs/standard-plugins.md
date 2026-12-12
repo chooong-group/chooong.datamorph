@@ -72,12 +72,12 @@ original field or remove it with a column projection.
 
 ## Banking and Commerce
 
-Build and install the optional wheel from the DataMorph checkout. Install it
-alongside the matching DataMorph version.
+After [installing DataMorph in the checkout](installation.md#install-from-a-checkout),
+build and install the Banking and Commerce wheel in the same environment.
 
 ```bash
-uv build --wheel --out-dir dist/domains integrations/banking-commerce
-uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
+uv build --wheel --out-dir dist/plugins integrations/banking-commerce
+uv pip install --find-links dist/plugins chooong.datamorph-domains==0.1.0
 ```
 
 The host approves individual IDs with

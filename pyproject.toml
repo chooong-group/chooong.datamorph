@@ -57,6 +57,7 @@ include = [
     {path = "tests/fixtures/calendars/*", format = "sdist"},
     {path = "tests/fixtures/batch_plugin/pyproject.toml", format = "sdist"},
     {path = "docs/**/*.md", format = "sdist"},
+    {path = "docs/stylesheets/*.css", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},
     {path = "rust-toolchain.toml", format = "sdist"},
     {path = "CONTRIBUTING.md", format = "sdist"},
@@ -71,6 +72,7 @@ dev = [
     "certifi>=2026.11.20",  # Match the trust store used by the VIES client tests.
     "lxml==6.2.1",  # Match the schema validator used by the P2 wheel tests.
     "mkdocs>=1.6,<2",
+    "mkdocs-material>=9.8,<10",  # Documentation navigation and copyable code blocks.
     "mypy>=1.10,<3",
     "pre-commit>=4,<5",
     "pytest>=8.2,<10",

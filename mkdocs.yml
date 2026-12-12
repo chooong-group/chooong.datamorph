@@ -1,13 +1,45 @@
 site_name: DataMorph
-site_description: Local Parquet pipelines with lazy Polars expressions
+site_description: Local CSV, NDJSON and Parquet pipelines with DataMorph plugins
 repo_url: https://github.com/chooong-group/chooong.datamorph
 edit_uri: edit/main/docs/
 site_dir: site
 strict: true
 theme:
-  name: mkdocs
+  name: material
+  language: en
+  font: false
+  features:
+    - content.code.copy
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: teal
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark appearance
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: teal
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light appearance
 plugins:
   - search
+extra_css:
+  - stylesheets/datamorph.css
+markdown_extensions:
+  - attr_list
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - toc:
+      permalink: true
 validation:
   nav:
     omitted_files: warn
@@ -16,10 +48,20 @@ validation:
     anchors: warn
     unrecognized_links: warn
 nav:
-  - Development: index.md
-  - Parquet pipelines: pipelines.md
-  - Plugin API: plugins.md
-  - Standard plugins: standard-plugins.md
-  - Finance plugins: finance-plugins.md
-  - Tax, Geo and Industry plugins: specialized-plugins.md
-  - Parquet benchmarks: benchmarks.md
+  - Overview: index.md
+  - Get started:
+      - Installation: installation.md
+      - Run a pipeline: quickstart.md
+      - Use plugins: using-plugins.md
+  - Guides:
+      - File pipelines: pipelines.md
+      - Standard plugins: standard-plugins.md
+      - Finance plugins: finance-plugins.md
+      - Tax, Geo and Industry plugins: specialized-plugins.md
+  - Reference:
+      - Plugin catalog: plugin-catalog.md
+      - Python API: python-api.md
+      - Plugin authoring API: plugins.md
+  - Development:
+      - Contributing: https://github.com/chooong-group/chooong.datamorph/blob/main/CONTRIBUTING.md
+      - Benchmarks: benchmarks.md

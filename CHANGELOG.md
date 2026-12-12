@@ -61,6 +61,9 @@
 
 ### Changed
 
+- Document checkout and wheel installation, plugin activation, and a complete
+  run with inputs and outputs. Group all bundled and integration plugins by
+  distribution in the documentation site.
 - Name the integration source directories `banking-commerce` and
   `tax-geo-industry`. Keep the published package names and plugin IDs.
 - Organize source modules into pipeline core, bundled plugins by domain, and
