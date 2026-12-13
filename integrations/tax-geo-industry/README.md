@@ -74,12 +74,32 @@ The separate Python client `chooong.datamorph_specialized.vies.check_vat` sends
 one VAT ID to the fixed European Commission HTTPS endpoint. It uses
 `ViesEnvironment.PRODUCTION` by default. Pass `ViesEnvironment.TEST` for
 a documented synthetic number such as `DE100`, `DE200` or `DE301`.
-The socket timeout defaults to 10 seconds, with a permitted range of
-greater than zero through 30. The client discards trader names and
-addresses. Service faults, transport issues and unexpected responses
-yield `unavailable` with a failure reason. Save an entry using
-`ViesCheck.to_snapshot_entry()` and retain its source environment.
-This explicit client call requires network access and transmits the VAT ID.
+The `timeout` argument sets the connection, I/O and overall deadline for
+the single-attempt helper. It defaults to 10 seconds and accepts values
+greater than zero through 30. The helper shares a rate limiter and circuit
+breaker per environment within the process.
+
+Use a reusable `ViesClient(environment=..., policy=ViesPolicy(...))` when
+you need separate limits or retries. The default policy uses five seconds
+for connection and TLS, five seconds for each I/O wait and ten seconds
+overall, including retry delays. It allows up to two attempts with
+exponential backoff and jitter and starts attempts at least one second
+apart. Rate limiting is local to the client and a concurrent or early call
+returns `RATE_LIMITED`. Three consecutive service failures open the circuit
+for 30 seconds. The first call after the cooldown probes the service.
+HTTP 429 produces `HTTP_RATE_LIMITED`. Certificate failures and definitive
+VIES answers use a single attempt. Reuse a client for calls that should
+share these limits.
+
+The explicit call requires network access and transmits the VAT ID.
+The client discards trader names and addresses. Service faults, timeouts
+and unexpected responses yield `unavailable` with a failure reason.
+Build a replayable snapshot from these results with
+`ViesSnapshot.from_checks(checks, version=..., environment=..., captured_on=...)`.
+Pass its `model_dump(mode="json")` as the plugin's `snapshot`. A snapshot
+with provenance adds `source` and `captured_on: Date` to the evidence
+struct. Earlier snapshots still replay with the fields documented above.
+Store snapshots under the same access controls as the VAT IDs they contain.
 [European Commission VIES](https://europa.eu/youreurope/business/finance-and-tax/vat/check-vat-number-vies/index_en.htm) ·
 [Service WSDL](https://ec.europa.eu/taxation_customs/vies/services/checkVatService.wsdl) ·
 [Test WSDL](https://ec.europa.eu/taxation_customs/vies/test-services/checkVatTestService.wsdl)
@@ -228,19 +248,52 @@ yields order `SYNTHETIC-ORDER` dated `2026-12-11`, with line 1 and
 quantity `2.125 PCE`. Replacing `UNT+7` with `UNT+6` emits
 `EDI_SYNTAX_INVALID`. [Run edifact_orders.py](../../examples/integrations/industry/edifact_orders.py)
 
+## EDIFACT interchange syntax in Python
+
+`chooong.datamorph_specialized.edifact.read_interchanges(chunks)` yields
+one typed batch interchange at a time from decoded text chunks. Each
+interchange carries its service advice, header, messages or functional groups,
+and trailer. The reader handles printable separators, legacy control
+separators for syntax 1–3, UNA overrides, escaped separators, composites,
+omitted positions and syntax 4 repetitions. It checks UNZ, UNE and UNT
+counts and their references. Supported character repertoires are UNOA,
+UNOB and UNOC through UNOF. Decode UNOA and UNOB as ASCII and UNOC through
+UNOF as ISO 8859-1, -2, -5 and -7 respectively before calling the reader.
+A text stream can be supplied as `iter(lambda: stream.read(8192), "")`.
+
+The default limits are 65,536 characters per segment and a maximum
+of 16,777,216 characters and 100,000 segments per interchange, including framing. Increase them explicitly with
+`EdifactLimits` when needed. Invalid syntax and unsupported syntax IDs
+produce `EdifactError` without payload text. `serialize_interchange()`
+yields text segments in wire order and omits inter-segment line breaks.
+It preserves the element hierarchy and literal data. Directory semantics,
+including message versions, business profiles, segment groups within
+messages and value codes, require separate validation. The ORDERS plugin
+above applies its documented purchase-order profile using the same lexer.
+[UNECE syntax rules](https://unece.org/trade/uncefact/unedifact/part-4-chapter-22-syntax-rules) ·
+[Run edifact_interchange.py](../../examples/integrations/industry/edifact_interchange.py)
+
 ## industry.xml.validate
 
 Map required `document: String` to one XML document per row. The output is
 the original XML `String` on success. Required `profile` accepts
-`ubl_order_2_1`. Both XML plugins use the UBL 2.1 Order runtime XSD and its
-transitive schemas bundled in the wheel. The expanded root name must be
-`{urn:oasis:names:specification:ubl:schema:xsd:Order-2}Order` and
-`cbc:UBLVersionID`, when present, must equal `2.1`. Prefix spelling is
-independent of namespace identity. The validator covers Order XSD
-structure and types using lxml 6.2.1. Partner rules and other UBL document types need
-separate validation. [OASIS UBL 2.1 Order](https://docs.oasis-open.org/ubl/os-UBL-2.1/UBL-2.1.html#S-ORDER) ·
-[Bundled schema notices](../../licenses/NOTICE-UBL-2.1.txt) ·
-[lxml distribution](https://pypi.org/project/lxml/6.2.1/)
+`ubl_order_2_1` for orders only and `ubl_2_1` for all 65 UBL 2.1 document
+types. With either profile the validator selects a normative XSD from the
+bundled OASIS catalog using the root name and namespace. Prefix spelling
+does not affect selection. When present, `cbc:UBLVersionID` must equal
+`2.1`. The catalog resolves schema imports offline. UBL XSD validation
+covers document structure and types. Peppol, XRechnung and ZUGFeRD/Factur-X
+require separate business rules and, where applicable, container validation.
+[OASIS UBL 2.1 schemas](https://docs.oasis-open.org/ubl/os-UBL-2.1/UBL-2.1.html#S-UBL-2.1-SCHEMAS) ·
+[Bundled schema notices](../../licenses/NOTICE-UBL-2.1.txt)
+
+The Python function
+`chooong.datamorph_specialized.ubl.ubl_document_types()` lists every
+supported expanded root name and schema path. To rebuild the bundled
+catalog from the upstream release ZIP, run
+`python scripts/bundle_ubl.py /path/to/UBL-2.1.zip`.
+The script checks the release hash before copying the normative XSDs
+unchanged.
 
 Both plugins parse UTF-8 with external resources disabled, including entity
 resolution. These optional integer limits start at 1 and default to their
@@ -265,7 +318,8 @@ A null document yields null. Both plugins can emit:
  "output":"checked_xml","params":{"profile":"ubl_order_2_1"}}
 ```
 
-The fixture's valid UBL Order with ID `00042` is returned as unchanged text. `<Order>` alone emits `XML_SYNTAX_INVALID`.
+The fixture's valid UBL Order with ID `00042` is returned as unchanged text.
+An unnamespaced, well-formed `<Order/>` emits `XML_PROFILE_MISMATCH`.
 [Run xml_validate.py with a complete UBL Order](../../examples/integrations/industry/xml_validate.py)
 
 ## industry.xml.extract
@@ -306,3 +360,34 @@ the extraction checks emit:
 The fixture yields `order_id: "00042"`, date `2026-12-11` and a line with
 ID `001`, seller item `SKU-01` and `2.125 C62`. Removing the seller item ID
 emits `XML_FIELD_REQUIRED`. [Run xml_extract.py](../../examples/integrations/industry/xml_extract.py)
+
+
+## General XML in Python
+
+The `chooong.datamorph_specialized.xml` module provides the following
+functions for XML outside the UBL order profile.
+
+- `parse_xml(data, limits=...)` parses one byte document using its declared
+  encoding. The default limits are 8 MiB, 64 levels and 65,536 elements.
+- `compile_xsd(main, schemas)` builds a validator from trusted XSD bytes
+  supplied in a local catalog. Include and import paths must resolve to
+  catalog entries. Use the resulting XMLSchema's `validate(root)` method.
+- `select_xml(root, path, namespaces=...)` accepts relative XPath with named
+  child paths, an optional leading `.//` and optional final `/text()` or
+  `/@name`. It returns matches in document order. Prefixes use the supplied
+  namespace mapping. This subset excludes arbitrary XPath expressions.
+- `iter_xml_children(stream, limits=...)` yields each direct child of a
+  container from a binary stream. It discards processed children and limits
+  the bytes read between records, including framing and read-ahead. Complete
+  the iteration before publishing results because malformed trailing XML
+  fails the stream even if previous children were valid.
+- `compile_schematron(data, phase=...)` compiles trusted standalone ISO
+  Schematron with the XPath 1.0 query binding. Call `validate(root)` on the
+  compiled rules to evaluate assertions. External includes and XSLT I/O
+  are disabled. This layer is independent of XSD validation.
+- `serialize_xml(root)` writes a parsed or generated lxml element as a
+  standalone UTF-8 document.
+
+DOCTYPEs and external resource resolution are blocked during document
+parsing. Size or syntax failures report an `XmlError` code.
+[Run xml_documents.py](../../examples/integrations/industry/xml_documents.py)

@@ -27,7 +27,10 @@ The [quickstart](quickstart.md) shows how to assemble and run a pipeline.
 
 [Supported EDIFACT ORDERS profile](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryedifactordersparse)
 
-### UBL 2.1 Order XML
+[EDIFACT interchange syntax in Python](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#edifact-interchange-syntax-in-python)
 
-[Validate against the bundled XSD](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryxmlvalidate) ·
-[Extract typed order fields](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryxmlextract)
+### XML and UBL 2.1
+
+[Validate against the 65 bundled document XSDs](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryxmlvalidate) ·
+[Extract typed order fields](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryxmlextract) ·
+[Work with general XML documents](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#general-xml-in-python)

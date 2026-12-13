@@ -4,6 +4,15 @@
 
 ### Added
 
+- Validate all 65 UBL 2.1 document types offline with `industry.xml.validate`
+  and `profile: "ubl_2_1"`. Add Python utilities for bounded XML parsing,
+  XPath selection, local XSD catalogs and streaming document containers.
+- Add a Python reader and serializer for EDIFACT batch interchanges,
+  including functional groups, repeated elements and control validation.
+- Add an explicit VIES client with request budgets, retries, rate limiting
+  and a circuit breaker. New VIES snapshots can store the source and capture
+  date for offline replay.
+
 - Add loss-checked casts, nested NDJSON and CSV JSON cells, additional scalar
   types, CSV encoding and BOM options, and configurable source checks.
 - Add run budgets and an optional Linux process sandbox for batch plugins
