@@ -55,6 +55,7 @@ locked = true
 include = [
     {path = "benchmarks/**/*.py", format = "sdist"},
     {path = "benchmarks/compare_text.sh", format = "sdist"},
+    {path = "scripts/bundle_ubl.py", format = "sdist"},
     {path = "examples/README.md", format = "sdist"},
     {path = "examples/**/*.py", format = "sdist"},
     {path = "examples/**/*.json", format = "sdist"},

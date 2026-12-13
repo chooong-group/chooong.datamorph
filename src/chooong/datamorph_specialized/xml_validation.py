@@ -8,9 +8,11 @@ class DenyExternal(etree.Resolver):
         raise OSError("External XML resource access is forbidden")
 
 
-def xml_parser(*, resolver: etree.Resolver | None = None) -> etree.XMLParser[etree._Element]:
+def xml_parser(
+    *, resolver: etree.Resolver | None = None, encoding: str | None = "UTF-8"
+) -> etree.XMLParser[etree._Element]:
     parser = etree.XMLParser(
-        encoding="UTF-8",
+        encoding=encoding,
         no_network=True,
         load_dtd=False,
         resolve_entities=False,
