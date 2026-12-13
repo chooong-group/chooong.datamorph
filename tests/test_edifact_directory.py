@@ -1,0 +1,149 @@
+"""Differential checks for the original D.96A archive and the public message reader."""
+
+from collections.abc import Iterator
+from os import environ
+from pathlib import Path
+
+import pytest
+
+from chooong.datamorph_specialized.edifact import Message, read_interchanges
+from chooong.datamorph_specialized.edifact_directory import (
+    DirectoryCode,
+    DirectoryError,
+    EdifactDirectory,
+    Field,
+    MessagePart,
+    RepresentationKind,
+    SegmentUse,
+    load_d96a,
+)
+
+
+def test_d96a_requires_original_local_archive(tmp_path: Path) -> None:
+    candidate = tmp_path / "d96a.zip"
+    with pytest.raises(DirectoryError, match=DirectoryCode.CATALOG):
+        load_d96a(candidate)
+    candidate.write_bytes(b"not an original directory")
+    with pytest.raises(DirectoryError, match=DirectoryCode.CATALOG):
+        load_d96a(candidate)
+
+
+@pytest.fixture
+def catalog() -> EdifactDirectory:
+    path = environ.get("DATAMORPH_EDIFACT_TEST_D96A")
+    if path is None:
+        pytest.skip("local original UNECE D.96A archive was not provisioned")
+    return load_d96a(Path(path))
+
+
+def _required_segments(parts: tuple[MessagePart, ...], *, include_optional: bool) -> Iterator[str]:
+    for part in parts:
+        if part.minimum == 0 and not include_optional:
+            continue
+        if isinstance(part, SegmentUse):
+            yield part.tag
+        else:
+            yield from _required_segments(part.children, include_optional=include_optional)
+
+
+def _value(field: Field, catalog: EdifactDirectory) -> str:
+    format = field.representation or catalog.representations[field.identifier]
+    codes = catalog.code_lists.get(field.identifier)
+    if codes:
+        return next(code for code in sorted(codes) if format.accepts(code, "."))
+    example = "1" if format.kind is RepresentationKind.NUMERIC else "A"
+    return example if format.variable else example * format.maximum
+
+
+def _segment(tag: str, catalog: EdifactDirectory) -> str:
+    if tag == "UNS":
+        return "UNS+S'"
+    fields = []
+    for field in catalog.segments[tag]:
+        if not field.required:
+            fields.append("")
+            continue
+        components = catalog.composites.get(field.identifier)
+        if components is None:
+            fields.append(_value(field, catalog))
+        else:
+            value = ":".join(_value(c, catalog) if c.required else "" for c in components)
+            fields.append(value.rstrip(":") or _value(components[0], catalog))
+    data = "+".join((tag, *fields)).rstrip("+")
+    return f"{data}'"
+
+
+def _interchange(message: str, payload: str, segments: int) -> str:
+    return (
+        "UNB+UNOC:3+SENDER+RECEIVER+261213:1200+I1'"
+        f"UNH+1+{message}:D:96A:UN'{payload}UNT+{segments + 2}+1'UNZ+1+I1'"
+    )
+
+
+def test_d96a_all_official_messages_have_positive_and_negative_samples(
+    catalog: EdifactDirectory,
+) -> None:
+    assert len(catalog.messages) == 125
+    for name, parts in catalog.messages.items():
+        for include_optional in (False, True):
+            body = tuple(_required_segments(parts, include_optional=include_optional))[1:-1]
+            text = "".join(_segment(tag, catalog) for tag in body)
+            (valid,) = read_interchanges((_interchange(name, text, len(body)),))
+            catalog.validate(valid)
+        (invalid,) = read_interchanges((_interchange(name, text + "ZZZ+1'", len(body) + 1),))
+        with pytest.raises(DirectoryError, match=DirectoryCode.STRUCTURE):
+            catalog.validate(invalid)
+
+
+def test_d96a_orders_checks_codes_lengths_and_release(catalog: EdifactDirectory) -> None:
+    body = (
+        "BGM+220+PO-42+9'DTM+137:20261213:102'LIN+1++ITEM:SA'IMD+F++35::9'QTY+21:2.125:PCE'UNS+S'"
+    )
+    valid = _interchange("ORDERS", body, 6)
+    (interchange,) = read_interchanges((valid,))
+    catalog.validate(interchange)
+    assert isinstance(interchange.entries[0], Message)
+
+    for wire, code in (
+        (valid.replace(":96A:", ":99Z:"), DirectoryCode.VERSION),
+        (valid.replace("ORDERS:D", "XXXXXX:D"), DirectoryCode.MESSAGE),
+        (valid.replace("220+PO-42", "ZZ1+PO-42"), DirectoryCode.CODE),
+        (valid.replace("PO-42", "X" * 36), DirectoryCode.FIELD),
+        (valid.replace("35::9", "::::::::"), DirectoryCode.FIELD),
+        (valid.replace("21:2.125", "21:QTY"), DirectoryCode.FIELD),
+    ):
+        (document,) = read_interchanges((wire,))
+        with pytest.raises(DirectoryError, match=code):
+            catalog.validate(document)
+
+
+def test_contrl_service_messages_validate_control_field_dependencies() -> None:
+    from chooong.datamorph_specialized.edifact_contrl import validate_contrl
+
+    receipt = "UCI+I0+SENDER+RECEIVER+8'"
+    report = "UCI+I0+SENDER+RECEIVER+7'UCM+17+ORDERS:D:96A:UN+4'UCS+2'UCD+12+3:1'"
+    group = "UCI+I0+SENDER+RECEIVER+7'UCF+G2+++7'UCM+17+INVOIC:D:96A:UN+4'"
+
+    def message(body: str) -> Message:
+        count = body.count("'") + 2
+        (interchange,) = read_interchanges(
+            (
+                "UNB+UNOC:4+SENDER+RECEIVER+20261213:1200+I2'"
+                f"UNH+1+CONTRL:4:1:UN'{body}UNT+{count}+1'UNZ+1+I2'",
+            )
+        )
+        (entry,) = interchange.entries
+        assert isinstance(entry, Message)
+        return entry
+
+    for valid in (receipt, report, group):
+        validate_contrl(message(valid))
+    for invalid, code in (
+        (receipt + "UCM+17+ORDERS:D:96A:UN+7'", DirectoryCode.STRUCTURE),
+        (report + "UCF+G2+++7'", DirectoryCode.STRUCTURE),
+        (report.replace("UCD+12", "UCD+2"), DirectoryCode.CODE),
+        (report.replace("UCD+12+3:1", "UCD+12+3:1:1"), DirectoryCode.FIELD),
+        (report.replace("ORDERS:D:96A:UN+4", "+4"), DirectoryCode.FIELD),
+    ):
+        with pytest.raises(DirectoryError, match=code):
+            validate_contrl(message(invalid))

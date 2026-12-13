@@ -256,22 +256,55 @@ interchange carries its service advice, header, messages or functional groups,
 and trailer. The reader handles printable separators, legacy control
 separators for syntax 1–3, UNA overrides, escaped separators, composites,
 omitted positions and syntax 4 repetitions. It checks UNZ, UNE and UNT
-counts and their references. Supported character repertoires are UNOA,
-UNOB and UNOC through UNOF. Decode UNOA and UNOB as ASCII and UNOC through
-UNOF as ISO 8859-1, -2, -5 and -7 respectively before calling the reader.
-A text stream can be supplied as `iter(lambda: stream.read(8192), "")`.
+counts and their references. Decode UNOA and UNOB as ASCII and UNOC
+through UNOL as ISO 8859-1, -2, -5, -7, -3, -4, -6, -8, -9 and -15
+respectively. UNOY accepts decoded Unicode text. UNOW and UNOX encoding
+extensions are outside this reader's scope. A text stream can be
+supplied as `iter(lambda: stream.read(8192), "")`.
+[ISO/UNECE character repertoires](https://service.gefeg.com/jwg1/Archive/cl/v4x/40215/cl1.htm)
 
 The default limits are 65,536 characters per segment and a maximum
 of 16,777,216 characters and 100,000 segments per interchange, including framing. Increase them explicitly with
 `EdifactLimits` when needed. Invalid syntax and unsupported syntax IDs
 produce `EdifactError` without payload text. `serialize_interchange()`
-yields text segments in wire order and omits inter-segment line breaks.
-It preserves the element hierarchy and literal data. Directory semantics,
-including message versions, business profiles, segment groups within
-messages and value codes, require separate validation. The ORDERS plugin
-above applies its documented purchase-order profile using the same lexer.
+yields text segments in wire order and preserves the element hierarchy
+and literal data. Pass `preserve_layout=True` to `read_interchanges()`
+when exact decoded-text round trips must retain CR/LF around segments and
+interchanges. In that mode the reader consumes the line breaks after each
+trailer before yielding the interchange.
 [UNECE syntax rules](https://unece.org/trade/uncefact/unedifact/part-4-chapter-22-syntax-rules) ·
 [Run edifact_interchange.py](../../examples/integrations/industry/edifact_interchange.py)
+
+### Validate against the offline D.96A directory
+
+Provision the original UNECE D.96A ZIP on the host. A [tagged source mirror](https://github.com/smooks/unedifact/blob/5d11e96017dfb63f6b049066817039665c530b5d/d96a/mapping/d96a.zip)
+contains the release archive with its original README and audit statement.
+The archive is subject to the [UNECE directory terms](https://service.unece.org/trade/untdid/license.htm).
+Its expected SHA-256 is
+`1f94c7663a48bbc99d48e93bab16ed2ee127fda73682e6f4c80363256cbcdcd2`.
+
+`chooong.datamorph_specialized.edifact_directory.load_d96a(path)` loads
+and verifies the local archive. Load it once and reuse the result.
+`directory.messages` exposes the 125 published message types and their
+segment usage, nested groups and cardinalities. `directory.validate(interchange)`
+checks the structure, field requirements, representations and code values
+listed in the archive. Unknown directory versions and unknown codes are
+rejected with a `DirectoryError`. Diagnostics expose only the failing
+segment and element identifiers. Business dependencies described in
+prose, external code lists and partner-specific requirements need
+separate validation. The ORDERS plugin above still applies its documented
+purchase-order profile using the shared lexer.
+
+```bash
+python examples/integrations/industry/edifact_directory.py /path/to/d96a.zip
+```
+
+CONTRL is a syntax service message. Use
+`chooong.datamorph_specialized.edifact_contrl.validate_contrl(message)`
+with a parsed `CONTRL:4:1:UN` message. It checks the ISO 9735-4 structure,
+the exclusive group branches, service fields, reporting-level error
+codes and acknowledgement dependencies.
+[ISO 9735-4 service message](https://service.gefeg.com/jwg1/Files/v4-9735-4.pdf)
 
 ## industry.xml.validate
 

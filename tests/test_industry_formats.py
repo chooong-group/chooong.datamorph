@@ -59,6 +59,16 @@ def test_edifact_round_trip_with_multiple_envelopes_and_repetitions() -> None:
     assert "".join(serialize_interchange(second)) == REPEATED
 
 
+def test_edifact_extended_repertoires_in_decoded_text() -> None:
+    for syntax, text in (("UNOI", "مرحبا"), ("UNOL", "€"), ("UNOY", "東京")):
+        wire = REPEATED.replace("UNOC;4", f"{syntax};4").replace("réf", text)
+        (interchange,) = read_interchanges((wire,))
+        assert "".join(serialize_interchange(interchange)) == wire
+        message = interchange.entries[0]
+        assert isinstance(message, Message)
+        assert message.body[0].elements[1][0][0] == text + "*A"
+
+
 @pytest.mark.parametrize(
     ("text", "code"),
     [
@@ -172,3 +182,15 @@ def test_local_schematron_checks_business_rules_and_cannot_read_resources() -> N
     external = data.replace(b"quantity &gt; 0", b"document('file:///untrusted.xml')/*")
     with pytest.raises(XmlError, match=XmlErrorCode.RULES):
         compile_schematron(external).validate(parse_xml(b"<order/>"))
+
+
+def test_edifact_round_trip_can_preserve_line_endings_and_advice_layout() -> None:
+    with_advice = REPEATED.replace("~UNB", "~\r\nUNB").replace("~UNT", "~\nUNT")
+    wire = "\r\n" + GROUPED.replace("'UNG", "'\nUNG") + "\n\r\n" + with_advice + "\r\n\n"
+    chunks = (wire[index : index + 3] for index in range(0, len(wire), 3))
+    restored = "".join(
+        part
+        for item in read_interchanges(chunks, preserve_layout=True)
+        for part in serialize_interchange(item)
+    )
+    assert restored == wire

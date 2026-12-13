@@ -63,6 +63,13 @@ class Charset(StrEnum):
     UNOD = "UNOD"
     UNOE = "UNOE"
     UNOF = "UNOF"
+    UNOG = "UNOG"
+    UNOH = "UNOH"
+    UNOI = "UNOI"
+    UNOJ = "UNOJ"
+    UNOK = "UNOK"
+    UNOL = "UNOL"
+    UNOY = "UNOY"
 
     def check(self, value: str, separators: frozenset[str]) -> None:
         if self in (Charset.UNOA, Charset.UNOB):
@@ -71,16 +78,23 @@ class Charset(StrEnum):
                 raise EdifactError(EdifactCode.SYNTAX)
         else:
             try:
-                value.encode(_LEGACY_ENCODINGS[self])
+                value.encode(_ENCODINGS[self])
             except UnicodeEncodeError:
                 raise EdifactError(EdifactCode.SYNTAX) from None
 
 
-_LEGACY_ENCODINGS: Final = {
+_ENCODINGS: Final = {
     Charset.UNOC: "iso-8859-1",
     Charset.UNOD: "iso-8859-2",
     Charset.UNOE: "iso-8859-5",
     Charset.UNOF: "iso-8859-7",
+    Charset.UNOG: "iso-8859-3",
+    Charset.UNOH: "iso-8859-4",
+    Charset.UNOI: "iso-8859-6",
+    Charset.UNOJ: "iso-8859-8",
+    Charset.UNOK: "iso-8859-9",
+    Charset.UNOL: "iso-8859-15",
+    Charset.UNOY: "utf-8",
 }
 
 
@@ -121,6 +135,7 @@ class ServiceChars:
 class Segment:
     tag: str
     elements: tuple[DataElement, ...]
+    leading_breaks: str = ""
 
     def simple(self, index: int) -> str:
         if index < len(self.elements):
@@ -136,8 +151,9 @@ class Segment:
 
 
 class _SegmentReader:
-    def __init__(self, chars: ServiceChars) -> None:
+    def __init__(self, chars: ServiceChars, *, preserve_layout: bool = False) -> None:
         self.chars = chars
+        self.preserve_layout = preserve_layout
         self.separators = chars.separators()
         self.token: list[str] = []
         self.components: list[str] = []
@@ -157,10 +173,11 @@ class _SegmentReader:
         self.repetitions.clear()
 
     def segment(self, source: Iterator[str], limit: int) -> Segment | None:
+        leading_breaks, first = self.start(source)
+        if first is None:
+            return None
         length = 0
-        for char in source:
-            if not length and char in "\r\n":
-                continue
+        for char in chain((first,), source):
             length += 1
             if char == self.chars.release:
                 self.token.append(self.literal(source))
@@ -168,16 +185,23 @@ class _SegmentReader:
             elif char in self.separators:
                 self.separator(char)
                 if char == self.chars.terminator:
-                    return self.finish()
+                    return self.finish(leading_breaks)
             elif char >= " " and not "\x7f" <= char <= "\x9f":
                 self.token.append(char)
             else:
                 raise EdifactError(EdifactCode.SYNTAX)
             if length >= limit:
                 raise EdifactError(EdifactCode.LIMIT)
-        if length:
-            raise EdifactError(EdifactCode.SYNTAX)
-        return None
+        raise EdifactError(EdifactCode.SYNTAX)
+
+    def start(self, source: Iterator[str]) -> tuple[str, str | None]:
+        leading: list[str] = []
+        first = next(source, None)
+        while first in ("\r", "\n"):
+            if self.preserve_layout:
+                leading.append(first)
+            first = next(source, None)
+        return "".join(leading), first
 
     def literal(self, source: Iterator[str]) -> str:
         char = next(source, None)
@@ -185,12 +209,12 @@ class _SegmentReader:
             raise EdifactError(EdifactCode.SYNTAX)
         return char
 
-    def finish(self) -> Segment:
+    def finish(self, leading_breaks: str) -> Segment:
         header, *fields = self.elements
         self.elements.clear()
         match header:
             case ((tag,),) if _TAG.fullmatch(tag):
-                return Segment(tag, tuple(fields))
+                return Segment(tag, tuple(fields), leading_breaks)
             case _:
                 raise EdifactError(EdifactCode.SYNTAX)
 
@@ -255,6 +279,13 @@ class FunctionalGroup:
 
 
 @dataclass(frozen=True, slots=True)
+class InterchangeFraming:
+    before_header: str = ""
+    after_advice: str = ""
+    after_trailer: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Interchange:
     charset: Charset
     version: int
@@ -263,6 +294,7 @@ class Interchange:
     header: Segment
     entries: tuple[Message | FunctionalGroup, ...]
     trailer: Segment
+    framing: InterchangeFraming = InterchangeFraming()
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +323,14 @@ class _Characters:
         while len(self._buffer) < count and (char := next(self._source, None)) is not None:
             self._buffer.append(char)
         return "".join(self._buffer)
+
+    def line_breaks(self, *, preserve: bool) -> str:
+        collected: list[str] = []
+        while self.peek(1) in ("\r", "\n"):
+            char = next(self)
+            if preserve:
+                collected.append(char)
+        return "".join(collected)
 
     def __iter__(self) -> _Characters:
         return self
@@ -439,7 +479,16 @@ def _interchange(
     raise EdifactError(EdifactCode.SYNTAX)
 
 
-def _setup(source: _Characters) -> tuple[ServiceChars, Charset, int, bool]:
+@dataclass(frozen=True, slots=True)
+class _HeaderSyntax:
+    service: ServiceChars
+    charset: Charset
+    version: int
+    explicit: bool
+    after_advice: str
+
+
+def _setup(source: _Characters, *, preserve_layout: bool) -> _HeaderSyntax:
     explicit = source.peek(3) == "UNA"
     if explicit:
         service = ServiceChars.from_una(source.peek(_ADVICE_LENGTH))
@@ -449,17 +498,16 @@ def _setup(source: _Characters) -> tuple[ServiceChars, Charset, int, bool]:
         service = ServiceChars()
         if source.peek(4) == "UNB\x1d":
             service = ServiceChars(component="\x1f", element="\x1d", terminator="\x1c")
-    while source.peek(1) in ("\r", "\n"):
-        next(source)
+    after_advice = source.line_breaks(preserve=preserve_layout)
     charset, syntax_version = _syntax(source, service)
     match syntax_version:
         case "1" | "2" | "3" if service.repetition is None:
-            return service, charset, int(syntax_version), explicit
+            return _HeaderSyntax(service, charset, int(syntax_version), explicit, after_advice)
         case "4":
             if not explicit:
                 service = ServiceChars(repetition="*")
             if service.repetition is not None:
-                return service, charset, 4, explicit
+                return _HeaderSyntax(service, charset, 4, explicit, after_advice)
     raise EdifactError(EdifactCode.PROFILE)
 
 
@@ -478,10 +526,11 @@ def _syntax(source: _Characters, service: ServiceChars) -> tuple[Charset, str]:
 
 
 def _checked_segments(
-    source: _Characters, service: ServiceChars, charset: Charset, limits: EdifactLimits
+    source: _Characters, syntax: _HeaderSyntax, limits: EdifactLimits, *, preserve_layout: bool
 ) -> Iterator[Segment]:
+    service = syntax.service
     allowed = service.separators() | {service.release, service.decimal}
-    reader = _SegmentReader(service)
+    reader = _SegmentReader(service, preserve_layout=preserve_layout)
     count = 0
     while (segment := reader.segment(source, limits.max_segment_chars)) is not None:
         count += 1
@@ -490,31 +539,42 @@ def _checked_segments(
         for element in segment.elements:
             for composite in element:
                 for value in composite:
-                    charset.check(value, allowed)
+                    syntax.charset.check(value, allowed)
         yield segment
 
 
 def read_interchanges(
-    chunks: Iterable[str], *, limits: EdifactLimits = EdifactLimits()
+    chunks: Iterable[str],
+    *,
+    limits: EdifactLimits = EdifactLimits(),
+    preserve_layout: bool = False,
 ) -> Iterator[Interchange]:
     """Read bounded batch interchanges from decoded chunks and verify control envelopes."""
     source = _Characters(chunks)
     while source.peek(1):
         source.stop = source.position + limits.max_interchange_chars
-        while source.peek(1) in ("\r", "\n"):
-            next(source)
+        before_header = source.line_breaks(preserve=preserve_layout)
         if not source.peek(1):
             break
-        service, charset, version, explicit = _setup(source)
-        segments = _checked_segments(source, service, charset, limits)
+        syntax = _setup(source, preserve_layout=preserve_layout)
+        segments = _checked_segments(source, syntax, limits, preserve_layout=preserve_layout)
         header = next(segments, None)
         if header is None or header.tag != Tag.INTERCHANGE_HEADER:
             raise EdifactError(EdifactCode.SYNTAX)
-        syntax = header.composite(0)
-        if syntax[:2] != (charset.value, str(version)):
+        if header.composite(0)[:2] != (syntax.charset.value, str(syntax.version)):
             raise EdifactError(EdifactCode.SYNTAX)
-        entries, trailer = _interchange(segments, header, version)
-        yield Interchange(charset, version, service, explicit, header, entries, trailer)
+        entries, trailer = _interchange(segments, header, syntax.version)
+        after_trailer = source.line_breaks(preserve=True) if preserve_layout else ""
+        yield Interchange(
+            syntax.charset,
+            syntax.version,
+            syntax.service,
+            syntax.explicit,
+            header,
+            entries,
+            trailer,
+            InterchangeFraming(before_header, syntax.after_advice, after_trailer),
+        )
 
 
 def _segments(interchange: Interchange) -> Iterator[Segment]:
@@ -551,8 +611,16 @@ def _serialize(segment: Segment, chars: ServiceChars) -> str:
 
 
 def serialize_interchange(interchange: Interchange) -> Iterator[str]:
-    """Serialize a structured interchange without inter-segment line breaks."""
+    """Serialize the structured interchange and any retained line breaks."""
+    if interchange.framing.before_header:
+        yield interchange.framing.before_header
     if interchange.explicit_advice:
         yield interchange.service.una()
+    if interchange.framing.after_advice:
+        yield interchange.framing.after_advice
     for segment in _segments(interchange):
+        if segment.leading_breaks:
+            yield segment.leading_breaks
         yield _serialize(segment, interchange.service)
+    if interchange.framing.after_trailer:
+        yield interchange.framing.after_trailer

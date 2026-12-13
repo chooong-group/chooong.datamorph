@@ -11,6 +11,9 @@
   BIS Billing and Factur-X/ZUGFeRD release packs, including hybrid PDF.
 - Add a Python reader and serializer for EDIFACT batch interchanges,
   including functional groups, repeated elements and control validation.
+- Validate all 125 published D.96A message structures using a locally
+  provisioned original UNECE archive. Validate ISO 9735-4 CONTRL 4:1
+  service acknowledgements separately.
 - Add an explicit VIES client with request budgets, retries, rate limiting
   and a circuit breaker. New VIES snapshots can store the source and capture
   date for offline replay.
