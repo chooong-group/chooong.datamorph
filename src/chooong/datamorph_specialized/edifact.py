@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, time
 from enum import StrEnum
@@ -30,6 +30,7 @@ _SHORT_CONTROL_DATE: Final = 6
 _CONTROL_TIME_LENGTH: Final = 4
 _DEFAULT_SEGMENT_LIMIT: Final = 65_536
 _DEFAULT_INTERCHANGE_LIMIT: Final = 16 * 1024 * 1024
+_EXTENSION_MARKER: Final = "\x1b"
 
 type Composite = tuple[str, ...]
 type DataElement = tuple[Composite, ...]
@@ -69,6 +70,8 @@ class Charset(StrEnum):
     UNOJ = "UNOJ"
     UNOK = "UNOK"
     UNOL = "UNOL"
+    UNOW = "UNOW"
+    UNOX = "UNOX"
     UNOY = "UNOY"
 
     def check(self, value: str, separators: frozenset[str]) -> None:
@@ -94,6 +97,8 @@ _ENCODINGS: Final = {
     Charset.UNOJ: "iso-8859-8",
     Charset.UNOK: "iso-8859-9",
     Charset.UNOL: "iso-8859-15",
+    Charset.UNOW: "utf-8",
+    Charset.UNOX: "utf-8",
     Charset.UNOY: "utf-8",
 }
 
@@ -132,10 +137,18 @@ class ServiceChars:
 
 
 @dataclass(frozen=True, slots=True)
+class ComponentIndex:
+    element: int
+    occurrence: int
+    component: int
+
+
+@dataclass(frozen=True, slots=True)
 class Segment:
     tag: str
     elements: tuple[DataElement, ...]
     leading_breaks: str = ""
+    extended: frozenset[ComponentIndex] = frozenset()
 
     def simple(self, index: int) -> str:
         if index < len(self.elements):
@@ -151,7 +164,9 @@ class Segment:
 
 
 class _SegmentReader:
-    def __init__(self, chars: ServiceChars, *, preserve_layout: bool = False) -> None:
+    def __init__(
+        self, chars: ServiceChars, *, preserve_layout: bool = False, extension_marks: bool = False
+    ) -> None:
         self.chars = chars
         self.preserve_layout = preserve_layout
         self.separators = chars.separators()
@@ -159,6 +174,8 @@ class _SegmentReader:
         self.components: list[str] = []
         self.repetitions: list[Composite] = []
         self.elements: list[DataElement] = []
+        self.extension_marks = extension_marks
+        self.extended: set[ComponentIndex] = set()
 
     def separator(self, char: str) -> None:
         self.components.append("".join(self.token))
@@ -182,6 +199,14 @@ class _SegmentReader:
             if char == self.chars.release:
                 self.token.append(self.literal(source))
                 length += 1
+            elif self.extension_marks and char == _EXTENSION_MARKER:
+                if not self.elements:
+                    raise EdifactError(EdifactCode.SYNTAX)
+                self.extended.add(
+                    ComponentIndex(
+                        len(self.elements) - 1, len(self.repetitions), len(self.components)
+                    )
+                )
             elif char in self.separators:
                 self.separator(char)
                 if char == self.chars.terminator:
@@ -212,9 +237,11 @@ class _SegmentReader:
     def finish(self, leading_breaks: str) -> Segment:
         header, *fields = self.elements
         self.elements.clear()
+        extended = frozenset(self.extended)
+        self.extended.clear()
         match header:
             case ((tag,),) if _TAG.fullmatch(tag):
-                return Segment(tag, tuple(fields), leading_breaks)
+                return Segment(tag, tuple(fields), leading_breaks, extended)
             case _:
                 raise EdifactError(EdifactCode.SYNTAX)
 
@@ -347,6 +374,7 @@ def _control_count(trailer: Segment, count: int, reference: str) -> None:
     raw_count = trailer.simple(0)
     if (
         len(trailer.elements) != _CONTROL_TRAILER_FIELDS
+        or ComponentIndex(0, 0, 0) in trailer.extended
         or _COUNT.fullmatch(raw_count) is None
         or int(raw_count) != count
         or trailer.simple(1) != reference
@@ -368,6 +396,8 @@ def _party(header: Segment, index: int) -> None:
 
 
 def _preparation(header: Segment, index: int, version: int) -> None:
+    if any(field.element == index for field in header.extended):
+        raise EdifactError(EdifactCode.SYNTAX)
     match header.composite(index):
         case day, clock if (
             day.isascii()
@@ -400,18 +430,38 @@ def _identifier(header: Segment) -> MessageIdentifier:
             raise EdifactError(EdifactCode.SYNTAX)
 
 
-def _message(segments: Iterator[Segment], header: Segment) -> Message:
+def _message(
+    segments: Iterator[Segment],
+    header: Segment,
+    validate: Callable[[Message], None] | None = None,
+) -> Message:
     reference = _reference(header, 0)
     identifier = _identifier(header)
     body: list[Segment] = []
     for segment in segments:
         if segment.tag == Tag.MESSAGE_TRAILER:
+            message = Message(identifier, header, tuple(body), segment)
+            if validate is not None:
+                validate(message)
             _control_count(segment, len(body) + 2, reference)
-            return Message(identifier, header, tuple(body), segment)
+            return message
         if segment.tag in Tag or segment.tag == "UNA":
             break
         body.append(segment)
     raise EdifactError(EdifactCode.SYNTAX)
+
+
+def read_message(
+    segments: Iterator[Segment], *, validate: Callable[[Message], None] | None = None
+) -> Message:
+    """Read one standalone UNH/UNT message from a segment stream."""
+    header = next(segments, None)
+    if header is None or header.tag != Tag.MESSAGE_HEADER:
+        raise EdifactError(EdifactCode.SYNTAX)
+    message = _message(segments, header, validate)
+    if next(segments, None) is not None:
+        raise EdifactError(EdifactCode.SYNTAX)
+    return message
 
 
 def _group(segments: Iterator[Segment], header: Segment, version: int) -> FunctionalGroup:
@@ -501,7 +551,10 @@ def _setup(source: _Characters, *, preserve_layout: bool) -> _HeaderSyntax:
     after_advice = source.line_breaks(preserve=preserve_layout)
     charset, syntax_version = _syntax(source, service)
     match syntax_version:
-        case "1" | "2" | "3" if service.repetition is None:
+        case "1" | "2" | "3" if service.repetition is None and charset not in (
+            Charset.UNOW,
+            Charset.UNOX,
+        ):
             return _HeaderSyntax(service, charset, int(syntax_version), explicit, after_advice)
         case "4":
             if not explicit:
@@ -526,11 +579,18 @@ def _syntax(source: _Characters, service: ServiceChars) -> tuple[Charset, str]:
 
 
 def _checked_segments(
-    source: _Characters, syntax: _HeaderSyntax, limits: EdifactLimits, *, preserve_layout: bool
+    source: _Characters,
+    syntax: _HeaderSyntax,
+    limits: EdifactLimits,
+    *,
+    preserve_layout: bool,
+    extension_marks: bool,
 ) -> Iterator[Segment]:
     service = syntax.service
     allowed = service.separators() | {service.release, service.decimal}
-    reader = _SegmentReader(service, preserve_layout=preserve_layout)
+    reader = _SegmentReader(
+        service, preserve_layout=preserve_layout, extension_marks=extension_marks
+    )
     count = 0
     while (segment := reader.segment(source, limits.max_segment_chars)) is not None:
         count += 1
@@ -550,6 +610,14 @@ def read_interchanges(
     preserve_layout: bool = False,
 ) -> Iterator[Interchange]:
     """Read bounded batch interchanges from decoded chunks and verify control envelopes."""
+    return _read_interchanges(
+        chunks, limits, preserve_layout=preserve_layout, extension_marks=False
+    )
+
+
+def _read_interchanges(
+    chunks: Iterable[str], limits: EdifactLimits, *, preserve_layout: bool, extension_marks: bool
+) -> Iterator[Interchange]:
     source = _Characters(chunks)
     while source.peek(1):
         source.stop = source.position + limits.max_interchange_chars
@@ -557,7 +625,9 @@ def read_interchanges(
         if not source.peek(1):
             break
         syntax = _setup(source, preserve_layout=preserve_layout)
-        segments = _checked_segments(source, syntax, limits, preserve_layout=preserve_layout)
+        segments = _checked_segments(
+            source, syntax, limits, preserve_layout=preserve_layout, extension_marks=extension_marks
+        )
         header = next(segments, None)
         if header is None or header.tag != Tag.INTERCHANGE_HEADER:
             raise EdifactError(EdifactCode.SYNTAX)
@@ -594,7 +664,7 @@ def _segments(interchange: Interchange) -> Iterator[Segment]:
     yield interchange.trailer
 
 
-def _serialize(segment: Segment, chars: ServiceChars) -> str:
+def serialize_segment(segment: Segment, chars: ServiceChars) -> str:
     escaped = chars.separators() | {chars.release}
     table = str.maketrans({char: chars.release + char for char in escaped})
     fields = [segment.tag]
@@ -621,6 +691,6 @@ def serialize_interchange(interchange: Interchange) -> Iterator[str]:
     for segment in _segments(interchange):
         if segment.leading_breaks:
             yield segment.leading_breaks
-        yield _serialize(segment, interchange.service)
+        yield serialize_segment(segment, interchange.service)
     if interchange.framing.after_trailer:
         yield interchange.framing.after_trailer

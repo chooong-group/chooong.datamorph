@@ -258,10 +258,17 @@ separators for syntax 1–3, UNA overrides, escaped separators, composites,
 omitted positions and syntax 4 repetitions. It checks UNZ, UNE and UNT
 counts and their references. Decode UNOA and UNOB as ASCII and UNOC
 through UNOL as ISO 8859-1, -2, -5, -7, -3, -4, -6, -8, -9 and -15
-respectively. UNOY accepts decoded Unicode text. UNOW and UNOX encoding
-extensions are outside this reader's scope. A text stream can be
-supplied as `iter(lambda: stream.read(8192), "")`.
+respectively. UNOY, UNOW and UNOX can be read as decoded Unicode text.
+Use `chooong.datamorph_specialized.edifact_bytes.read_encoded_interchange(data)`
+for one complete interchange as bytes. It interprets the ISO 646
+bootstrap through S001, UNOW UTF-8 switches (ISO-IR 196) and the UNOX
+designations and shifts for ISO 646, the UNOC–UNOL ISO 8859 repertoires,
+JIS X 0201/0208/0212, GB 2312 and KS X 1001. Unknown designations report
+`EDI_PROFILE_UNSUPPORTED`. Invalid encoding, including broken switches,
+reports `EDI_SYNTAX_INVALID`. A decoded text stream can be supplied as
+`iter(lambda: stream.read(8192), "")`.
 [ISO/UNECE character repertoires](https://service.gefeg.com/jwg1/Archive/cl/v4x/40215/cl1.htm)
+· [ISO-IR 196 registration](https://itscj.ipsj.or.jp/ir/196.pdf)
 
 The default limits are 65,536 characters per segment and a maximum
 of 16,777,216 characters and 100,000 segments per interchange, including framing. Increase them explicitly with
@@ -283,20 +290,30 @@ The archive is subject to the [UNECE directory terms](https://service.unece.org/
 Its expected SHA-256 is
 `1f94c7663a48bbc99d48e93bab16ed2ee127fda73682e6f4c80363256cbcdcd2`.
 
-`chooong.datamorph_specialized.edifact_directory.load_d96a(path)` loads
-and verifies the local archive. Load it once and reuse the result.
+`chooong.datamorph_specialized.edifact_directory.load_directory(path, version="96A")`
+loads and verifies the local archive. `load_d96a(path)` is the D.96A shortcut.
+Load it once and reuse the result.
 `directory.messages` exposes the 125 published message types and their
 segment usage, nested groups and cardinalities. `directory.validate(interchange)`
 checks the structure, field requirements, representations and code values
-listed in the archive. Unknown directory versions and unknown codes are
-rejected with a `DirectoryError`. Diagnostics expose only the failing
-segment and element identifiers. Business dependencies described in
-prose, external code lists and partner-specific requirements need
-separate validation. The ORDERS plugin above still applies its documented
-purchase-order profile using the shared lexer.
+listed in the archive. It checks dates, times and periods described
+by element 2379, and compares CNT qualifier 2 and the INVOIC qualifier 4
+against the LIN count. Other totals can depend on the message or partner
+agreement. The basic ORDERS plugin uses the same parser and grammar engine
+with its narrower purchase-order profile. `DirectoryError` exposes the
+error code and, when available, the failing segment and element identifiers.
+
+Use the installer with a verified release archive obtained outside the
+pipeline. The script checks the pinned byte length, digest and cross-references
+between the directory tables. It emits the version and sorted message inventory
+as JSON and atomically installs the original ZIP when given `--install-to`.
+When adding support for a new UNECE release, review the source and license,
+pin its digest, size, version and message count in `directory_releases()`'s
+source table and verify that the archive layout and importer match that release.
 
 ```bash
-python examples/integrations/industry/edifact_directory.py /path/to/d96a.zip
+python scripts/check_edifact_directory.py 96A /path/to/d96a.zip --install-to /srv/edifact
+python examples/integrations/industry/edifact_directory.py /srv/edifact/96A/original.zip
 ```
 
 CONTRL is a syntax service message. Use
@@ -305,6 +322,64 @@ with a parsed `CONTRL:4:1:UN` message. It checks the ISO 9735-4 structure,
 the exclusive group branches, service fields, reporting-level error
 codes and acknowledgement dependencies.
 [ISO 9735-4 service message](https://service.gefeg.com/jwg1/Files/v4-9735-4.pdf)
+
+### Partner and industry profiles
+
+Set `id`, `version`, `directory`, `message`, `source` and `rules` in a local
+JSON profile. Record the agreement or implementation guide in `source`.
+Optional `sender`, `receiver` and `association` bind the profile to the
+business exchange. Passing a profile requires each message in the
+interchange to match those conditions.
+
+A field selector uses a segment tag and one-based `element` and `component`
+positions, both defaulting to 1. `equals` filters that component by value.
+`qualifier` filters occurrences by a different `qualifier_component`.
+Rules can bound occurrences, require unique values, require a field when
+another is present, bind a code list, or check an explicit count or sum
+against values selected from other segments. Rules only act on fields present
+in the message unless you require their presence with `occurrences` or
+`required_with`.
+
+For example, this buyer requires a contract reference and checks the item
+number against its January assortment.
+
+```json
+{
+  "id": "buyer-orders", "version": "2.1", "directory": "96A", "message": "ORDERS",
+  "receiver": "BUYER", "source": "Procurement agreement 2.1",
+  "rules": [
+    {"kind": "occurrences", "field": {"segment": "RFF", "equals": "CT"}, "minimum": 1},
+    {"kind": "codes", "field": {"segment": "LIN", "element": 3},
+     "code_list": {"id": "buyer-skus", "version": "2026-01"}}
+  ]
+}
+```
+
+The code list JSON contains `id`, `version` and a list of `codes`.
+`edifact_profiles.load_code_list(path, sha256=expected_digest)` verifies
+the local payload against the host's record of its SHA-256.
+`edifact_profiles.load_profile(path, code_lists=(codes,))` binds the exact
+versions. Supply the returned profile to `directory.validate(document, profile=profile)`.
+
+### EDIFACT pipeline steps
+
+Set `PluginRegistry.with_core(edifact_directory=directory, edifact_profile=profile)`
+and pass the registry to `Pipeline`. Omit `edifact_profile` to apply the
+directory rules alone. Set `execution.allow_python_batch=true`.
+
+| Step | Parameters and result |
+| --- | --- |
+| `industry.edifact.extract` | `field` selects a component. Returns its nonempty values, in wire order, as `List(String)`. No match produces an empty list. |
+| `industry.edifact.transform` | `replacements` contains 1–32 entries with a `field` selector and a replacement `value`. Applies replacements in order and returns escaped interchange text. Both the input and the result must pass directory and profile validation. |
+
+Both steps take decoded `message: String`, propagate null and accept an optional
+`max_message_bytes` from 1 to 65,536 (default 65,536). The limit also applies to
+transform output. Syntax, directory and profile errors use the pipeline's normal
+error channel with no EDIFACT payload in diagnostics.
+
+```bash
+python examples/integrations/industry/edifact_pipeline.py /srv/edifact/96A/original.zip
+```
 
 ## industry.xml.validate
 

@@ -4,12 +4,14 @@ import json
 import math
 from datetime import date
 from decimal import Decimal
+from os import environ
 from pathlib import Path
 
 import polars as pl
 import pytest
 
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
+from chooong.datamorph.core.plugin_api import JsonValue
 from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
 
 TAX = "tax.vat.validate"
@@ -17,7 +19,6 @@ COORDINATES = "geo.coordinates.validate"
 GEOJSON = "geo.geojson.point"
 DISTANCE = "geo.distance.haversine"
 ORDERS = "industry.edifact.orders.parse"
-IDS = frozenset({TAX, COORDINATES, GEOJSON, DISTANCE, ORDERS})
 PROFILE = "d96a_basic"
 RADIUS = 6_371_008.8
 POINT = {"longitude": "lon", "latitude": "lat"}
@@ -76,9 +77,7 @@ def orders(**limits: int) -> Step:
 
 @pytest.fixture
 def specialized() -> PluginRegistry:
-    registry = PluginRegistry.with_core()
-    assert set(registry.plugin_ids) >= IDS
-    return registry
+    return PluginRegistry.with_core()
 
 
 def test_bundled_vat_still_needs_batch_opt_in(tmp_path: Path) -> None:
@@ -278,6 +277,60 @@ def test_edifact_struct_escapes_una_and_batch_invariance(
         }
     )
     assert outputs[0].dtype == expected
+
+
+def test_edifact_pipeline_transforms_then_extracts_validated_orders(tmp_path: Path) -> None:
+    from chooong.datamorph_specialized.edifact_directory import load_d96a
+
+    if (path := environ.get("DATAMORPH_EDIFACT_TEST_D96A")) is None:
+        pytest.skip("local original UNECE D.96A archive was not provisioned")
+    registry = PluginRegistry.with_core(edifact_directory=load_d96a(Path(path)))
+    wire = (
+        "UNB+UNOC:3+SUPPLIER+BUYER+261213:1200+I1'\r\n"
+        "UNH+42+ORDERS:D:96A:UN'BGM+220+PO-42+9'DTM+137:20261213:102'"
+        "LIN+1++GASKET-EPDM:SA'QTY+21:2:PCE'UNS+S'CNT+2:1'UNT+8+42'UNZ+1+I1'"
+    )
+    pl.DataFrame({"wire": [wire, wire.replace("CNT+2:1", "CNT+2:9"), None]}).write_parquet(
+        tmp_path / "source.parquet"
+    )
+    selector: dict[str, JsonValue] = {
+        "segment": "LIN",
+        "element": 3,
+        "qualifier": "SA",
+        "qualifier_component": 2,
+    }
+    steps = [
+        Step(
+            id="map-supplier-item",
+            plugin="industry.edifact.transform",
+            inputs={"message": "wire"},
+            output="mapped",
+            params={"replacements": [{"field": selector, "value": "SEAL+EPDM"}]},
+        ),
+        Step(
+            id="read-mapped-item",
+            plugin="industry.edifact.extract",
+            inputs={"message": "mapped"},
+            output="items",
+            params={"field": selector},
+        ),
+    ]
+    report = (
+        Pipeline(make_config(tmp_path, steps, batch=True, batch_size=1), registry).compile().run()
+    )
+    result = pl.read_parquet(report.output_file)
+    assert result.select("mapped", "items").rows() == [
+        (wire.replace("GASKET-EPDM", "SEAL?+EPDM"), ["SEAL+EPDM"]),
+        (None, None),
+    ]
+    assert report.error_counts_by_code == {"EDI_DIRECTORY_TOTAL_MISMATCH": 1}
+    assert report.error_file is not None
+    issues = pl.read_parquet(report.error_file)
+    assert issues.select("record_index", "step_id", "raw_value").row(0) == (
+        1,
+        "map-supplier-item",
+        None,
+    )
 
 
 def test_edifact_rejects_malformed_and_unsupported_documents(

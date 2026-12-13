@@ -107,6 +107,7 @@ The offline VAT, EDIFACT and XML examples enable Python batch execution.
 | `geo.distance.haversine` | [integrations/geo/distance_haversine.py](integrations/geo/distance_haversine.py) |
 | `geo.geojson.point` | [integrations/geo/geojson_point.py](integrations/geo/geojson_point.py) |
 | `industry.edifact.orders.parse` | [integrations/industry/edifact_orders.py](integrations/industry/edifact_orders.py) |
+| `industry.edifact.extract`, `industry.edifact.transform` | [integrations/industry/edifact_pipeline.py](integrations/industry/edifact_pipeline.py) with a local D.96A archive |
 | `industry.xml.validate` | [integrations/industry/xml_validate.py](integrations/industry/xml_validate.py) |
 | `industry.xml.extract` | [integrations/industry/xml_extract.py](integrations/industry/xml_extract.py) |
 | `tax.vat.validate` | [integrations/tax/vat_validate.py](integrations/tax/vat_validate.py) |

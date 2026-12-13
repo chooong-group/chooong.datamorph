@@ -1,9 +1,11 @@
 """Immutable plugin registry and bundled registrations."""
 
+from __future__ import annotations
+
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Self
+from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel
 
@@ -21,6 +23,10 @@ from chooong.datamorph.core.plugin_api import (
     step_label,
 )
 from chooong.datamorph.integrations.entry_points import PluginDistribution, approved_entries
+
+if TYPE_CHECKING:
+    from chooong.datamorph_specialized.edifact_directory import EdifactDirectory
+    from chooong.datamorph_specialized.edifact_profiles import EdifactProfile
 
 
 def register(candidate: object, announced: str | None = None) -> Plugin:
@@ -92,6 +98,8 @@ class PluginRegistry:
         allowed_external_ids: Iterable[str] = (),
         trusted_distributions: Mapping[str, str] | None = None,
         pseudonymization_key: bytes | None = None,
+        edifact_directory: EdifactDirectory | None = None,
+        edifact_profile: EdifactProfile | None = None,
     ) -> Self:
         """Build a snapshot of bundled plugins and explicitly approved entry points."""
         from chooong.datamorph.plugins.builtin import BUNDLED_PLUGINS
@@ -101,6 +109,12 @@ class PluginRegistry:
             from chooong.datamorph.plugins.privacy import pseudonymize_plugin
 
             plugins = (*plugins, pseudonymize_plugin(pseudonymization_key))
+        if edifact_directory is not None:
+            from chooong.datamorph_specialized.edifact_pipeline import edifact_plugins
+
+            plugins = (*plugins, *edifact_plugins(edifact_directory, edifact_profile))
+        elif edifact_profile is not None:
+            raise PluginRegistrationError("an EDIFACT profile requires an EDIFACT directory")
         return cls(
             plugins,
             allowed_external_ids=allowed_external_ids,

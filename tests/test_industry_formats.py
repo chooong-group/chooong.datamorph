@@ -70,6 +70,54 @@ def test_edifact_extended_repertoires_in_decoded_text() -> None:
 
 
 @pytest.mark.parametrize(
+    ("syntax", "wire_value", "expected"),
+    [
+        ("UNOW", b"Livrer \x1b%G\xe6\x9d\xb1\xe4\xba\xac\x1b%@", "Livrer 東京"),
+        ("UNOX", b"Dispatch \x1b$BF|K\\\x1b(B", "Dispatch 日本"),
+        ("UNOX", b"\x1b-F\xc1\xc8\xc7\xcd\xc1", "ΑΘΗΝΑ"),
+        ("UNOX", b"\x1b-F\x0eAHGMA\x0f", "ΑΘΗΝΑ"),
+    ],
+)
+def test_edifact_wire_code_extensions(syntax: str, wire_value: bytes, expected: str) -> None:
+    from chooong.datamorph_specialized.edifact_bytes import read_encoded_interchange
+
+    raw = (
+        f"UNB+{syntax}:4+SUPPLIER+BUYER+20261213:1200+I1'".encode()
+        + b"UNH+42+ORDERS:D:96A:UN'FTX+AAI+++"
+        + wire_value
+        + b"'UNT+3+42'UNZ+1+I1'"
+    )
+    document = read_encoded_interchange(raw)
+    (message,) = document.entries
+    assert isinstance(message, Message)
+    assert message.body[0].simple(3) == expected
+
+
+@pytest.mark.parametrize(
+    ("syntax", "value", "code"),
+    [
+        ("UNOW", b"\x1b%G\xed\xa0\x80\x1b%@", EdifactCode.SYNTAX),
+        ("UNOW", b"\x1b%G\xe6\x9d\xb1", EdifactCode.SYNTAX),
+        ("UNOW", b"\x1b%Gabc+123\x1b%@", EdifactCode.SYNTAX),
+        ("UNOX", b"\x1b$BF\x1b(B", EdifactCode.SYNTAX),
+        ("UNOX", b"\xc1", EdifactCode.SYNTAX),
+        ("UNOX", b"\x1b(Zsample", EdifactCode.PROFILE),
+    ],
+)
+def test_edifact_invalid_wire_code_extensions(syntax: str, value: bytes, code: EdifactCode) -> None:
+    from chooong.datamorph_specialized.edifact_bytes import read_encoded_interchange
+
+    raw = (
+        f"UNB+{syntax}:4+SUPPLIER+BUYER+20261213:1200+I1'".encode()
+        + b"UNH+42+ORDERS:D:96A:UN'FTX+AAI+++"
+        + value
+        + b"'UNT+3+42'UNZ+1+I1'"
+    )
+    with pytest.raises(EdifactError, match=code):
+        read_encoded_interchange(raw)
+
+
+@pytest.mark.parametrize(
     ("text", "code"),
     [
         (GROUPED.replace("UNT+3+17'", "UNT+2+17'"), EdifactCode.SYNTAX),

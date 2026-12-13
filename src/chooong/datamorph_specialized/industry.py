@@ -19,16 +19,28 @@ from chooong.datamorph.plugins import (
     PythonBatchPlugin,
 )
 from chooong.datamorph_specialized.common import Params, manifest
-from chooong.datamorph_specialized.edifact import EdifactError, Segment, ServiceChars, read_segments
+from chooong.datamorph_specialized.edifact import (
+    EdifactError,
+    Message,
+    Segment,
+    ServiceChars,
+    read_message,
+    read_segments,
+)
+from chooong.datamorph_specialized.edifact_directory import (
+    DirectoryError,
+    SegmentGroup,
+    SegmentUse,
+    validate_structure,
+)
+from chooong.datamorph_specialized.edifact_semantics import calendar_date, mismatched_control_total
 
 MESSAGE: Final = "message"
 MAX_BYTES: Final = 64 * 1024
 MAX_LINES: Final = 500
 PYTHON_CHUNK_ROWS: Final = 128
 UNA_LENGTH: Final = 9
-DATE: Final = re.compile(r"[0-9]{8}")
 LINE_NUMBER: Final = re.compile(r"[0-9]{1,6}")
-COUNT: Final = re.compile(r"[0-9]{1,10}")
 UNIT: Final = re.compile(r"[A-Z0-9]{1,3}")
 QUANTITY: Final = {
     ".": re.compile(r"[0-9]{1,15}(?:\.[0-9]{1,3})?"),
@@ -64,6 +76,15 @@ class Tag(StrEnum):
 
 
 ORDERS_TAGS: Final = frozenset(Tag)
+D96A_BASIC_STRUCTURE: Final = (
+    SegmentUse(Tag.HEADER, 1, 1),
+    SegmentUse(Tag.DOCUMENT, 1, 1),
+    SegmentUse(Tag.DATE, 1, 1),
+    SegmentGroup(1, 1, MAX_LINES, (SegmentUse(Tag.LINE, 1, 1), SegmentUse(Tag.QUANTITY, 1, 1))),
+    SegmentUse(Tag.SUMMARY, 1, 1),
+    SegmentUse(Tag.COUNT, 0, 1),
+    SegmentUse(Tag.TRAILER, 1, 1),
+)
 
 
 class Profile(StrEnum):
@@ -146,41 +167,30 @@ def identifier_at(segment: Segment, index: int, max_length: int) -> str:
             raise InvalidMessage(IssueCode.SEGMENT)
 
 
-def expect(segments: Iterator[Segment], tag: Tag, length: int) -> Segment:
-    segment = next(segments, None)
-    if segment is None or segment.tag != tag or len(segment.elements) != length:
+def check_width(segment: Segment, length: int) -> None:
+    if len(segment.elements) != length:
         raise InvalidMessage(IssueCode.SEGMENT)
-    return segment
 
 
-def header(segments: Iterator[Segment]) -> str:
-    segment = expect(segments, Tag.HEADER, 2)
-    if segment.elements[1] != (("ORDERS", "D", "96A", "UN"),):
-        raise InvalidMessage(IssueCode.PROFILE)
-    return identifier_at(segment, 0, 14)
-
-
-def order_number(segments: Iterator[Segment]) -> str:
-    segment = expect(segments, Tag.DOCUMENT, 3)
+def order_number(segment: Segment) -> str:
+    check_width(segment, 3)
     if segment.elements[0] != (("220",),) or segment.elements[2] != (("9",),):
         raise InvalidMessage(IssueCode.PROFILE)
     return identifier_at(segment, 1, 35)
 
 
-def order_date(segments: Iterator[Segment]) -> date:
-    ((fields,),) = expect(segments, Tag.DATE, 1).elements
-    match fields:
-        case "137", text, "102" if DATE.fullmatch(text):
-            pass
-        case _:
-            raise InvalidMessage(IssueCode.SEGMENT)
-    try:
-        return date(int(text[:4]), int(text[4:6]), int(text[6:]))
-    except ValueError:
-        raise InvalidMessage(IssueCode.SEGMENT) from None
+def order_date(segment: Segment) -> date:
+    match segment.elements:
+        case ((("137", text, "102"),),):
+            try:
+                return calendar_date(text)
+            except ValueError:
+                pass
+    raise InvalidMessage(IssueCode.SEGMENT)
 
 
 def parse_quantity(segment: Segment, decimal: str) -> Quantity:
+    check_width(segment, 1)
     ((fields,),) = segment.elements
     units: str | None
     match fields:
@@ -215,50 +225,47 @@ def read_line(segment: Segment, qty: Segment, decimal: str) -> OrderLine:
     return OrderLine(int(line), item, qualifier, quantity.value, quantity.unit)
 
 
-def read_lines(
-    segments: Iterator[Segment], chars: ServiceChars, limit: int
-) -> tuple[OrderLine, ...]:
+def project_order(message: Message, chars: ServiceChars) -> Order:
+    beginning, order_day, *details = message.body
+    number, when = order_number(beginning), order_date(order_day)
+    if details[-1].tag == Tag.COUNT:
+        count = details.pop()
+        match count.elements:
+            case ((("2", _),),) if not mismatched_control_total(message, canonical_line_count=True):
+                pass
+            case _:
+                raise InvalidMessage(IssueCode.SEGMENT)
+    section = details.pop()
+    if section.elements != ((("S",),),):
+        raise InvalidMessage(IssueCode.SEGMENT)
     lines: list[OrderLine] = []
     line_numbers: set[int] = set()
-    for segment in segments:
-        if segment.tag == Tag.SUMMARY:
-            if lines and segment.elements == ((("S",),),):
-                return tuple(lines)
-            break
-        if segment.tag != Tag.LINE:
-            break
-        if len(lines) == limit:
-            raise InvalidMessage(IssueCode.LIMIT)
-        line = read_line(segment, expect(segments, Tag.QUANTITY, 1), chars.decimal)
+    line_segments = iter(details)
+    for item, quantity in zip(line_segments, line_segments, strict=True):
+        line = read_line(item, quantity, chars.decimal)
         if line.line_number in line_numbers:
             raise InvalidMessage(IssueCode.SEGMENT)
         line_numbers.add(line.line_number)
         lines.append(line)
-    raise InvalidMessage(IssueCode.SEGMENT)
+    return Order(message.header.simple(0), number, when, tuple(lines))
 
 
-def verify_trailer(segments: Iterator[Segment], reference: str, lines: int) -> None:
-    trailer = next(segments, None)
-    count = 5 + 2 * lines  # UNH, BGM, DTM, UNS and UNT plus a LIN/QTY pair per line.
-    if trailer is not None and trailer.tag == Tag.COUNT:
-        if trailer.elements != ((("2", str(lines)),),):
-            raise InvalidMessage(IssueCode.SEGMENT)
-        count += 1
-        trailer = next(segments, None)
-    if trailer is None or trailer.tag != Tag.TRAILER:
-        raise InvalidMessage(IssueCode.SYNTAX)
-    match trailer.elements:
-        case (((raw_count,),), ((raw_reference,),)):
-            pass
-        case _:
-            raise InvalidMessage(IssueCode.SYNTAX)
-    if (
-        not COUNT.fullmatch(raw_count)
-        or int(raw_count) != count
-        or raw_reference != reference
-        or next(segments, None) is not None
-    ):
-        raise InvalidMessage(IssueCode.SYNTAX)
+def _basic_profile(segments: Iterator[Segment]) -> Iterator[Segment]:
+    header = next(segments, None)
+    if header is None or header.tag != Tag.HEADER:
+        raise InvalidMessage(IssueCode.SEGMENT)
+    check_width(header, 2)
+    if header.elements[1] != (("ORDERS", "D", "96A", "UN"),):
+        raise InvalidMessage(IssueCode.PROFILE)
+    identifier_at(header, 0, 14)
+    yield header
+    yield from segments
+
+
+def _basic_structure(message: Message, line_limit: int) -> None:
+    if sum(segment.tag == Tag.LINE for segment in message.body) > line_limit:
+        raise InvalidMessage(IssueCode.LIMIT)
+    validate_structure(message, D96A_BASIC_STRUCTURE)
 
 
 def parse(message: str, params: OrdersParams) -> Order:
@@ -273,13 +280,16 @@ def parse(message: str, params: OrdersParams) -> Order:
         if chars.repetition is not None:
             raise InvalidMessage(IssueCode.SYNTAX)
         message = message[UNA_LENGTH:]
-    segments = order_segments(message, chars)
-    reference = header(segments)
-    number = order_number(segments)
-    when = order_date(segments)
-    lines = read_lines(segments, chars, params.max_lines)
-    verify_trailer(segments, reference, len(lines))
-    return Order(reference, number, when, lines)
+    try:
+        parsed = read_message(
+            _basic_profile(order_segments(message, chars)),
+            validate=lambda framed: _basic_structure(framed, params.max_lines),
+        )
+    except EdifactError as exc:
+        raise InvalidMessage(IssueCode(exc.code)) from None
+    except DirectoryError:
+        raise InvalidMessage(IssueCode.SEGMENT) from None
+    return project_order(parsed, chars)
 
 
 def parse_chunk(

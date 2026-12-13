@@ -29,6 +29,8 @@ The [quickstart](quickstart.md) shows how to assemble and run a pipeline.
 
 [EDIFACT interchange syntax in Python](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#edifact-interchange-syntax-in-python)
 
+[Generic EDIFACT extraction and transformation](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#edifact-pipeline-steps)
+
 ### XML and UBL 2.1
 
 [Validate against the 65 bundled document XSDs](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryxmlvalidate) ·

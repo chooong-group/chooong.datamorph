@@ -14,6 +14,7 @@ from typing import Final
 from zipfile import BadZipFile, ZipFile
 
 from chooong.datamorph_specialized.edifact import (
+    ComponentIndex,
     Composite,
     FunctionalGroup,
     Interchange,
@@ -21,14 +22,21 @@ from chooong.datamorph_specialized.edifact import (
     Segment,
     Tag,
 )
+from chooong.datamorph_specialized.edifact_profiles import (
+    Codes,
+    EdifactProfile,
+    FieldRef,
+    RequiredWith,
+    Total,
+)
+from chooong.datamorph_specialized.edifact_semantics import (
+    mismatched_control_total,
+    valid_date_time,
+)
 
 D96A_SHA256: Final = "1f94c7663a48bbc99d48e93bab16ed2ee127fda73682e6f4c80363256cbcdcd2"
-_D96A_SIZE: Final = 1_353_622
-_D96A_VERSION: Final = "96A"
-_D96A_MESSAGE_COUNT: Final = 125
 _MAX_MATCH_OPERATIONS: Final = 1_000_000
 _ROOT_FRAME_COUNT: Final = 1
-_MESSAGE_FILE: Final = re.compile(r"([A-Z]{6})_D\.96A")
 _TABLE_HEADER: Final = re.compile(r"\s*Pos\s+Tag\s+Name\s+S\s+R\s*")
 _STRUCTURE_ROW: Final = re.compile(
     r"(?P<position>[0-9]{4})\s+[+*#|X-]?\s*"
@@ -55,6 +63,10 @@ class DirectoryCode(StrEnum):
     STRUCTURE = "EDI_DIRECTORY_STRUCTURE_INVALID"
     FIELD = "EDI_DIRECTORY_FIELD_INVALID"
     CODE = "EDI_DIRECTORY_CODE_UNKNOWN"
+    DATE = "EDI_DIRECTORY_DATE_INVALID"
+    TOTAL = "EDI_DIRECTORY_TOTAL_MISMATCH"
+    PROFILE = "EDI_DIRECTORY_PROFILE_MISMATCH"
+    RULE = "EDI_DIRECTORY_PROFILE_RULE_FAILED"
     LIMIT = "EDI_DIRECTORY_VALIDATION_LIMIT"
 
 
@@ -68,6 +80,33 @@ class DirectoryError(ValueError):
         self.code = code
         self.segment = segment
         self.element = element
+
+
+@dataclass(frozen=True, slots=True)
+class DirectoryRelease:
+    version: str
+    sha256: str
+    size: int
+    message_count: int
+    source: str
+
+
+_RELEASES: Final = MappingProxyType(
+    {
+        "96A": DirectoryRelease(
+            "96A",
+            D96A_SHA256,
+            1_353_622,
+            125,
+            "https://github.com/smooks/unedifact/blob/5d11e96017dfb63f6b049066817039665c530b5d/d96a/mapping/d96a.zip",
+        ),
+    }
+)
+
+
+def directory_releases() -> tuple[DirectoryRelease, ...]:
+    """Return the directory versions for which an archive and importer are pinned."""
+    return tuple(_RELEASES.values())
 
 
 class RepresentationKind(StrEnum):
@@ -245,14 +284,17 @@ def _message_structure(lines: list[str]) -> tuple[MessagePart, ...]:
     return structure
 
 
-def _message_catalog(archive: ZipFile) -> dict[str, tuple[MessagePart, ...]]:
+def _message_catalog(
+    archive: ZipFile, release: DirectoryRelease
+) -> dict[str, tuple[MessagePart, ...]]:
+    message_file = re.compile(r"([A-Z]{6})_D\." + re.escape(release.version))
     with ZipFile(BytesIO(archive.read("TRMD.ZIP"))) as messages:
         catalog = {
             match[1]: _message_structure(messages.read(path).decode("cp437").splitlines())
             for path in sorted(messages.namelist())
-            if (match := _MESSAGE_FILE.fullmatch(path)) is not None
+            if (match := message_file.fullmatch(path)) is not None
         }
-    if len(catalog) != _D96A_MESSAGE_COUNT:
+    if len(catalog) != release.message_count:
         raise DirectoryError(DirectoryCode.CATALOG)
     return catalog
 
@@ -299,6 +341,12 @@ class _Matcher:
         yield from self.groups[key]
 
 
+def validate_structure(message: Message, parts: tuple[MessagePart, ...]) -> None:
+    tags = (message.header.tag, *(segment.tag for segment in message.body), message.trailer.tag)
+    if len(tags) not in _Matcher(tags).sequence(parts, 0):
+        raise DirectoryError(DirectoryCode.STRUCTURE)
+
+
 @dataclass(frozen=True, slots=True)
 class EdifactDirectory:
     version: str
@@ -308,16 +356,63 @@ class EdifactDirectory:
     representations: Mapping[str, Representation]
     code_lists: Mapping[str, frozenset[str]]
 
-    def validate(self, interchange: Interchange) -> None:
+    def validate(self, interchange: Interchange, *, profile: EdifactProfile | None = None) -> None:
         """Check all messages against this directory, preserving the input model."""
         decimal = interchange.service.decimal if interchange.explicit_advice else None
+        if profile is not None:
+            self.check_profile(profile)
+            for index, expected in ((1, profile.spec.sender), (2, profile.spec.receiver)):
+                if expected is not None and expected != interchange.header.composite(index)[0]:
+                    raise DirectoryError(DirectoryCode.PROFILE)
         for item in interchange.entries:
             messages = item.messages if isinstance(item, FunctionalGroup) else (item,)
             for message in messages:
                 self.validate_message(message, decimal_mark=decimal)
+                if profile is not None:
+                    self._validate_profile(message, profile)
+
+    def _validate_profile(self, message: Message, profile: EdifactProfile) -> None:
+        spec = profile.spec
+        if spec.message != message.identifier.name or (
+            spec.association is not None and spec.association != message.identifier.association
+        ):
+            raise DirectoryError(DirectoryCode.PROFILE)
+        if (failed := profile.failed_rule(message)) is not None:
+            code = DirectoryCode.CODE if isinstance(failed, Codes) else DirectoryCode.RULE
+            raise DirectoryError(code, segment=failed.field.segment)
+
+    def check_profile(self, profile: EdifactProfile) -> None:
+        """Check that the profile selects fields of its declared message and release."""
+        spec = profile.spec
+        parts = self.messages.get(spec.message)
+        if self.version != spec.directory or parts is None:
+            raise DirectoryError(DirectoryCode.PROFILE)
+        tags = frozenset(_segment_tags(parts))
+        for rule in spec.rules:
+            self._check_profile_field(rule.field, tags)
+            if isinstance(rule, Total):
+                self._check_profile_field(rule.items, tags)
+            elif isinstance(rule, RequiredWith):
+                self._check_profile_field(rule.when, tags)
+
+    def _check_profile_field(self, ref: FieldRef, tags: frozenset[str]) -> None:
+        fields = self.segments.get(ref.segment, ())
+        if ref.segment not in tags or ref.element > len(fields):
+            raise DirectoryError(DirectoryCode.PROFILE, segment=ref.segment)
+        field = fields[ref.element - 1]
+        width = len(self.composites.get(field.identifier, (field,)))
+        if max(ref.component, ref.qualifier_component) > width:
+            raise DirectoryError(
+                DirectoryCode.PROFILE, segment=ref.segment, element=field.identifier
+            )
 
     def validate_message(self, message: Message, *, decimal_mark: str | None = None) -> None:
         identifier = message.identifier
+        if identifier.name == "CONTRL":
+            from chooong.datamorph_specialized.edifact_contrl import validate_contrl
+
+            validate_contrl(message)
+            return
         if (identifier.version, identifier.release, identifier.agency) != ("D", self.version, "UN"):
             raise DirectoryError(DirectoryCode.VERSION)
         parts = self.messages.get(identifier.name)
@@ -328,11 +423,11 @@ class EdifactDirectory:
     def _validate_structure(
         self, message: Message, parts: tuple[MessagePart, ...], decimal_mark: str | None
     ) -> None:
-        tags = (message.header.tag, *(segment.tag for segment in message.body), message.trailer.tag)
-        if len(tags) not in _Matcher(tags).sequence(parts, 0):
-            raise DirectoryError(DirectoryCode.STRUCTURE)
+        validate_structure(message, parts)
         for segment in message.body:
             self._validate_segment(segment, decimal_mark)
+        if mismatched_control_total(message):
+            raise DirectoryError(DirectoryCode.TOTAL, segment="CNT", element="6066")
 
     def _validate_segment(self, segment: Segment, decimal_mark: str | None) -> None:
         if segment.tag == "UNS":
@@ -348,37 +443,56 @@ class EdifactDirectory:
                 raise DirectoryError(
                     DirectoryCode.FIELD, segment=segment.tag, element=field.identifier
                 )
-            for components in occurrences or ((),):
-                self._validate_field(segment.tag, field, components, decimal_mark)
+            for occurrence, components in enumerate(occurrences or ((),)):
+                self._validate_field(
+                    segment, field, ComponentIndex(index, occurrence, 0), components, decimal_mark
+                )
 
     def _validate_field(
-        self, segment: str, field: Field, components: Composite, decimal_mark: str | None
+        self,
+        segment: Segment,
+        field: Field,
+        position: ComponentIndex,
+        components: Composite,
+        decimal_mark: str | None,
     ) -> None:
         definition = self.composites.get(field.identifier)
         if len(components) > (len(definition) if definition is not None else 1):
-            raise DirectoryError(DirectoryCode.FIELD, segment=segment, element=field.identifier)
+            raise DirectoryError(DirectoryCode.FIELD, segment=segment.tag, element=field.identifier)
         if not any(components):
             if field.required:
-                raise DirectoryError(DirectoryCode.FIELD, segment=segment, element=field.identifier)
+                raise DirectoryError(
+                    DirectoryCode.FIELD, segment=segment.tag, element=field.identifier
+                )
             return
         if definition is None:
-            self._validate_value(segment, field, components[0], decimal_mark)
+            self._validate_value(segment, field, components[0], decimal_mark, position)
             return
         for index, component in enumerate(definition):
             value = components[index] if index < len(components) else ""
-            self._validate_value(segment, component, value, decimal_mark)
+            component_position = ComponentIndex(position.element, position.occurrence, index)
+            self._validate_value(segment, component, value, decimal_mark, component_position)
+        if field.identifier == "C507" and not valid_date_time(components, decimal_mark):
+            raise DirectoryError(DirectoryCode.DATE, segment=segment.tag, element="2380")
 
     def _validate_value(
-        self, segment: str, field: Field, value: str, decimal_mark: str | None
+        self,
+        segment: Segment,
+        field: Field,
+        value: str,
+        decimal_mark: str | None,
+        index: ComponentIndex,
     ) -> None:
         if not value and not field.required:
             return
         rule = field.representation or self.representations[field.identifier]
-        if not rule.accepts(value, decimal_mark):
-            raise DirectoryError(DirectoryCode.FIELD, segment=segment, element=field.identifier)
+        if not rule.accepts(value, decimal_mark) or (
+            rule.kind is RepresentationKind.NUMERIC and index in segment.extended
+        ):
+            raise DirectoryError(DirectoryCode.FIELD, segment=segment.tag, element=field.identifier)
         codes = self.code_lists.get(field.identifier)
         if codes is not None and value not in codes:
-            raise DirectoryError(DirectoryCode.CODE, segment=segment, element=field.identifier)
+            raise DirectoryError(DirectoryCode.CODE, segment=segment.tag, element=field.identifier)
 
 
 def _segment_tags(parts: tuple[MessagePart, ...]) -> Iterator[str]:
@@ -405,26 +519,31 @@ def _check_catalog(directory: EdifactDirectory) -> None:
                 raise DirectoryError(DirectoryCode.CATALOG, element=identifier)
 
 
-def load_d96a(path: Path) -> EdifactDirectory:
-    """Read the pinned original UN/EDIFACT ZIP from a local path."""
+def load_directory(path: Path, *, version: str) -> EdifactDirectory:
+    """Read the original UN/EDIFACT ZIP for a pinned version from a local path."""
+    release = _RELEASES.get(version)
+    if release is None:
+        raise DirectoryError(DirectoryCode.VERSION)
     try:
-        if not path.is_file() or path.stat().st_size != _D96A_SIZE:
+        if not path.is_file() or path.stat().st_size != release.size:
             raise DirectoryError(DirectoryCode.CATALOG)
         with path.open("rb") as stream:
-            content = stream.read(_D96A_SIZE + 1)
-        if sha256(content).hexdigest() != D96A_SHA256:
+            content = stream.read(release.size + 1)
+        if len(content) != release.size or sha256(content).hexdigest() != release.sha256:
             raise DirectoryError(DirectoryCode.CATALOG)
         with ZipFile(BytesIO(content)) as archive:
-            messages = _message_catalog(archive)
-            segments = _fields(_dictionary(archive, "TRSD.ZIP", "TRSD.96A"), _SEGMENT_HEADER)
-            composites = _fields(_dictionary(archive, "TRCD.ZIP", "TRCD.96A"), _COMPOSITE_HEADER)
-            representations = _representations(_dictionary(archive, "TRED.ZIP", "TRED.96A"))
-            codes = _code_lists(_dictionary(archive, "UNCL.ZIP", "UNCL-1.96A"))
-            codes.update(_code_lists(_dictionary(archive, "UNCL.ZIP", "UNCL-2.96A")))
+            messages = _message_catalog(archive, release)
+            segments = _fields(_dictionary(archive, "TRSD.ZIP", f"TRSD.{version}"), _SEGMENT_HEADER)
+            composites = _fields(
+                _dictionary(archive, "TRCD.ZIP", f"TRCD.{version}"), _COMPOSITE_HEADER
+            )
+            representations = _representations(_dictionary(archive, "TRED.ZIP", f"TRED.{version}"))
+            codes = _code_lists(_dictionary(archive, "UNCL.ZIP", f"UNCL-1.{version}"))
+            codes.update(_code_lists(_dictionary(archive, "UNCL.ZIP", f"UNCL-2.{version}")))
     except (OSError, KeyError, BadZipFile):
         raise DirectoryError(DirectoryCode.CATALOG) from None
     directory = EdifactDirectory(
-        _D96A_VERSION,
+        version,
         MappingProxyType(messages),
         MappingProxyType(segments),
         MappingProxyType(composites),
@@ -433,3 +552,8 @@ def load_d96a(path: Path) -> EdifactDirectory:
     )
     _check_catalog(directory)
     return directory
+
+
+def load_d96a(path: Path) -> EdifactDirectory:
+    """Read the pinned original D.96A archive from a local path."""
+    return load_directory(path, version="96A")
