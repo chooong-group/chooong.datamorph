@@ -1,17 +1,7 @@
 # Tax, Geo and Industry plugins
 
-The `chooong.datamorph-specialized` wheel adds tax, geospatial, UN/EDIFACT
-and UBL Order XML operations. Install it alongside the matching version of
-`chooong.datamorph`. Run the following from the
-[checkout environment](installation.md#install-from-a-checkout).
-
-```bash
-uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
-uv pip install --find-links dist/specialized chooong.datamorph-specialized==0.1.0
-```
-
-Approve each ID and pass the registry to the pipeline as shown in the
-[complete integration example](using-plugins.md#use-an-integration-plugin).
+DataMorph includes tax, geospatial, UN/EDIFACT and UBL Order XML operations.
+[Run an integration plugin](using-plugins.md#use-an-integration-plugin)
 
 Set `execution.allow_python_batch=true` for local VAT, EDIFACT and XML steps.
 Geo and VIES replay use native expressions. All plugins preserve row order,
@@ -209,8 +199,8 @@ and 500 order lines per document. `max_document_bytes`, `max_depth`,
 is checked before copying text to Python. XML parsing rejects DOCTYPE,
 disables external entity resolution and resolves schema imports from the
 bundled catalog. Schema hints, URLs and paths in input documents are inert.
-The pinned lxml wheel provides XSD validation. It is installed separately
-under BSD-3-Clause and includes upstream native dependency notices.
+The pinned lxml dependency provides XSD validation under BSD-3-Clause
+and includes upstream native dependency notices.
 [lxml distribution](https://pypi.org/project/lxml/6.2.1/)
 
 Geo, Tax and Industry omit raw coordinate values, VAT IDs and documents from

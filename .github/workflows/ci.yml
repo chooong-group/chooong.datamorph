@@ -41,16 +41,13 @@ jobs:
           python-version: "3.14"
       - run: uv lock --check
       - run: uv sync --frozen
-      - name: Install plugin wheels for tests
+      - name: Install external batch fixture for tests
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
-          for package in banking-commerce finance tax-geo-industry insurance automotive electronics; do
-            uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" "integrations/$package"
-          done
           uv pip install --no-deps "$RUNNER_TEMP"/plugin-wheel/*.whl
-      - run: uv run --frozen --no-sync ruff check src integrations tests
-      - run: uv run --frozen --no-sync ruff format --check src integrations tests
-      - run: uv run --frozen --no-sync mypy src integrations tests
+      - run: uv run --frozen --no-sync ruff check src tests
+      - run: uv run --frozen --no-sync ruff format --check src tests
+      - run: uv run --frozen --no-sync mypy src tests
       - name: Run the full suite with branch coverage on Python 3.14
         run: uv run --frozen --no-sync pytest --cov --cov-report=term-missing
       - name: Run the full suite on each other supported CPython version
@@ -193,12 +190,9 @@ jobs:
             uv pip check --python "$test_python"
             (cd "$RUNNER_TEMP" && "$test_python" -I -c "from chooong.datamorph import Pipeline, PipelineConfig; from chooong.datamorph.plugins import PluginRegistry, Step; import chooong.datamorph.rust")
           done
-      - name: Test plugin backends and domain plugins from installed wheels
+      - name: Test bundled domains and plugin backends with both Polars runtimes
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
-          for package in banking-commerce finance tax-geo-industry insurance automotive electronics; do
-            uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" "integrations/$package"
-          done
           uv run --frozen --no-sync twine check --strict "$RUNNER_TEMP"/plugin-wheel/*.whl
           test_dir="$PWD/tests"
           for index in 32 64; do
@@ -208,14 +202,15 @@ jobs:
             if [ "$RUNNER_OS" = Windows ]; then test_python="$test_env/Scripts/python.exe"; fi
             polars="polars==1.44.2"
             if [ "$index" = 64 ]; then polars="polars[rt64]==1.44.2"; fi
-            uv pip install --python "$test_python" dist/*.whl \
-              "$RUNNER_TEMP"/plugin-wheel/*.whl "$polars" 'pytest>=8.2,<10'
+            uv pip install --python "$test_python" dist/*.whl "$polars" 'pytest>=8.2,<10'
             uv pip check --python "$test_python"
             (cd "$RUNNER_TEMP" && POLARS_FORCE_PKG="$index" POLARS_MAX_THREADS=4 \
-              "$test_python" -I -m pytest -q "$test_dir/test_plugin_backends.py" \
-                "$test_dir/test_p0_completion.py" "$test_dir/test_standard_plugins.py" \
+              "$test_python" -I -m pytest -q "$test_dir/test_p0_completion.py" "$test_dir/test_standard_plugins.py" \
                 "$test_dir/test_specialized_plugins.py" "$test_dir/test_finance_plugins.py" \
                 "$test_dir/test_p2_extensions.py" "$test_dir/test_domain_plugin_packs.py")
+            uv pip install --python "$test_python" --no-deps "$RUNNER_TEMP"/plugin-wheel/*.whl
+            (cd "$RUNNER_TEMP" && POLARS_FORCE_PKG="$index" POLARS_MAX_THREADS=4 \
+              "$test_python" -I -m pytest -q "$test_dir/test_plugin_backends.py")
             if [ "$index" = 32 ] && [ "$RUST_TARGET" = x86_64-unknown-linux-gnu ]; then
               (cd "$RUNNER_TEMP" && POLARS_MAX_THREADS=4 "$test_python" -I -m pytest -q "$test_dir/test_examples.py")
             fi
@@ -263,8 +258,9 @@ jobs:
           test_python="$RUNNER_TEMP/sdist-test/bin/python"
           uv pip install --python "$test_python" "$RUNNER_TEMP"/sdist-wheel/*.whl
           uv pip check --python "$test_python"
+          example="$PWD/examples/integrations/industry/xml_validate.py"
           cd "$RUNNER_TEMP"
-          "$test_python" -I -c "from chooong.datamorph import Pipeline, PipelineConfig; from chooong.datamorph.plugins import PluginRegistry, Step; import chooong.datamorph.rust"
+          "$test_python" -I "$example"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-sdist

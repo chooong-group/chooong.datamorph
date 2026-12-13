@@ -2,7 +2,7 @@
 
 The default registry includes Math, Country, Contact, Units, Dedup, Records
 and the Privacy field transformations. The host supplies a key to register
-pseudonymization. Banking and Commerce use the optional domain wheel.
+pseudonymization. Banking and Commerce plugins are bundled.
 
 Expression steps use `inputs` and `output`. The output can reuse an input
 column name. Null propagates unless stated otherwise. With several required
@@ -74,19 +74,9 @@ original field or remove it with a column projection.
 
 ## Banking and Commerce
 
-After [installing DataMorph in the checkout](installation.md#install-from-a-checkout),
-build and install the Banking and Commerce wheel in the same environment.
-
-```bash
-uv build --wheel --out-dir dist/plugins integrations/banking-commerce
-uv pip install --find-links dist/plugins chooong.datamorph-domains==0.1.0
-```
-
-The host approves individual IDs with
-`PluginRegistry.with_core(allowed_external_ids={"banking.iban.validate"}, trusted_distributions={"chooong.datamorph-domains": "0.1.0"})`.
-Pass that registry to `Pipeline(config, registry=registry)`. These plugins
-use native Polars expressions. They process records offline with the supplied
-reference data. Syntax and checksum validation cover the identifier itself.
+Banking and Commerce plugins ship with DataMorph. Use their IDs in
+`Pipeline(config)`. They use native Polars expressions and process records
+offline with the supplied reference data. Syntax and checksum validation cover the identifier itself.
 Banking diagnostics retain the field name and omit raw values even under
 `include_raw_value=true`.
 

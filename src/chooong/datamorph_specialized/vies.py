@@ -16,13 +16,13 @@ from typing import Annotated, Final, Self
 
 import certifi
 import polars as pl
-from chooong.datamorph_specialized.common import Params, manifest
-from chooong.datamorph_specialized.tax import COUNTRIES
-from chooong.datamorph_specialized.xml_validation import parse_document
 from lxml import etree
 from pydantic import Field, field_validator, model_validator
 
 from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, IssueRule
+from chooong.datamorph_specialized.common import Params, manifest
+from chooong.datamorph_specialized.tax import COUNTRIES
+from chooong.datamorph_specialized.xml_validation import parse_document
 
 VALUE: Final = "value"
 HOST: Final = "ec.europa.eu"

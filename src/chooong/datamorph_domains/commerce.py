@@ -5,10 +5,10 @@ from enum import StrEnum
 from typing import Annotated, Final, Self
 
 import polars as pl
-from chooong.datamorph_domains.common import VALUE, NoParams, Params, manifest
 from pydantic import Field, model_validator
 
 from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, IssueRule
+from chooong.datamorph_domains.common import VALUE, NoParams, Params, manifest
 
 SUPPLIER: Final = "supplier"
 SKU: Final = "sku"

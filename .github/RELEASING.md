@@ -3,6 +3,8 @@
 See [Contributing](../CONTRIBUTING.md) for executable build and import checks.
 CI builds ABI3 wheels for Linux and macOS (x86_64/ARM64) and Windows (x86_64),
 tests each on CPython 3.12–3.14, and rebuilds the sdist into a wheel.
+Each platform wheel contains all official integrations. The release uploads
+those five wheels and the single `chooong.datamorph` sdist.
 Builds use the pinned Maturin and Rust versions and locked Cargo dependencies.
 Linux wheel builds use Zig 0.15.2 and the manylinux_2_28 baseline.
 
@@ -16,7 +18,8 @@ A separate explicit release decision is required before tagging or publishing.
 When preparing an authorized release, keep versions in `pyproject.toml`,
 `datamorph-core/Cargo.toml`, `uv.lock` and `datamorph-core/Cargo.lock` consistent
 and add versioned changelog notes. Review `LICENSE`, `THIRD_PARTY_NOTICES.txt`
-and `licenses/rust-std.html` against the bundled native components.
+and the files under `licenses/` against the bundled native components and
+UBL schema catalog.
 
 Documentation deployment is a separate manual workflow gated by
 `PAGES_DEPLOY_ENABLED` and the `github-pages` environment.

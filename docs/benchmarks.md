@@ -568,7 +568,7 @@ done
 ## P1 Finance historical rates
 
 The benchmark runs the exponent lookup, amount validation and historical
-conversion through an installed Finance wheel. It uses a full inline
+conversion through the bundled finance plugins. It uses a full inline
 snapshot of 16,384 synthetic directed quotes for 128 codes over 128 days.
 The Linux ARM64 worker used Polars 1.44.2 with UInt32 indices, one Polars
 thread, a 512 MiB cgroup memory limit and zero swap. The generated inputs
@@ -594,16 +594,10 @@ The timer includes compilation, snapshot binding and output publication.
 The cgroup peak includes filesystem cache. Staging sizes are logical file
 sizes sampled every 10 ms.
 
-Extend the `datamorph-bench:local` image built from the current checkout
-as described under [Reproduce the limited runs](#reproduce-the-limited-runs).
+Use the `datamorph-bench:local` image from
+[Reproduce the limited runs](#reproduce-the-limited-runs).
 
 ```bash
-docker build -t datamorph-finance-bench:local - <<'DOCKERFILE'
-FROM datamorph-bench:local
-RUN uv build --wheel --out-dir /tmp/finance-wheel integrations/finance && \
-    uv pip install --no-deps --python .venv/bin/python /tmp/finance-wheel/*.whl
-DOCKERFILE
-
 scratch=$(mktemp -d)
 finance_run() {
     local memory=$1
@@ -613,7 +607,7 @@ finance_run() {
       -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
       -e POLARS_MEMORY_PREFETCH=no_prefetch \
       --mount "type=bind,source=$scratch,target=/data" --workdir /app \
-      --entrypoint /app/.venv/bin/python datamorph-finance-bench:local \
+      --entrypoint /app/.venv/bin/python datamorph-bench:local \
       -m benchmarks.finance_plugins "$@"
 }
 
@@ -631,8 +625,7 @@ done
 
 ## XML and EDIFACT orders
 
-The worker reads Parquet and writes Parquet through the installed
-`chooong.datamorph-specialized` wheel. The XML run validates the UBL 2.1
+The worker reads and writes Parquet through the bundled industry plugins. The XML run validates the UBL 2.1
 XSD and then extracts the order. The EDIFACT run parses the D.96A ORDERS
 profile. Each input has one generated order per row. Valid XML documents
 have about 633 bytes with one line or 4,142 bytes with 16 lines. The
@@ -678,17 +671,11 @@ and verified 10,031 diagnostic records.
 
 ### Run the Industry benchmark
 
-Extend the `datamorph-bench:local` image from
+Use the `datamorph-bench:local` image from
 [Reproduce the limited runs](#reproduce-the-limited-runs). Set `scratch` to
 an empty writable directory on the drive under test.
 
 ```bash
-docker build -t datamorph-industry-bench:local - <<'DOCKERFILE'
-FROM datamorph-bench:local
-RUN uv build --wheel --out-dir /tmp/industry-wheel integrations/tax-geo-industry && \
-    uv pip install --python .venv/bin/python /tmp/industry-wheel/*.whl
-DOCKERFILE
-
 scratch=$(mktemp -d)
 industry_run() {
     local memory=$1 threads=$2
@@ -698,7 +685,7 @@ industry_run() {
       -e POLARS_ROW_GROUP_PREFETCH_SIZE=1 -e POLARS_INFLIGHT_SINK_MORSEL_LIMIT=1 \
       -e POLARS_MEMORY_PREFETCH=no_prefetch \
       --mount "type=bind,source=$scratch,target=/data" --workdir /app \
-      --entrypoint /app/.venv/bin/python datamorph-industry-bench:local \
+      --entrypoint /app/.venv/bin/python datamorph-bench:local \
       -m benchmarks.industry_plugins "$@"
 }
 

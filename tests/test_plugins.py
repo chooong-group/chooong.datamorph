@@ -1,6 +1,7 @@
 """Public contract tests using real Polars plans and entry point loading."""
 
 import os
+import re
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -478,57 +479,8 @@ def test_pipeline_combines_core_and_approved_plugin(
     entries.extend([entry(name), entry("blocked", "missing:plugin")])
     registry = PluginRegistry.with_core(allowed_external_ids={name}, trusted_distributions=TRUST)
     assert calls == [name]
-    assert registry.plugin_ids == (
-        "contact.email.normalize",
-        "contact.phone.normalize",
-        "core.cast",
-        "core.columns.rename",
-        "core.columns.select",
-        "core.columns.split",
-        "core.conditional.when",
-        "core.currency.convert",
-        "core.currency.minor_units",
-        "core.currency.normalize",
-        "core.date.add",
-        "core.date.business_days",
-        "core.date.convert_calendar",
-        "core.date.diff",
-        "core.date.extract",
-        "core.date.fiscal_period",
-        "core.date.format",
-        "core.date.parse",
-        "core.datetime.parse",
-        "core.fill_null",
-        "core.lookup",
-        "core.mapping.replace",
-        "core.money.format",
-        "core.money.parse",
-        "core.money.round",
-        "core.null.normalize",
-        "core.number.parse_decimal",
-        "core.struct.field",
-        "core.text.concat",
-        "core.text.lower",
-        "core.text.normalize",
-        "core.text.replace",
-        "core.text.strip",
-        "core.text.upper",
-        "core.timezone.convert",
-        "core.timezone.localize",
-        "core.validate.compare",
-        "core.validate.range",
-        "core.validate.regex",
-        "core.validate.required",
-        "country.normalize",
-        "dedup.mark",
-        name,
-        "math.calculate",
-        "privacy.anonymize",
-        "privacy.mask",
-        "records.deduplicate",
-        "reference.rust.increment",
-        "units.convert",
-    )
+    bundled = PluginRegistry.with_core().plugin_ids
+    assert registry.plugin_ids == tuple(sorted((*bundled, name)))
 
     source, target = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"qty": [" qty:42 "]}).write_parquet(source)
@@ -700,14 +652,15 @@ def test_engine_rejects_unverified_pipeline_even_with_core_id(tmp_path: Path, ac
     assert not target.exists()
 
 
-def test_core_id_collision_rejected_before_any_load(
-    entry_points_fixture: tuple[list[EntryPoint], list[str]],
+@pytest.mark.parametrize("bundled_id", ["core.cast", "finance.fx.convert"])
+def test_bundled_id_collision_rejected_before_any_load(
+    bundled_id: str, entry_points_fixture: tuple[list[EntryPoint], list[str]]
 ) -> None:
     entries, calls = entry_points_fixture
-    entries.extend([entry(QUANTITY_ID), entry("core.cast", "missing:plugin")])
-    with pytest.raises(PluginRegistrationError, match=r"core\.cast.*duplicate"):
+    entries.extend([entry(QUANTITY_ID), entry(bundled_id, "missing:plugin")])
+    with pytest.raises(PluginRegistrationError, match=rf"{re.escape(bundled_id)}.*duplicate"):
         PluginRegistry.with_core(
-            allowed_external_ids={QUANTITY_ID, "core.cast"}, trusted_distributions=TRUST
+            allowed_external_ids={QUANTITY_ID, bundled_id}, trusted_distributions=TRUST
         )
     assert calls == []
 

@@ -9,7 +9,6 @@ from enum import StrEnum
 from typing import Annotated, Final
 
 import polars as pl
-from chooong.datamorph_specialized.common import Params, manifest
 from pydantic import Field
 
 from chooong.datamorph.plugins import (
@@ -19,6 +18,7 @@ from chooong.datamorph.plugins import (
     PluginBackend,
     PythonBatchPlugin,
 )
+from chooong.datamorph_specialized.common import Params, manifest
 
 MESSAGE: Final = "message"
 MAX_BYTES: Final = 64 * 1024

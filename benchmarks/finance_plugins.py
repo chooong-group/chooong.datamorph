@@ -14,7 +14,6 @@ import polars as pl
 from benchmarks.measurements import Measurement, digest
 from benchmarks.parquet_engine import CGROUP, bytes_or_none, sample_staging
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 DAYS: Final = 128
 CODES_COUNT: Final = 128
@@ -183,14 +182,10 @@ def measure_run(
     if limit is None or swap != 0:
         raise ValueError("measurement requires a fixed cgroup memory.max and swap disabled")
     config = make_config(directory, input_file, diagnostics)
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={step.plugin for step in config.steps},
-        trusted_distributions={"chooong.datamorph-finance": "0.1.0"},
-    )
     errors = None if config.error_handling.sink is None else config.error_handling.sink.path
     with sample_staging(config.sink.path, errors, enabled=True) as staged:
         measurement = Measurement.start()
-        report = Pipeline(config, registry=registry).compile().run()
+        report = Pipeline(config).compile().run()
         metrics = measurement.finish(report.input_rows)
     peak = bytes_or_none(CGROUP / "memory.peak")
     rejected = (rows + invalid_every - 1) // invalid_every

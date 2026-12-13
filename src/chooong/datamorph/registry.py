@@ -116,7 +116,7 @@ class PluginRegistry:
         return self.registered_plugins[plugin_id].describe()
 
     def distribution(self, plugin_id: str) -> PluginDistribution | None:
-        """Return the approved distribution identity, if loaded by discovery."""
+        """Return the approved entry-point origin, or None for explicit registrations."""
         if plugin_id not in self.registered_plugins:
             raise KeyError(plugin_id)
         return self.origins.get(plugin_id)

@@ -1,6 +1,6 @@
 # Tax, Geo and Industry plugins
 
-Package `chooong.datamorph-specialized`
+Included in `chooong.datamorph`.
 
 | Plugin ID | Input roles → output | Rules and diagnostics |
 | --- | --- | --- |
@@ -20,15 +20,10 @@ range. Each error identifies the axis column. Row diagnostics omit raw data.
 
 ## Run from the checkout
 
-```bash
-uv sync --frozen
-uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
-uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
-```
+Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
+and run `Pipeline(config)`.
 
-Approve IDs with `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-specialized": "0.1.0"})` and
-pass the registry to `Pipeline(config, registry=registry)`. Enable
-`execution.allow_python_batch` for `tax.vat.validate` and the Industry
+Enable `execution.allow_python_batch` for `tax.vat.validate` and the Industry
 plugins. Use Parquet for structured output. An XML input row contains one
 UTF-8 document up to 64 KiB, 32 levels, 4,096 elements and 500 order lines.
 The XML parser rejects DOCTYPE and resolves XSD imports from its packaged catalog.
@@ -68,7 +63,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"value": ["DE136695976", "DE136695977", "EL123456783", None]})
 plugin_id = "tax.vat.validate"
@@ -93,11 +87,7 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["vat_id"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -124,7 +114,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"vat": ["DE100", "DE200", "DE301", "DE500"]})
 plugin_id = "tax.vat.vies.validate"
@@ -159,11 +148,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     for evidence in pl.read_parquet(report.output_file)["vies_evidence"]:
         print(evidence["vat_id"], evidence["request_date"], evidence["environment"])
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -193,7 +178,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"lon": [13.4, 181.0, None], "lat": [52.5, 0.0, 10.0]})
 plugin_id = "geo.coordinates.validate"
@@ -217,11 +201,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["point"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -248,7 +228,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame(
     {
@@ -279,11 +258,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     for metres in pl.read_parquet(report.output_file)["metres"]:
         print(f"{metres:.3f} m")
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -311,7 +286,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"lon": [13.4, 10.0], "lat": [52.5, 92.0]})
 plugin_id = "geo.geojson.point"
@@ -335,11 +309,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["geometry"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -366,7 +336,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"lon": [13.4, 10.0, None], "lat": [52.5, 86.0, 0.0]})
 plugin_id = "geo.coordinates.transform"
@@ -394,11 +363,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     output = pl.read_parquet(report.output_file)
     for point in output["web_mercator"].drop_nulls():
         print(f"x={point['x']:.3f} m, y={point['y']:.3f} m")
@@ -427,7 +392,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 message = (
     "UNH+42+ORDERS:D:96A:UN'"
@@ -462,11 +426,7 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     output = pl.read_parquet(report.output_file)
     for order in output["order"].drop_nulls():
         print("Order:", order["order_number"], order["order_date"])
@@ -498,7 +458,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 ORDER = """<Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
        xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
@@ -536,11 +495,7 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     output = pl.read_parquet(report.output_file)
     print("XML preserved:", output["result"][0] == ORDER)
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -568,7 +523,7 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph.plugins import Step
 
 order = """<Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
        xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
@@ -584,11 +539,6 @@ order = """<Order xmlns="urn:oasis:names:specification:ubl:schema:xsd:Order-2"
 </Order>"""
 
 plugin_id = "industry.xml.extract"
-registry = PluginRegistry.with_core(
-    allowed_external_ids={plugin_id},
-    trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-)
-
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
     target = Path(directory) / "output.parquet"
@@ -611,7 +561,7 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     parsed = pl.read_parquet(report.output_file)["parsed_order"][0]
     print("Order:", parsed["order_id"], parsed["issue_date"])
     for line in parsed["lines"]:

@@ -1,7 +1,6 @@
 """P1 plugin contracts through the public pipeline API."""
 
 import hmac
-from importlib.metadata import entry_points
 from pathlib import Path
 from secrets import token_bytes
 
@@ -9,7 +8,7 @@ import polars as pl
 import pytest
 
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
-from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, StepValidationError
+from chooong.datamorph.plugins import PluginRegistry, StepValidationError
 
 DOMAIN_IDS = frozenset(
     {
@@ -77,15 +76,9 @@ def make_step(
 
 @pytest.fixture
 def domains() -> PluginRegistry:
-    installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if not installed & DOMAIN_IDS:
-        pytest.skip("install the separately built DataMorph domains wheel")
-    assert installed >= DOMAIN_IDS
-    assert not DOMAIN_IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(
-        allowed_external_ids=DOMAIN_IDS,
-        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
-    )
+    registry = PluginRegistry.with_core()
+    assert set(registry.plugin_ids) >= DOMAIN_IDS
+    return registry
 
 
 @pytest.mark.parametrize(

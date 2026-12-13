@@ -7,11 +7,11 @@ from string import ascii_uppercase
 from typing import Annotated, Final, Self
 
 import polars as pl
-from chooong.datamorph_domains.common import VALUE, NoParams, Params, manifest
 from pydantic import Field, model_validator
 
 from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, IssueRule
 from chooong.datamorph.plugins.country import ISO_ALPHA2_CODES
+from chooong.datamorph_domains.common import VALUE, NoParams, Params, manifest
 
 IBAN_FORM: Final = r"\A[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}\z"
 BIC_FORM: Final = r"\A[A-Z0-9]{4}[A-Z]{2}[A-Z0-9]{2}(?:[A-Z0-9]{3})?\z"

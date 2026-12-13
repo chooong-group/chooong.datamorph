@@ -16,7 +16,7 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 | `Pipeline.compile()` | Resolve plugin IDs and roles, bind parameters, check paths and validate the schema along the steps. Returns an `ExecutionPlan`. |
 | `ExecutionPlan.explain()` | Describe planned steps, execution mode and destinations before a run. |
 | `ExecutionPlan.run()` | Read the data, execute the steps and write the result and configured diagnostics. Returns an `ExecutionReport`. |
-| `PluginRegistry.with_core(allowed_external_ids=..., trusted_distributions=...)` | Build a registry snapshot with built-in plugins and approved installed entry points. |
+| `PluginRegistry.with_core(allowed_external_ids=..., trusted_distributions=...)` | Build a registry snapshot with Core, official integrations and approved third-party entry points. |
 | `registry.plugin_ids` | List the registered IDs in that snapshot. |
 
 A plan is reusable while its source is unchanged. Recompile after modifying
@@ -36,7 +36,7 @@ local file and process adapters.
 | Python | CPython 3.12–3.14 |
 | Polars | 1.44 or later in the 1.x series. Native Rust expressions require 1.44.2 with the matching 32-bit or 64-bit index runtime. |
 | Rust build | Rust 1.95.0 as pinned in `rust-toolchain.toml`. |
-| Plugin contract | `PLUGIN_API_VERSION = 1`. Update integration wheels with the matching base build. |
+| Plugin contract | `PLUGIN_API_VERSION = 1`. Check third-party plugins against this API version. |
 | Configuration | Version 1. Generate its schema with `PipelineConfig.model_json_schema()`. |
 
 During 0.x, documented incompatible changes ship in a minor release and are

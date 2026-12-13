@@ -1,16 +1,15 @@
-"""Public pipeline coverage for the installed insurance, automotive and electronics wheels."""
+"""Public pipeline coverage for the bundled insurance, automotive and electronics plugins."""
 
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from importlib.metadata import entry_points
 from pathlib import Path
 
 import polars as pl
 import pytest
 
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
-from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, Step, StepValidationError
+from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
 
 IDS = {
     "insurance.policy.id.normalize",
@@ -37,21 +36,9 @@ SNAPSHOT = {"source": "synthetic", "version": "rev-1"}
 
 @pytest.fixture
 def registry() -> PluginRegistry:
-    installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if not installed & IDS:
-        pytest.skip("install the insurance, automotive and electronics wheels")
-    assert installed >= IDS
-    assert not IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    selected = PluginRegistry.with_core(
-        allowed_external_ids=IDS,
-        trusted_distributions={
-            "chooong.datamorph-insurance": "0.1.0",
-            "chooong.datamorph-automotive": "0.1.0",
-            "chooong.datamorph-electronics": "0.1.0",
-        },
-    )
-    assert set(selected.plugin_ids) >= IDS
-    return selected
+    registry = PluginRegistry.with_core()
+    assert set(registry.plugin_ids) >= IDS
+    return registry
 
 
 def make_step(

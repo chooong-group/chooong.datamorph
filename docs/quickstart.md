@@ -2,7 +2,7 @@
 
 This example reads a CSV, trims and converts the `quantity` column, writes
 valid records to NDJSON and records the rejected row in a second NDJSON file.
-It uses built-in plugins from the base wheel. [Installation](installation.md)
+It uses built-in plugins included in DataMorph. [Installation](installation.md)
 
 Save the script as `example.py`. In an application environment run
 `python example.py`. From the repository's `.venv`, run

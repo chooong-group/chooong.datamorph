@@ -13,8 +13,6 @@ from typing import TYPE_CHECKING, Annotated, Final, Self
 from zipfile import BadZipFile, ZipFile
 
 import polars as pl
-from chooong.datamorph_specialized.common import Params, manifest
-from chooong.datamorph_specialized.xml_validation import parse_document, xml_parser
 from lxml import etree
 from pydantic import Field, model_validator
 
@@ -25,6 +23,8 @@ from chooong.datamorph.plugins import (
     PluginBackend,
     PythonBatchPlugin,
 )
+from chooong.datamorph_specialized.common import Params, manifest
+from chooong.datamorph_specialized.xml_validation import parse_document, xml_parser
 
 if TYPE_CHECKING:
     from lxml.etree._docloader import _InputDocument

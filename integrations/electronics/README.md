@@ -1,6 +1,6 @@
 # Electronics plugins
 
-Package `chooong.datamorph-electronics`
+Included in `chooong.datamorph`.
 
 | Plugin ID | Input roles → output | Rules and diagnostics |
 | --- | --- | --- |
@@ -12,16 +12,11 @@ Package `chooong.datamorph-electronics`
 
 ## Run from the checkout
 
-```bash
-uv sync --frozen
-uv build --wheel --out-dir dist/electronics integrations/electronics
-uv pip install --no-deps dist/electronics/chooong_datamorph_electronics-*.whl
-```
+Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
+and run `Pipeline(config)`.
 
-Approve each configured ID using `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-electronics": "0.1.0"})`
-and pass the registry to `Pipeline(config, registry=registry)`. The component
-parser requires `execution.allow_python_batch=true`. Use Parquet for the
-structured results. Raw values are omitted from row diagnostics.
+The component parser requires `execution.allow_python_batch=true`. Use
+Parquet for structured results. Raw values are omitted from row diagnostics.
 
 ## Configuration
 
@@ -61,7 +56,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"manufacturer": ["VENDOR-A", "VENDOR-B"], "part": [" 000a-B ", "000a-B"]})
 plugin_id = "electronics.mpn.normalize"
@@ -90,11 +84,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -121,7 +111,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"manufacturer": ["VENDOR-A", "VENDOR-B"], "part": ["000a-B", "000a-B"]})
 plugin_id = "electronics.bom.lookup"
@@ -157,11 +146,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -188,14 +173,9 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph.plugins import Step
 
 plugin_id = "electronics.component_value.parse"
-registry = PluginRegistry.with_core(
-    allowed_external_ids={plugin_id},
-    trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
-)
-
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
     target = Path(directory) / "output.parquet"
@@ -218,7 +198,7 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     for value in pl.read_parquet(report.output_file)["resistance"]:
         print(value["amount"], value["unit"])
     print(
@@ -248,7 +228,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"label": ["QFN16", "0603"]})
 plugin_id = "electronics.package.normalize"
@@ -281,11 +260,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -313,7 +288,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame(
     {
@@ -354,11 +328,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-electronics": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     for row in pl.read_parquet(report.output_file)["result"]:
         print(row["reference"], row["mpn"], row["profile_version"], row["metadata_complete"])
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}

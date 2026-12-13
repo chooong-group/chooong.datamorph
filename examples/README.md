@@ -62,12 +62,7 @@ Install the fixture package before running the
 
 ### Standard plugins
 
-The Banking and Commerce examples use the optional wheel. Install it once in
-the development environment. Each example approves its own plugin ID.
-
 ```bash
-uv build --wheel --out-dir dist/domains integrations/banking-commerce
-uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
 uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 ```
 
@@ -92,12 +87,9 @@ uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 
 ### Finance plugins
 
-Install the optional Finance wheel into the development environment. The
-examples approve the plugin IDs they use and work with synthetic snapshots.
+The finance examples use synthetic snapshots.
 
 ```bash
-uv build --wheel --out-dir dist/finance integrations/finance
-uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
 uv run --frozen --no-sync python examples/integrations/finance/reporting.py
 ```
 
@@ -112,13 +104,9 @@ plugins and prints the rate date, snapshot version and row diagnostics.
 
 ### Tax, Geo and Industry plugins
 
-Install the specialized wheel in the development environment. The examples
-approve their own plugin ID. The offline VAT, EDIFACT and XML examples enable
-Python batch execution explicitly.
+The offline VAT, EDIFACT and XML examples enable Python batch execution.
 
 ```bash
-uv build --wheel --out-dir dist/specialized integrations/tax-geo-industry
-uv pip install --no-deps dist/specialized/chooong_datamorph_specialized-*.whl
 uv run --frozen --no-sync python examples/integrations/industry/edifact_orders.py
 ```
 
@@ -139,8 +127,7 @@ to submit the documented synthetic IDs to the European Commission test service.
 
 ### Insurance, Automotive and Electronics plugins
 
-Install the optional wheel for the domain you are running. The respective
-READMEs list the parameters and expected output. [Insurance](../integrations/insurance/README.md) · [Automotive](../integrations/automotive/README.md) · [Electronics](../integrations/electronics/README.md)
+The domain guides list the parameters and expected output. [Insurance](../integrations/insurance/README.md) · [Automotive](../integrations/automotive/README.md) · [Electronics](../integrations/electronics/README.md)
 
 | Plugin ID | Example |
 | --- | --- |

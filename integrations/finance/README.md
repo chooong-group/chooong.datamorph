@@ -1,6 +1,6 @@
 # Finance plugins
 
-Package `chooong.datamorph-finance`
+Included in `chooong.datamorph`.
 
 | Plugin ID | Input roles → output | Rules and diagnostics |
 | --- | --- | --- |
@@ -10,16 +10,11 @@ Package `chooong.datamorph-finance`
 
 ## Run from the checkout
 
-```bash
-uv sync --frozen
-uv build --wheel --out-dir dist/finance integrations/finance
-uv pip install --no-deps dist/finance/chooong_datamorph_finance-*.whl
-```
+Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
+and run `Pipeline(config)`.
 
-Add the IDs you use to `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"})`
-and pass the registry to `Pipeline(config, registry=registry)`. Give every
-step `params.currencies` with `source`, `version` and `entries`. Each entry
-has a unique uppercase `code` and an `exponent` of 0–4 or null.
+Give every step `params.currencies` with `source`, `version` and `entries`. Each
+entry has a unique uppercase `code` and an `exponent` of 0–4 or null.
 
 For FX, also choose `target_currency`, `mode` (`half_to_even` or
 `half_away_from_zero`) and a `rates` snapshot with `source`, `version`,
@@ -54,7 +49,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"code": ["JPY", "EUR", "KWD", "XAU", None]})
 currencies = {
@@ -90,11 +84,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-finance": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     output = pl.read_parquet(report.output_file)
     print(output.select("code", "exponent").rows())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -123,7 +113,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame(
     {
@@ -166,11 +155,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-finance": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     output = pl.read_parquet(report.output_file)
     print(output.select("code", "amount").rows())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
@@ -200,13 +185,9 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph.plugins import Step
 
 plugin_id = "finance.fx.convert"
-registry = PluginRegistry.with_core(
-    allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"}
-)
-
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
     target = Path(directory) / "output.parquet"
@@ -261,7 +242,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     for row in pl.read_parquet(report.output_file)["converted"]:
         print(row["rate_date"], row["amount"], row["currency"], row["snapshot_version"])
     print(

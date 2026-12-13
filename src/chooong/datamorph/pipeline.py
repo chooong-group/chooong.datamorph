@@ -8,10 +8,11 @@ import os
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Final, Never
+from typing import Never
 from uuid import uuid4
 
 import polars as pl
@@ -108,7 +109,10 @@ from chooong.datamorph.plugins.columns.projection import ResolvedColumns
 from chooong.datamorph.plugins.records import Remove, ResolvedRecords
 from chooong.datamorph.registry import PluginRegistry
 
-DEFAULT_REGISTRY: Final = PluginRegistry.with_core()
+
+@cache
+def _default_registry() -> PluginRegistry:
+    return PluginRegistry.with_core()
 
 
 class PipelineAbort(DataMorphError, RuntimeError):
@@ -589,7 +593,7 @@ class TextExecution:
 @dataclass(frozen=True, slots=True)
 class Pipeline:
     config: PipelineConfig
-    registry: PluginRegistry = DEFAULT_REGISTRY
+    registry: PluginRegistry = field(default_factory=_default_registry)
     filesystem: FileSystemPolicy | None = None
     diagnostic_key: bytes | None = field(default=None, repr=False)
 

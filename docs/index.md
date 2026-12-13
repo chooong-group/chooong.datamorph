@@ -13,7 +13,7 @@ format you select.
 
 | Task | Guide |
 | --- | --- |
-| Install the base package or an integration wheel | [Installation](installation.md) |
+| Install DataMorph | [Installation](installation.md) |
 | Read a CSV, convert a value and inspect the output | [Quickstart](quickstart.md) |
 | Configure a step or activate a separately installed plugin | [Use plugins](using-plugins.md) |
 | Reorder text columns and insert a fixed separator, prefix or suffix | [Combine text columns](pipelines.md#combine-text-columns) |
@@ -32,6 +32,6 @@ a plugin registry. `ExecutionPlan.run()` writes the result and returns a
 report with accepted and rejected row counts and output paths.
 [Python API](python-api.md)
 
-The base wheel includes the bundled plugins. Install optional integration
-wheels alongside it and approve the IDs you want your application to run.
-[Install and activate integrations](using-plugins.md#use-an-integration-plugin)
+DataMorph includes all official integrations. Configure their plugin IDs
+in the pipeline steps.
+[Use an integration plugin](using-plugins.md#use-an-integration-plugin)

@@ -1,7 +1,7 @@
 OASIS Universal Business Language (UBL) 2.1, OASIS Standard, 4 November 2013
 Copyright (c) OASIS Open 2001-2013. All Rights Reserved.
 
-The optional specialized wheel includes ubl_order_2_1.zip. This is a subset
+The DataMorph distribution includes ubl_order_2_1.zip. This is a subset
 of the official release archive below consisting of its UBL Order runtime
 schema and transitive XSD imports. Each included XSD is byte-for-byte unchanged
 with its original notices. The schema bundle includes the OASIS UBL library,
