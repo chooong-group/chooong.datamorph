@@ -211,26 +211,37 @@ def test_d96a_partner_profile_binds_codes_and_checks_required_reference(
             "code_list":{"id":"buyer-skus","version":"2026-12"}},
            {"kind":"occurrences","field":{"segment":"RFF","equals":"CT"},"minimum":1,
             "maximum":1},
-           {"kind":"unique","field":{"segment":"LIN"}}
+           {"kind":"unique","field":{"segment":"LIN"}},
+           {"kind":"sum","field":{"segment":"CNT","component":2,"qualifier":"23"},
+            "items":{"segment":"QTY","component":2,"qualifier":"21"}},
+           {"kind":"required_with","field":{"segment":"CNT","equals":"23"},
+            "when":{"segment":"QTY","equals":"21"}}
          ]}
         """,
         encoding="utf-8",
     )
     code_list = load_code_list(codes, sha256=sha256(codes.read_bytes()).hexdigest())
     profile = load_profile(spec, code_lists=(code_list,))
-    template = "BGM+220+PO-42+9'DTM+137:20261231:102'{}LIN+1++{}:BP'UNS+S'"
-    for reference, item, issue in (
-        ("RFF+CT:AGREEMENT-184'", "VALVE-DN25", None),
-        ("RFF+CT:AGREEMENT-184'", "VALVE-DN32", "EDI_DIRECTORY_CODE_UNKNOWN"),
-        ("RFF+ON:PO-42'", "VALVE-DN25", "EDI_DIRECTORY_PROFILE_RULE_FAILED"),
+    order = (
+        "BGM+220+PO-42+9'DTM+137:20261231:102'RFF+CT:AGREEMENT-184'"
+        "LIN+1++VALVE-DN25:BP'QTY+21:1.75:PCE'"
+        "LIN+2++GASKET-EPDM:BP'QTY+21:2.4:PCE'UNS+S'CNT+23:4.15'"
+    )
+    for body, issue, segment in (
+        (order, None, None),
+        (order.replace("VALVE-DN25", "VALVE-DN32"), DirectoryCode.CODE, "LIN"),
+        (order.replace("CT:AGREEMENT-184", "ON:PO-42"), DirectoryCode.RULE, "RFF"),
+        (order.replace("LIN+2", "LIN+1"), DirectoryCode.RULE, "LIN"),
+        (order.replace("23:4.15", "23:4.16"), DirectoryCode.RULE, "CNT"),
+        (order.replace("CNT+23:4.15'", ""), DirectoryCode.RULE, "CNT"),
     ):
-        body = template.format(reference, item)
         (document,) = read_interchanges((_interchange("ORDERS", body, body.count("'")),))
         if issue is None:
             catalog.validate(document, profile=profile)
         else:
-            with pytest.raises(DirectoryError, match=issue):
+            with pytest.raises(DirectoryError, match=issue) as err:
                 catalog.validate(document, profile=profile)
+            assert err.value.segment == segment
 
     codes.write_bytes(codes.read_bytes().replace(b"2026-12", b"2027-01"))
     with pytest.raises(ValueError, match="integrity"):
