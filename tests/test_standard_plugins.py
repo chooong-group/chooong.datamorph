@@ -105,12 +105,25 @@ def test_math_reports_disjoint_failures(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("source", "target", "number", "expected"),
     [
+        ("mm", "m", 1_000.0, 1.0),
+        ("cm", "m", 100.0, 1.0),
+        ("km", "m", 1.0, 1_000.0),
+        ("in", "cm", 1.0, 2.54),
+        ("ft", "m", 1.0, 0.3048),
+        ("yd", "m", 1.0, 0.9144),
+        ("mg", "kg", 1_000_000.0, 1.0),
+        ("g", "kg", 1_000.0, 1.0),
+        ("t", "kg", 1.0, 1_000.0),
+        ("oz", "g", 1.0, 28.349523125),
         ("lb", "kg", 1.0, 0.45359237),
+        ("mL", "L", 1_000.0, 1.0),
+        ("m3", "L", 1.0, 1_000.0),
         ("degF", "degC", 32.0, 0.0),
         ("degC", "degF", 100.0, 212.0),
         ("K", "degF", 273.15, 32.0),
         ("mi", "km", 1.0, 1.609344),
         ("gal_us", "L", 1.0, 3.785411784),
+        ("K", "K", 0.0, 0.0),
     ],
 )
 def test_units(tmp_path: Path, source: str, target: str, number: float, expected: float) -> None:
@@ -122,6 +135,10 @@ def test_units(tmp_path: Path, source: str, target: str, number: float, expected
     assert report.error_counts_by_code == {"UNIT_NON_FINITE": 1}
     values = pl.read_parquet(report.output_file)["value"].to_list()
     assert values == [pytest.approx(expected), None]
+
+
+def test_units_reject_cross_dimension_parameters_at_compile(tmp_path: Path) -> None:
+    pl.DataFrame({"value": [1.0]}).write_parquet(tmp_path / "source.parquet")
     with pytest.raises(StepValidationError, match="same dimension"):
         Pipeline(
             make_config(tmp_path, [make_step("units.convert", {"from_unit": "m", "to_unit": "kg"})])

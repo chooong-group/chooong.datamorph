@@ -19,6 +19,9 @@
 - Add `industry.edifact.extract` and `industry.edifact.transform` for pipelines
   with a host-provisioned directory. Read UNOW and registered UNOX encodings
   from byte interchanges. Move the basic ORDERS profile to the shared parser.
+- Honor the S001 wire encoding, including UCS and legacy code pages.
+  Support ISO 2022 graphic tables supplied by the host and the ISO/IEC 10646
+  switches and implementation levels.
 - Add an explicit VIES client with request budgets, retries, rate limiting
   and a circuit breaker. New VIES snapshots can store the source and capture
   date for offline replay.
@@ -127,6 +130,10 @@
 
 - Parse String-to-Float32 casts at the target width in nearest mode and return
   exact Float32 casts through the pipeline without a Polars schema error.
+- Allow exact Decimal-to-Decimal casts across precisions and scales.
+- Check D.96A section markers, required document identification, and
+  header parties in ORDRSP and PRICAT. Apply the IFTIAG change reference,
+  INVRPT package scope and REMADV settlement currency and date requirements.
 - Reject an all-zero Polish NIP in the offline VAT check.
 - Restore the Win32 ACL structure layout used when overwriting result and diagnostic files.
 - Preserve extended access ACLs when replacing output and diagnostic files

@@ -84,7 +84,9 @@ def exact_native(expr: pl.Expr, source: DType, target: DType) -> pl.Expr:
 
 
 def numeric_pair(source: DType, target: DType) -> bool:
-    if source in (pl.Boolean, pl.Decimal) and target in (pl.Boolean, pl.Decimal):
+    if (source == pl.Boolean and target.is_decimal()) or (
+        source.is_decimal() and target == pl.Boolean
+    ):
         return False
     if (source.is_float() and target.is_decimal()) or (source.is_decimal() and target.is_float()):
         return False

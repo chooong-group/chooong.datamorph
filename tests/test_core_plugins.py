@@ -788,3 +788,49 @@ def test_cast_checks_nested_values_and_fixed_width(tmp_path: Path) -> None:
     report = Pipeline(config).compile().run()
     assert report.error_counts_by_code == {"CAST_INVALID": 2}
     assert pl.read_parquet(report.output_file)["converted"].to_list() == [[1, None], None]
+
+
+def test_cast_decimal_scale_rejects_nonzero_discarded_digits_and_overflow(tmp_path: Path) -> None:
+    source = pl.Series(
+        "value",
+        [Decimal(value) for value in ("12.340", "-12.345", "99.990", "100.000")] + [None],
+        dtype=pl.Decimal(9, 3),
+    )
+    source.to_frame().write_parquet(tmp_path / "input.parquet")
+    config = make_config(
+        tmp_path,
+        [value_step("core.cast", {"dtype": "Decimal(4,2)"}, output="amount")],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)["amount"]
+    assert result.dtype == pl.Decimal(4, 2)
+    assert result.to_list() == [Decimal("12.34"), Decimal("99.99"), None]
+    assert report.error_counts_by_code == {"CAST_INVALID": 2}
+
+
+def test_timezone_plugins_accept_iana_etc_gmt_zones(tmp_path: Path) -> None:
+    # IANA's etcetera file uses POSIX signs: Etc/GMT+5 is UTC minus five hours.
+    pl.DataFrame({"value": [datetime(2026, 1, 3, 10), None]}).write_parquet(
+        tmp_path / "input.parquet"
+    )
+    config = make_config(
+        tmp_path,
+        [
+            value_step(
+                "core.timezone.localize",
+                {"timezone": "Etc/GMT+5", "ambiguous": "error", "nonexistent": "error"},
+                output="local",
+            ),
+            value_step(
+                "core.timezone.convert", {"timezone": "Etc/GMT-3"}, column="local", output="target"
+            ),
+        ],
+    )
+    target = pl.read_parquet(Pipeline(config).compile().run().output_file)["target"]
+    assert target.dtype == pl.Datetime("us", "Etc/GMT-3")
+    assert target.dt.hour().to_list() == [18, None]
+    assert target.dt.convert_time_zone("UTC").to_list() == [
+        datetime(2026, 1, 3, 15, tzinfo=UTC),
+        None,
+    ]
