@@ -10,7 +10,7 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final
+from typing import TYPE_CHECKING, Final
 from zipfile import BadZipFile, ZipFile
 
 from chooong.datamorph_specialized.edifact import (
@@ -22,17 +22,13 @@ from chooong.datamorph_specialized.edifact import (
     Segment,
     Tag,
 )
-from chooong.datamorph_specialized.edifact_profiles import (
-    Codes,
-    EdifactProfile,
-    FieldRef,
-    RequiredWith,
-    Total,
-)
 from chooong.datamorph_specialized.edifact_semantics import (
     mismatched_control_total,
     valid_date_time,
 )
+
+if TYPE_CHECKING:
+    from chooong.datamorph_specialized.edifact_profiles import EdifactProfile, FieldRef
 
 D96A_SHA256: Final = "1f94c7663a48bbc99d48e93bab16ed2ee127fda73682e6f4c80363256cbcdcd2"
 _MAX_MATCH_OPERATIONS: Final = 1_000_000
@@ -378,7 +374,7 @@ class EdifactDirectory:
         ):
             raise DirectoryError(DirectoryCode.PROFILE)
         if (failed := profile.failed_rule(message)) is not None:
-            code = DirectoryCode.CODE if isinstance(failed, Codes) else DirectoryCode.RULE
+            code = DirectoryCode.CODE if failed.kind == "codes" else DirectoryCode.RULE
             raise DirectoryError(code, segment=failed.field.segment)
 
     def check_profile(self, profile: EdifactProfile) -> None:
@@ -390,9 +386,9 @@ class EdifactDirectory:
         tags = frozenset(_segment_tags(parts))
         for rule in spec.rules:
             self._check_profile_field(rule.field, tags)
-            if isinstance(rule, Total):
+            if rule.kind in ("sum", "count"):
                 self._check_profile_field(rule.items, tags)
-            elif isinstance(rule, RequiredWith):
+            elif rule.kind == "required_with":
                 self._check_profile_field(rule.when, tags)
 
     def _check_profile_field(self, ref: FieldRef, tags: frozenset[str]) -> None:
@@ -426,7 +422,11 @@ class EdifactDirectory:
         validate_structure(message, parts)
         for segment in message.body:
             self._validate_segment(segment, decimal_mark)
-        if mismatched_control_total(message):
+        if (
+            any(segment.tag == "CNT" for segment in message.body)
+            and "LIN" in _segment_tags(parts)
+            and mismatched_control_total(message)
+        ):
             raise DirectoryError(DirectoryCode.TOTAL, segment="CNT", element="6066")
 
     def _validate_segment(self, segment: Segment, decimal_mark: str | None) -> None:
