@@ -19,15 +19,13 @@ from chooong.datamorph.plugins import (
     PythonBatchPlugin,
 )
 from chooong.datamorph_specialized.common import Params, manifest
+from chooong.datamorph_specialized.edifact import EdifactError, Segment, ServiceChars, read_segments
 
 MESSAGE: Final = "message"
 MAX_BYTES: Final = 64 * 1024
 MAX_LINES: Final = 500
 PYTHON_CHUNK_ROWS: Final = 128
 UNA_LENGTH: Final = 9
-MINIMUM_CHAR: Final = " "
-MAXIMUM_CHAR: Final = "~"
-TAG: Final = re.compile(r"[A-Z]{3}")
 DATE: Final = re.compile(r"[0-9]{8}")
 LINE_NUMBER: Final = re.compile(r"[0-9]{1,6}")
 COUNT: Final = re.compile(r"[0-9]{1,10}")
@@ -65,6 +63,9 @@ class Tag(StrEnum):
     TRAILER = "UNT"
 
 
+ORDERS_TAGS: Final = frozenset(Tag)
+
+
 class Profile(StrEnum):
     D96A_BASIC = "d96a_basic"
 
@@ -79,30 +80,6 @@ class InvalidMessage(Exception):
     def __init__(self, code: IssueCode) -> None:
         super().__init__(code)
         self.code = code
-
-
-@dataclass(frozen=True, slots=True)
-class ServiceChars:
-    component: str = ":"
-    element: str = "+"
-    decimal: str = "."
-    release: str = "?"
-    terminator: str = "'"
-
-    def separators(self) -> frozenset[str]:
-        return frozenset({self.component, self.element, self.terminator})
-
-
-@dataclass(frozen=True, slots=True)
-class Segment:
-    tag: Tag
-    elements: tuple[tuple[str, ...], ...]
-
-    def simple(self, index: int, max_length: int) -> str:
-        element = self.elements[index]
-        if len(element) != 1 or not identifier(element[0], max_length):
-            raise InvalidMessage(IssueCode.SEGMENT)
-        return element[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,85 +128,47 @@ def identifier(value: str, max_length: int) -> bool:
     return 0 < len(value) <= max_length and value == value.strip()
 
 
-def service_chars(message: str) -> ServiceChars:
-    chars = message[3:UNA_LENGTH]
-    if len(chars) != UNA_LENGTH - 3:
-        raise InvalidMessage(IssueCode.SYNTAX)
-    component, element, decimal, release, reserved, terminator = tuple(chars)
-    if (
-        reserved != " "
-        or decimal not in QUANTITY
-        or len(set(chars)) != len(chars)
-        or any(not (MINIMUM_CHAR <= char <= MAXIMUM_CHAR) or char.isalnum() for char in chars)
-    ):
-        raise InvalidMessage(IssueCode.SYNTAX)
-    return ServiceChars(component, element, decimal, release, terminator)
-
-
-def segment(elements: list[tuple[str, ...]]) -> Segment:
-    header, *fields = elements
-    if len(header) != 1 or TAG.fullmatch(header[0]) is None:
-        raise InvalidMessage(IssueCode.SYNTAX)
+def order_segments(message: str, chars: ServiceChars) -> Iterator[Segment]:
     try:
-        tag = Tag(header[0])
-    except ValueError:
-        raise InvalidMessage(IssueCode.PROFILE) from None
-    return Segment(tag, tuple(fields))
+        for segment in read_segments(message, chars):
+            if segment.tag not in ORDERS_TAGS:
+                raise InvalidMessage(IssueCode.PROFILE)
+            yield segment
+    except EdifactError as exc:
+        raise InvalidMessage(IssueCode(exc.code)) from None
 
 
-def read_segments(message: str, chars: ServiceChars) -> Iterator[Segment]:
-    token: list[str] = []
-    components: list[str] = []
-    elements: list[tuple[str, ...]] = []
-    separators = chars.separators()
-    escapable = separators | {chars.release}
-    characters = iter(message)
-    for char in characters:
-        if char == chars.release:
-            literal = next(characters, None)
-            if literal is None or literal not in escapable:
-                raise InvalidMessage(IssueCode.SYNTAX)
-            token.append(literal)
-        elif char in separators:
-            components.append("".join(token))
-            token.clear()
-            if char != chars.component:
-                elements.append(tuple(components))
-                components.clear()
-            if char == chars.terminator:
-                yield segment(elements)
-                elements.clear()
-        elif MINIMUM_CHAR <= char <= MAXIMUM_CHAR:
-            token.append(char)
-        elif char not in "\r\n" or token or components or elements:
-            raise InvalidMessage(IssueCode.SYNTAX)
-    if token or components or elements:
-        raise InvalidMessage(IssueCode.SYNTAX)
+def identifier_at(segment: Segment, index: int, max_length: int) -> str:
+    match segment.elements[index]:
+        case ((value,),) if identifier(value, max_length):
+            return value
+        case _:
+            raise InvalidMessage(IssueCode.SEGMENT)
 
 
 def expect(segments: Iterator[Segment], tag: Tag, length: int) -> Segment:
     segment = next(segments, None)
-    if segment is None or segment.tag is not tag or len(segment.elements) != length:
+    if segment is None or segment.tag != tag or len(segment.elements) != length:
         raise InvalidMessage(IssueCode.SEGMENT)
     return segment
 
 
 def header(segments: Iterator[Segment]) -> str:
     segment = expect(segments, Tag.HEADER, 2)
-    if segment.elements[1] != ("ORDERS", "D", "96A", "UN"):
+    if segment.elements[1] != (("ORDERS", "D", "96A", "UN"),):
         raise InvalidMessage(IssueCode.PROFILE)
-    return segment.simple(0, 14)
+    return identifier_at(segment, 0, 14)
 
 
 def order_number(segments: Iterator[Segment]) -> str:
     segment = expect(segments, Tag.DOCUMENT, 3)
-    if segment.elements[0] != ("220",) or segment.elements[2] != ("9",):
+    if segment.elements[0] != (("220",),) or segment.elements[2] != (("9",),):
         raise InvalidMessage(IssueCode.PROFILE)
-    return segment.simple(1, 35)
+    return identifier_at(segment, 1, 35)
 
 
 def order_date(segments: Iterator[Segment]) -> date:
-    (fields,) = expect(segments, Tag.DATE, 1).elements
+    ((fields,),) = expect(segments, Tag.DATE, 1).elements
     match fields:
         case "137", text, "102" if DATE.fullmatch(text):
             pass
@@ -242,7 +181,7 @@ def order_date(segments: Iterator[Segment]) -> date:
 
 
 def parse_quantity(segment: Segment, decimal: str) -> Quantity:
-    (fields,) = segment.elements
+    ((fields,),) = segment.elements
     units: str | None
     match fields:
         case "21", number, unit if UNIT.fullmatch(unit):
@@ -261,7 +200,7 @@ def parse_quantity(segment: Segment, decimal: str) -> Quantity:
 
 def read_line(segment: Segment, qty: Segment, decimal: str) -> OrderLine:
     match segment.elements:
-        case ((line,), ("",), (item, qualifier)):
+        case (((line,),), (("",),), ((item, qualifier),)):
             pass
         case _:
             raise InvalidMessage(IssueCode.SEGMENT)
@@ -282,11 +221,11 @@ def read_lines(
     lines: list[OrderLine] = []
     line_numbers: set[int] = set()
     for segment in segments:
-        if segment.tag is Tag.SUMMARY:
-            if lines and segment.elements == (("S",),):
+        if segment.tag == Tag.SUMMARY:
+            if lines and segment.elements == ((("S",),),):
                 return tuple(lines)
             break
-        if segment.tag is not Tag.LINE:
+        if segment.tag != Tag.LINE:
             break
         if len(lines) == limit:
             raise InvalidMessage(IssueCode.LIMIT)
@@ -301,15 +240,15 @@ def read_lines(
 def verify_trailer(segments: Iterator[Segment], reference: str, lines: int) -> None:
     trailer = next(segments, None)
     count = 5 + 2 * lines  # UNH, BGM, DTM, UNS and UNT plus a LIN/QTY pair per line.
-    if trailer is not None and trailer.tag is Tag.COUNT:
-        if trailer.elements != (("2", str(lines)),):
+    if trailer is not None and trailer.tag == Tag.COUNT:
+        if trailer.elements != ((("2", str(lines)),),):
             raise InvalidMessage(IssueCode.SEGMENT)
         count += 1
         trailer = next(segments, None)
-    if trailer is None or trailer.tag is not Tag.TRAILER:
+    if trailer is None or trailer.tag != Tag.TRAILER:
         raise InvalidMessage(IssueCode.SYNTAX)
     match trailer.elements:
-        case ((raw_count,), (raw_reference,)):
+        case (((raw_count,),), ((raw_reference,),)):
             pass
         case _:
             raise InvalidMessage(IssueCode.SYNTAX)
@@ -327,9 +266,14 @@ def parse(message: str, params: OrdersParams) -> Order:
         raise InvalidMessage(IssueCode.SYNTAX)
     chars = ServiceChars()
     if message.startswith("UNA"):
-        chars = service_chars(message)
+        try:
+            chars = ServiceChars.from_una(message[:UNA_LENGTH])
+        except EdifactError:
+            raise InvalidMessage(IssueCode.SYNTAX) from None
+        if chars.repetition is not None:
+            raise InvalidMessage(IssueCode.SYNTAX)
         message = message[UNA_LENGTH:]
-    segments = read_segments(message, chars)
+    segments = order_segments(message, chars)
     reference = header(segments)
     number = order_number(segments)
     when = order_date(segments)
