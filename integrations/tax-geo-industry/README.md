@@ -23,7 +23,7 @@ A null yields null. The plugin emits one event per invalid input.
 - `VAT_FORMAT_INVALID` for an empty or malformed string, a national format
   failure other than checksum, or a value differing from its canonical
   spelling. The initial shape is two uppercase letters and 2–13 uppercase
-  ASCII letters or digits.
+  ASCII letters or digits. An all-zero Polish NIP also fails this check.
 - `VAT_COUNTRY_UNSUPPORTED` for a syntactically eligible prefix outside the list.
 - `VAT_CHECKSUM_INVALID` when the national validator reports a checksum failure.
 

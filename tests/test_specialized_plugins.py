@@ -104,6 +104,7 @@ def test_vat_canonical_prefixes_and_redacted_diagnostics(
         "DE 136695976",
         "DE１３６６９５９７６",
         "BE697449992",
+        "PL0000000000",
         "",
         "D" * 100_000,
     ]

@@ -127,6 +127,7 @@
 
 - Parse String-to-Float32 casts at the target width in nearest mode and return
   exact Float32 casts through the pipeline without a Polars schema error.
+- Reject an all-zero Polish NIP in the offline VAT check.
 - Restore the Win32 ACL structure layout used when overwriting result and diagnostic files.
 - Preserve extended access ACLs when replacing output and diagnostic files
   on macOS and Windows. Protect staging ancestors from inherited ACLs.
