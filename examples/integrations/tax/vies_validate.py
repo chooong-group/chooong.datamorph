@@ -53,7 +53,9 @@ def main() -> None:
         version="example-live-1" if live_test else "example-fixture-1",
         captured_on=datetime.now(UTC).date() if live_test else checked,
         source=(
-            ViesSnapshotSource.EUROPEAN_COMMISSION_VIES if live_test else ViesSnapshotSource.SYNTHETIC
+            ViesSnapshotSource.EUROPEAN_COMMISSION_VIES
+            if live_test
+            else ViesSnapshotSource.SYNTHETIC
         ),
     )
 
