@@ -15,7 +15,7 @@ from chooong.datamorph.core.plugin_api import (
     PluginBindingError,
     SchemaExpressionPlugin,
 )
-from chooong.datamorph.core.schema import decimal, encode_scalar, scalar, storage
+from chooong.datamorph.core.schema import FLOAT_VALUE, decimal, encode_scalar, scalar, storage
 from chooong.datamorph.plugins.common import VALUE, Params, checked, expression_manifest
 
 type DType = pl.DataType | DataTypeClass
@@ -44,6 +44,13 @@ class CastParams(Params):
 def parse_string(expr: pl.Expr, target: DType, rounding: FloatRounding) -> pl.Expr:
     if target.is_integer():
         return expr.cast(target, strict=False)
+    if target.is_float() and rounding is FloatRounding.NEAREST:
+        # Parse directly at the target width. A Float64 intermediate can round a
+        # literal onto a Float32 midpoint before the second rounding takes place.
+        value = expr.cast(target, strict=False)
+        spelled = expr.str.contains(r"\A" + FLOAT_VALUE.pattern + r"\z")
+        zero = expr.str.contains(r"\A[+-]?0+(?:\.0+)?(?:[eE][+-]?[0-9]+)?\z")
+        return pl.when(spelled & value.is_finite() & ((value != 0) | zero)).then(value)
 
     def convert(text: str) -> object:
         try:
@@ -60,7 +67,10 @@ def parse_string(expr: pl.Expr, target: DType, rounding: FloatRounding) -> pl.Ex
         except (ValueError, ArithmeticError):
             return None
 
-    return expr.map_elements(convert, return_dtype=storage(target)).cast(target)
+    # Polars receives Python float objects as Float64, even when the value has
+    # already been checked for exact representability in Float32.
+    intermediate = pl.Float64() if target == pl.Float32 else storage(target)
+    return expr.map_elements(convert, return_dtype=intermediate).cast(target)
 
 
 def exact_native(expr: pl.Expr, source: DType, target: DType) -> pl.Expr:

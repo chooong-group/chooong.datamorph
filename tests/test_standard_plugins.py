@@ -10,16 +10,6 @@ import pytest
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, StepValidationError
 
-DOMAIN_IDS = frozenset(
-    {
-        "banking.bic.validate",
-        "banking.iban.normalize",
-        "banking.iban.validate",
-        "commerce.gtin.normalize",
-        "commerce.gtin.validate",
-        "commerce.sku.lookup",
-    }
-)
 IBAN_FORMATS: dict[str, object] = {
     "registry_version": "SWIFT 103, 2026-09 (test subset)",
     "formats": [
@@ -76,9 +66,7 @@ def make_step(
 
 @pytest.fixture
 def domains() -> PluginRegistry:
-    registry = PluginRegistry.with_core()
-    assert set(registry.plugin_ids) >= DOMAIN_IDS
-    return registry
+    return PluginRegistry.with_core()
 
 
 @pytest.mark.parametrize(

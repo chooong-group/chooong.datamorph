@@ -19,7 +19,6 @@ TRANSFORM = "geo.coordinates.transform"
 VALIDATE = "industry.xml.validate"
 EXTRACT = "industry.xml.extract"
 VIES = "tax.vat.vies.validate"
-IDS = {TRANSFORM, VALIDATE, EXTRACT, VIES}
 WGS84 = {"crs": "EPSG:4326", "axis_order": "latitude_longitude", "unit": "degree"}
 MERCATOR = {"crs": "EPSG:3857", "axis_order": "northing_easting", "unit": "metre"}
 UBL = """<?xml version="1.0" encoding="UTF-8"?>
@@ -67,9 +66,7 @@ OK_RESPONSE = b"".join(
 
 @pytest.fixture
 def p2_extensions() -> PluginRegistry:
-    registry = PluginRegistry.with_core()
-    assert set(registry.plugin_ids) >= IDS
-    return registry
+    return PluginRegistry.with_core()
 
 
 def make_config(

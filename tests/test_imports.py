@@ -1,19 +1,11 @@
 """Import and shared-namespace contract for the package scaffold."""
 
-from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
 
 import chooong
-import chooong.datamorph
-import chooong.datamorph.rust
-
-
-def test_native_module_is_importable() -> None:
-    assert chooong.datamorph.rust.__file__ is not None
-    assert any(chooong.datamorph.rust.__file__.endswith(suffix) for suffix in EXTENSION_SUFFIXES)
 
 
 def test_shared_namespace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

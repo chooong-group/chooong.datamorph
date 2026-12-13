@@ -741,6 +741,42 @@ def test_cast_rejects_overflow_fractions_and_negative_zero(tmp_path: Path) -> No
     assert actual["converted"].to_list() == [127, None]
 
 
+@pytest.mark.parametrize(
+    ("mode", "expected", "errors"),
+    [
+        ("exact", [1.5, None], 7),
+        ("nearest", [1.5, 1.0, 1.0, 1.0 + 2**-23, -(1.0 + 2**-23), (2 - 2**-23) * 2**127, None], 2),
+    ],
+)
+def test_cast_float32_handles_binary32_midpoints(
+    tmp_path: Path, mode: str, expected: list[float | None], errors: int
+) -> None:
+    # Between 1 and 1 + 2**-23 the exact midpoint is
+    # 1.000000059604644775390625. The adjacent decimal literals straddle it.
+    literals = [
+        "1.5",
+        "1.000000059604644775390624",
+        "1.000000059604644775390625",
+        "1.000000059604644775390626",
+        "-1.000000059604644775390626",
+        "3.40282356779733661637539395458142568447e38",
+        "3.40282356779733661637539395458142568448e38",
+        "1e-46",
+        None,
+    ]
+    pl.DataFrame({"value": literals}).write_parquet(tmp_path / "input.parquet")
+    config = make_config(
+        tmp_path,
+        [value_step("core.cast", {"dtype": "Float32", "float_rounding": mode}, output="rounded")],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result.schema["rounded"] == pl.Float32
+    assert result["rounded"].to_list() == expected
+    assert report.error_counts_by_code == {"CAST_INVALID": errors}
+
+
 def test_cast_checks_nested_values_and_fixed_width(tmp_path: Path) -> None:
     source = pl.DataFrame({"value": [[1, None], [1], [1, 200], None]})
     source.write_parquet(tmp_path / "input.parquet")

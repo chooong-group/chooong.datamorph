@@ -14,6 +14,11 @@
 - Validate all 125 published D.96A message structures using a locally
   provisioned original UNECE archive. Validate ISO 9735-4 CONTRL 4:1
   service acknowledgements separately.
+- Validate D.96A dates, times and line totals and apply versioned partner rules
+  and external code lists loaded from local files.
+- Add `industry.edifact.extract` and `industry.edifact.transform` for pipelines
+  with a host-provisioned directory. Read UNOW and registered UNOX encodings
+  from byte interchanges. Move the basic ORDERS profile to the shared parser.
 - Add an explicit VIES client with request budgets, retries, rate limiting
   and a circuit breaker. New VIES snapshots can store the source and capture
   date for offline replay.
@@ -120,6 +125,8 @@
 
 ### Fixed
 
+- Parse String-to-Float32 casts at the target width in nearest mode and return
+  exact Float32 casts through the pipeline without a Polars schema error.
 - Restore the Win32 ACL structure layout used when overwriting result and diagnostic files.
 - Preserve extended access ACLs when replacing output and diagnostic files
   on macOS and Windows. Protect staging ancestors from inherited ACLs.
