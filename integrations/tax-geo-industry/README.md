@@ -270,6 +270,11 @@ reports `EDI_SYNTAX_INVALID`. A decoded text stream can be supplied as
 [ISO/UNECE character repertoires](https://service.gefeg.com/jwg1/Archive/cl/v4x/40215/cl1.htm)
 · [ISO-IR 196 registration](https://itscj.ipsj.or.jp/ir/196.pdf)
 
+`serialize_encoded_interchange(document)` writes bytes using the declared
+repertoire. Read with `preserve_layout=True` to retain the original byte
+sequence for an unchanged interchange, including its ISO 2022 designations.
+After a change, UNOW and UNOX use the UTF-8 code extension for non-ASCII text.
+
 The default limits are 65,536 characters per segment and a maximum
 of 16,777,216 characters and 100,000 segments per interchange, including framing. Increase them explicitly with
 `EdifactLimits` when needed. Invalid syntax and unsupported syntax IDs

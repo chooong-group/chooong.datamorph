@@ -1,6 +1,7 @@
 """Contracts for the EDIFACT wire format and the offline XML utilities."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from io import BytesIO
 
 import pytest
@@ -79,7 +80,10 @@ def test_edifact_extended_repertoires_in_decoded_text() -> None:
     ],
 )
 def test_edifact_wire_code_extensions(syntax: str, wire_value: bytes, expected: str) -> None:
-    from chooong.datamorph_specialized.edifact_bytes import read_encoded_interchange
+    from chooong.datamorph_specialized.edifact_bytes import (
+        read_encoded_interchange,
+        serialize_encoded_interchange,
+    )
 
     raw = (
         f"UNB+{syntax}:4+SUPPLIER+BUYER+20261213:1200+I1'".encode()
@@ -87,10 +91,18 @@ def test_edifact_wire_code_extensions(syntax: str, wire_value: bytes, expected: 
         + wire_value
         + b"'UNT+3+42'UNZ+1+I1'"
     )
-    document = read_encoded_interchange(raw)
+    document = read_encoded_interchange(raw, preserve_layout=True)
     (message,) = document.entries
     assert isinstance(message, Message)
     assert message.body[0].simple(3) == expected
+    assert serialize_encoded_interchange(document) == raw
+    note = replace(message.body[0], elements=((("AAI",),), (("",),), (("",),), (("München",),)))
+    changed = replace(document, entries=(replace(message, body=(note,)),))
+    encoded = serialize_encoded_interchange(changed)
+    assert encoded == raw.replace(wire_value, b"M\x1b%G\xc3\xbc\x1b%@nchen")
+    (updated,) = read_encoded_interchange(encoded).entries
+    assert isinstance(updated, Message)
+    assert updated.body[0].simple(3) == "München"
 
 
 @pytest.mark.parametrize(

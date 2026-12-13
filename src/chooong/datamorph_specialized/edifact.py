@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, time
 from enum import StrEnum
 from itertools import chain
@@ -313,6 +313,12 @@ class InterchangeFraming:
 
 
 @dataclass(frozen=True, slots=True)
+class _WireEncoding:
+    octets: bytes
+    decoded_digest: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class Interchange:
     charset: Charset
     version: int
@@ -322,6 +328,7 @@ class Interchange:
     entries: tuple[Message | FunctionalGroup, ...]
     trailer: Segment
     framing: InterchangeFraming = InterchangeFraming()
+    _wire: _WireEncoding | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)

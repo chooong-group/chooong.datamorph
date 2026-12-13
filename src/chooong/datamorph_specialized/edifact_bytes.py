@@ -1,7 +1,9 @@
 """Decode an EDIFACT interchange with its declared ISO 9735 repertoire."""
 
+import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from hashlib import sha256
 from typing import Final
 
 from chooong.datamorph_specialized.edifact import (
@@ -16,11 +18,14 @@ from chooong.datamorph_specialized.edifact import (
     _Characters,
     _read_interchanges,
     _setup,
+    _WireEncoding,
+    serialize_interchange,
 )
 
 _ESC: Final = 0x1B
 _UTF8_ENTER: Final = b"%G"
 _UTF8_RETURN: Final = b"\x1b%@"
+_NON_ASCII_BYTES: Final = re.compile(rb"[\x80-\xff]+")
 _GL_FIRST: Final = 0x20
 _GL_LAST: Final = 0x7F
 _GR_FIRST: Final = 0xA0
@@ -261,6 +266,25 @@ def read_encoded_interchange(
         document = next(stream, None)
         if document is None or next(stream, None) is not None:
             raise EdifactError(EdifactCode.SYNTAX)
-        return document
     except UnicodeDecodeError:
+        raise EdifactError(EdifactCode.SYNTAX) from None
+    if preserve_layout:
+        digest = sha256("".join(serialize_interchange(document)).encode()).digest()
+        return replace(document, _wire=_WireEncoding(source, digest))
+    return document
+
+
+def serialize_encoded_interchange(document: Interchange) -> bytes:
+    """Write the declared repertoire, retaining original bytes for unedited input."""
+    text = "".join(serialize_interchange(document))
+    original = document._wire
+    if original is not None and sha256(text.encode()).digest() == original.decoded_digest:
+        return original.octets
+    try:
+        if document.charset in (Charset.UNOW, Charset.UNOX):
+            return _NON_ASCII_BYTES.sub(
+                lambda match: b"\x1b%G" + match[0] + _UTF8_RETURN, text.encode()
+            )
+        return text.encode(_ENCODINGS.get(document.charset, "ascii"))
+    except UnicodeEncodeError:
         raise EdifactError(EdifactCode.SYNTAX) from None
