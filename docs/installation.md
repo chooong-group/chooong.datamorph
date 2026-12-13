@@ -1,50 +1,38 @@
 # Installation
 
 Use CPython **3.12, 3.13 or 3.14**. The `chooong.datamorph` distribution
-includes the native Rust extension and all official plugins. A compatible
-prebuilt wheel runs without a Rust compiler.
-A source build requires Rust, Cargo and a native linker. The repository's
-`rust-toolchain.toml` pins the Rust toolchain.
+includes the native extension and all six official integrations.
+A compatible prebuilt wheel runs without Rust or other build tools.
 
-## Install from a checkout
+## Install from PyPI after publication
 
-The commands below use the repository as the package source. Install
-[uv](https://docs.astral.sh/uv/getting-started/installation/) first.
+`chooong.datamorph` is pending publication on PyPI. After publication,
+run this command in your application's virtual environment.
 
 ```bash
-git clone https://github.com/chooong-group/chooong.datamorph.git
-cd chooong.datamorph
-uv sync --frozen --no-dev
-uv run --frozen --no-sync python -c "from chooong.datamorph import Pipeline; print(Pipeline.__name__)"
+python -m pip install chooong.datamorph
 ```
 
-Expected output
+The release builds wheels for Linux (manylinux_2_28, x86-64 and ARM64),
+macOS (x86-64 and ARM64) and Windows (x86-64). Use a wheel matching your
+platform and architecture. The installer resolves the runtime dependencies.
+For files above the default Polars index limit, select the optional
+`chooong.datamorph[big-index]` extra.
+[Distribution build targets](https://github.com/chooong-group/chooong.datamorph/blob/main/.github/RELEASING.md) ·
+[Row counts and large inputs](pipelines.md#row-counts-and-large-inputs)
 
-```text
-Pipeline
-```
+## Install a supplied wheel
 
-Use the checkout's `.venv` for the [quickstart](quickstart.md). Running
-`uv sync --frozen` without `--no-dev` also installs the repository's test
-and documentation tools.
-
-## Install a wheel in an application
-
-Build from the checkout, or use a compatible wheel supplied to you.
+If you have a compatible wheel, install it in the application's virtual
+environment using its filename. The filename below is for macOS ARM64.
 
 ```bash
-uv build --wheel --python 3.13 --out-dir dist
+python -m pip install /path/to/chooong_datamorph-0.1.0-cp312-abi3-macosx_11_0_arm64.whl
 ```
 
-Install the built wheel in the target application's virtual environment.
-
-```bash
-python -m pip install /path/to/chooong.datamorph/dist/chooong_datamorph-*.whl
-```
-
-The installer resolves the dependencies for the complete package. Inspect
-the [available plugins](plugin-catalog.md) with the standard registry.
-[Distribution builds](https://github.com/chooong-group/chooong.datamorph/blob/main/.github/RELEASING.md)
+Then [run the quickstart](quickstart.md). For building from a checkout or
+validating release artifacts, see the
+[developer instructions](https://github.com/chooong-group/chooong.datamorph/blob/main/CONTRIBUTING.md).
 
 ## Upgrade from separate integration wheels
 

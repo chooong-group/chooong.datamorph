@@ -19,9 +19,9 @@ print(schema)
 | Area | Guides |
 | --- | --- |
 | Core transformations | [Pipelines](pipelines.md) and [standard plugins](standard-plugins.md) |
-| Banking and commerce | [IBAN, BIC, GTIN and supplier SKU](standard-plugins.md#banking-and-commerce) |
-| Finance | [Amount precision and historical FX](finance-plugins.md) |
-| Tax, geo and industry | [VAT, coordinates, EDIFACT and UBL XML](specialized-plugins.md) |
+| Banking and commerce | [IBAN, BIC, GTIN and supplier SKU](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/banking-commerce/README.md) |
+| Finance | [Amount precision and historical FX](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/finance/README.md) |
+| Tax, geo and industry | [VAT, coordinates, EDIFACT and UBL XML](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md) |
 | Insurance | [Policies and claims](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/insurance/README.md) |
 | Automotive | [VINs and odometers](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/automotive/README.md) |
 | Electronics | [Part numbers, BOMs, component values and declarations](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/electronics/README.md) |

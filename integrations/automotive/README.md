@@ -1,261 +1,98 @@
 # Automotive and fleet plugins
 
-Included in `chooong.datamorph`.
+Normalize vehicle identifiers, check the US VIN check digit, and prepare
+and compare odometer readings. These bundled plugins run as Polars expressions.
+The [quickstart](../../docs/quickstart.md) shows installation and a complete
+VIN pipeline. See [row diagnostics](../../docs/pipelines.md#reject-individual-rows)
+and the [Python API](../../docs/python-api.md). Automotive issue rules omit raw input.
 
-| Plugin ID | Input roles → output | Rules and diagnostics |
-| --- | --- | --- |
-| `automotive.vin.normalize` | `vin: String → String` | Trims outer ASCII whitespace, uppercases ASCII and checks the 17-character VIN alphabet. Set `separator` to `hyphen` or `space` for an import that uses that character. Default `none`. Reports `VIN_FORMAT_INVALID`. |
-| `automotive.vin.validate` | `vin: String → String` | Checks a canonical VIN and returns it unchanged. Choose `profile: "format"` for the alphabet and length or `profile: "us"` to verify the ninth character and US check digit as well. Codes `VIN_FORMAT_INVALID`, `VIN_CHECKSUM_INVALID`. |
-| `automotive.odometer.convert` | `reading: Decimal`, `unit: String → Decimal(38,12)` | Converts `km` or international land miles (`mi`) to kilometres. Accepts nonnegative Decimal inputs and calculates exactly. An excessive or unrepresentable result reports `ODOMETER_OVERFLOW`. Other codes are `ODOMETER_UNIT_UNKNOWN` and `ODOMETER_NEGATIVE`. |
-| `automotive.odometer.compare` | `previous_at`, `current_at` as `Datetime`, `previous_km`, `current_km` as `Decimal → Decimal` | Compares already matched readings for the same vehicle. Timestamps must share a dtype and zone. Readings must share a Decimal precision and scale. The current timestamp must be strictly later. A decrease after a valid timestamp order reports `ODOMETER_READING_DECREASED`. Reversed or equal times report `ODOMETER_TIMESTAMP_ORDER_INVALID`. |
+## automotive.vin.normalize
 
-The US validation checks transcription with the official position weights.
-One international land mile equals exactly `1.609344 km`. Decimal conversion
-keeps the fixed twelve-place output when it can represent the exact value.
-[49 CFR § 565.15](https://www.govinfo.gov/content/pkg/CFR-2025-title49-vol6/xhtml/CFR-2025-title49-vol6-part565.html) · [NIST Handbook 44](https://nvlpubs.nist.gov/nistpubs/hb/2026/NIST.HB.44-2026.pdf#page=544)
+Map the required `vin: String` role to the imported VIN column. The output is
+a canonical `String`. The plugin trims surrounding spaces, tabs, CR and LF,
+then removes the configured separator anywhere in the value. `separator`
+is optional and accepts `none` (default), `space` (ASCII space) or `hyphen`.
+It checks 17 ASCII letters and digits, excluding I, O and Q in either case,
+then uppercases the result. A null yields null. A non-null empty string or
+any value that still fails the alphabet or length check emits
+`VIN_FORMAT_INVALID`. Use the validation plugin for the US check digit.
 
-## Run from the checkout
-
-Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
-and run `Pipeline(config)`.
-
-All four plugins use native Polars expressions. VINs and readings are omitted
-from raw diagnostic fields. The comparison can report time order whenever
-both timestamps exist. A missing operand leaves a null result.
-
-## Examples
-
-Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
-
-| Plugin ID | Example | Script |
-| --- | --- | --- |
-| `automotive.vin.normalize` | [VIN normalization](#vin-normalization) | [`vin_normalize.py`](../../examples/integrations/automotive/vin_normalize.py) |
-| `automotive.vin.validate` | [VIN validation](#vin-validation) | [`vin_validate.py`](../../examples/integrations/automotive/vin_validate.py) |
-| `automotive.odometer.convert` | [Odometer conversion](#odometer-conversion) | [`odometer_convert.py`](../../examples/integrations/automotive/odometer_convert.py) |
-| `automotive.odometer.compare` | [Odometer comparison](#odometer-comparison) | [`odometer_compare.py`](../../examples/integrations/automotive/odometer_compare.py) |
-
-### VIN normalization
-
-<details>
-<summary>Python and expected output</summary>
-
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import polars as pl
-
-from chooong.datamorph import Pipeline, PipelineConfig
-
-source = pl.DataFrame({"vin": [" 1m8-gdm9axkp042788 ", "1M8GDM9AXKP O42788"]})
-plugin_id = "automotive.vin.normalize"
-step = {
-    "id": "vin_normalize",
-    "plugin": plugin_id,
-    "inputs": {"vin": "vin"},
-    "output": "result",
-    "params": {"separator": "hyphen"},
-}
-
-with TemporaryDirectory() as directory:
-    input_file = Path(directory) / "input.parquet"
-    output_file = Path(directory) / "output.parquet"
-    source.write_parquet(input_file)
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": input_file},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": output_file},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(pl.read_parquet(report.output_file)["result"].to_list())
-    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
-    print("Errors by code:", errors)
+```json
+{"id":"clean_vin","plugin":"automotive.vin.normalize","inputs":{"vin":"imported_vin"},
+ "output":"canonical_vin","params":{"separator":"hyphen"}}
 ```
 
-Expected output
+A lowercase test VIN with an internal hyphen becomes uppercase with the
+hyphen removed. A value containing `O` still fails. [Run vin_normalize.py](../../examples/integrations/automotive/vin_normalize.py)
 
-```text
-['1M8GDM9AXKP042788']
-Errors by code: {'VIN_FORMAT_INVALID': 1}
+## automotive.vin.validate
+
+Map the required `vin: String` role to a canonical VIN column. The output
+is the original `String` on success. Set the required `profile` to `format`
+for length and uppercase alphabet (17 ASCII alphanumerics excluding I,
+O and Q), or to `us` to also require a digit or `X` in position nine and
+check it using the US position weights and modulus 11. Input is used as
+supplied, including case and whitespace. A null yields null. An empty
+string, invalid length or alphabet, or invalid ninth-character class in
+the US profile emits `VIN_FORMAT_INVALID`. A syntactically eligible US VIN
+with the wrong check digit emits `VIN_CHECKSUM_INVALID`. This checks
+identifier syntax and transcription. [49 CFR § 565.15](https://www.govinfo.gov/content/pkg/CFR-2025-title49-vol6/xhtml/CFR-2025-title49-vol6-part565.html)
+
+```json
+{"id":"check_vin","plugin":"automotive.vin.validate","inputs":{"vin":"canonical_vin"},
+ "output":"checked_vin","params":{"profile":"us"}}
 ```
 
-</details>
+A synthetic VIN with a correct `X` in position nine passes unchanged.
+Replacing that `X` with `8` triggers `VIN_CHECKSUM_INVALID`.
+[Run vin_validate.py](../../examples/integrations/automotive/vin_validate.py)
 
-### VIN validation
+## automotive.odometer.convert
 
-<details>
-<summary>Python and expected output</summary>
+Map required roles `reading: Decimal` and `unit: String` to a nonnegative
+reading and its exact, case-sensitive unit. There are no parameters. The
+output is kilometres as `Decimal(38,12)`. The plugin uses fixed-point
+arithmetic and converts an international land mile to exactly 1.609344 km.
+The supported unit strings are `km` and `mi`. A null operand yields null
+and suppresses the checks for that row.
 
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
+- `ODOMETER_UNIT_UNKNOWN` for any other non-null unit, including an empty string.
+- `ODOMETER_NEGATIVE` for a negative reading. It can occur alongside an unknown unit.
+- `ODOMETER_OVERFLOW` when a nonnegative reading in a known unit cannot fit
+  exactly within 26 integer and 12 fractional digits. There is no rounding.
 
-import polars as pl
+[NIST Handbook 44](https://nvlpubs.nist.gov/nistpubs/hb/2026/NIST.HB.44-2026.pdf#page=544)
 
-from chooong.datamorph import Pipeline, PipelineConfig
-
-source = pl.DataFrame({"vin": ["1M8GDM9AXKP042788", "1M8GDM9A8KP042788"]})
-plugin_id = "automotive.vin.validate"
-step = {
-    "id": "vin_validate",
-    "plugin": plugin_id,
-    "inputs": {"vin": "vin"},
-    "output": "result",
-    "params": {"profile": "us"},
-}
-
-with TemporaryDirectory() as directory:
-    input_file = Path(directory) / "input.parquet"
-    output_file = Path(directory) / "output.parquet"
-    source.write_parquet(input_file)
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": input_file},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": output_file},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(pl.read_parquet(report.output_file)["result"].to_list())
-    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
-    print("Errors by code:", errors)
+```json
+{"id":"to_km","plugin":"automotive.odometer.convert",
+ "inputs":{"reading":"reading","unit":"unit"},"output":"kilometres"}
 ```
 
-Expected output
+`1.000 mi` becomes `1.609344000000` km. `-1.000 km` emits
+`ODOMETER_NEGATIVE`. [Run odometer_convert.py](../../examples/integrations/automotive/odometer_convert.py)
 
-```text
-['1M8GDM9AXKP042788']
-Errors by code: {'VIN_CHECKSUM_INVALID': 1}
+## automotive.odometer.compare
+
+Supply already paired readings for the same vehicle in kilometres. Map
+`previous_at` and `current_at` to `Datetime` columns with identical time unit
+and zone, and `previous_km` and `current_km` to `Decimal` columns with identical
+precision and scale. All four roles are required. No parameters. The output
+is the current reading in its original Decimal dtype. Equal readings are
+allowed. Normalize units and handle meter replacements before this step.
+
+- `ODOMETER_TIMESTAMP_ORDER_INVALID` when both timestamps exist and the current
+  timestamp is at or before the previous one, even if a reading is null.
+- `ODOMETER_READING_DECREASED` when the current timestamp is later and both
+  readings exist with the current reading below the previous one.
+
+A missing timestamp or reading yields null. Differing dtypes fail compilation.
+
+```json
+{"id":"check_reading","plugin":"automotive.odometer.compare","output":"checked_km",
+ "inputs":{"previous_at":"earlier_time","current_at":"later_time",
+           "previous_km":"earlier_km","current_km":"later_km"}}
 ```
 
-</details>
-
-### Odometer conversion
-
-<details>
-<summary>Python and expected output</summary>
-
-```python
-from decimal import Decimal
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import polars as pl
-
-from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import Step
-
-plugin_id = "automotive.odometer.convert"
-with TemporaryDirectory() as directory:
-    source = Path(directory) / "input.parquet"
-    target = Path(directory) / "output.parquet"
-    pl.DataFrame(
-        {
-            "reading": pl.Series(
-                [Decimal("1.000"), Decimal("2.500"), Decimal("-1.000")], dtype=pl.Decimal(12, 3)
-            ),
-            "unit": ["mi", "km", "km"],
-        }
-    ).write_parquet(source)
-
-    step = Step(
-        id="odometer_convert",
-        plugin=plugin_id,
-        inputs={"reading": "reading", "unit": "unit"},
-        output="kilometres",
-    )
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": source},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": target},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(pl.read_parquet(report.output_file)["kilometres"].to_list())
-    print(
-        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
-    )
-```
-
-Expected output
-
-```text
-[Decimal('1.609344000000'), Decimal('2.500000000000')]
-Errors by code: {'ODOMETER_NEGATIVE': 1}
-```
-
-</details>
-
-### Odometer comparison
-
-<details>
-<summary>Python and expected output</summary>
-
-```python
-from datetime import UTC, datetime
-from decimal import Decimal
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import polars as pl
-
-from chooong.datamorph import Pipeline, PipelineConfig
-
-source = pl.DataFrame(
-    {
-        "previous_at": [datetime(2026, 12, 11, tzinfo=UTC)] * 2,
-        "current_at": [datetime(2026, 12, 12, tzinfo=UTC)] * 2,
-        "previous_km": pl.Series([Decimal("100"), Decimal("100")], dtype=pl.Decimal(12, 3)),
-        "current_km": pl.Series([Decimal("100"), Decimal("99")], dtype=pl.Decimal(12, 3)),
-    }
-)
-plugin_id = "automotive.odometer.compare"
-step = {
-    "id": "odometer_compare",
-    "plugin": plugin_id,
-    "output": "result",
-    "inputs": {
-        "current_at": "current_at",
-        "current_km": "current_km",
-        "previous_at": "previous_at",
-        "previous_km": "previous_km",
-    },
-    "params": {},
-}
-
-with TemporaryDirectory() as directory:
-    input_file = Path(directory) / "input.parquet"
-    output_file = Path(directory) / "output.parquet"
-    source.write_parquet(input_file)
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": input_file},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": output_file},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(pl.read_parquet(report.output_file)["result"].to_list())
-    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
-    print("Errors by code:", errors)
-```
-
-Expected output
-
-```text
-[Decimal('100.000')]
-Errors by code: {'ODOMETER_READING_DECREASED': 1}
-```
-
-</details>
+With a later timestamp, `100.000 → 100.000` produces `100.000`, while
+`100.000 → 99.000` emits `ODOMETER_READING_DECREASED`.
+[Run odometer_compare.py](../../examples/integrations/automotive/odometer_compare.py)

@@ -1,12 +1,24 @@
 # Run a pipeline
 
-This example reads a CSV, trims and converts the `quantity` column, writes
-valid records to NDJSON and records the rejected row in a second NDJSON file.
-It uses built-in plugins included in DataMorph. [Installation](installation.md)
+[Install DataMorph](installation.md) in your application's Python environment.
+The standard registry exposes the IDs in the [plugin catalog](plugin-catalog.md).
+List the IDs available in your installation.
 
-Save the script as `example.py`. In an application environment run
-`python example.py`. From the repository's `.venv`, run
-`uv run --frozen --no-sync python example.py`.
+```bash
+python -I -c "from chooong.datamorph.plugins import PluginRegistry; print(*PluginRegistry.with_core().plugin_ids, sep='\n')"
+```
+
+This example checks two synthetic VINs with the bundled
+[`automotive.vin.validate` plugin](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/automotive/README.md#automotivevinvalidate)
+and the US check-digit profile. Start from any directory outside the
+DataMorph checkout and create a fresh working directory.
+
+```bash
+mkdir datamorph-demo
+cd datamorph-demo
+```
+
+Save the following as `validate_vins.py`.
 
 ```python
 import json
@@ -17,82 +29,76 @@ from chooong.datamorph import Pipeline, PipelineConfig
 
 with TemporaryDirectory() as directory:
     work = Path(directory)
-    source = work / "input.csv"
-    target = work / "result.ndjson"
-    diagnostics = work / "errors.ndjson"
-    source.write_text("id,quantity\n001, 42 \n002,bad\n003,7\n", encoding="utf-8")
-
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {
-                "format": "csv",
-                "path": source,
-                "schema": [
-                    {"name": "id", "dtype": "String"},
-                    {"name": "quantity", "dtype": "String"},
-                ],
+    source = work / "vehicles.csv"
+    source.write_text("vehicle_vin\n1M8GDM9AXKP042788\n1M8GDM9A8KP042788\n", encoding="utf-8")
+    config = PipelineConfig.model_validate({
+        "schema_version": 1,
+        "source": {
+            "format": "csv",
+            "path": source,
+            "schema": [{"name": "vehicle_vin", "dtype": "String"}],
+        },
+        "steps": [
+            {
+                "id": "check_vin",
+                "plugin": "automotive.vin.validate",
+                "inputs": {"vin": "vehicle_vin"},
+                "output": "checked_vin",
+                "params": {"profile": "us"},
             },
-            "steps": [
-                {
-                    "id": "trim_quantity",
-                    "plugin": "core.text.strip",
-                    "inputs": {"value": "quantity"},
-                    "output": "quantity",
-                },
-                {
-                    "id": "parse_quantity",
-                    "plugin": "core.cast",
-                    "inputs": {"value": "quantity"},
-                    "output": "quantity",
-                    "params": {"dtype": "Int64"},
-                },
-            ],
-            "sink": {"format": "ndjson", "path": target},
-            "error_handling": {
-                "action": "reject_row",
-                "sink": {"format": "ndjson", "path": diagnostics},
-            },
-        }
-    )
+        ],
+        "sink": {"format": "ndjson", "path": work / "checked.ndjson"},
+        "error_handling": {
+            "action": "reject_row",
+            "sink": {"format": "ndjson", "path": work / "errors.ndjson"},
+        },
+    })
     report = Pipeline(config).compile().run()
-    print(report.output_file.read_text(encoding="utf-8"), end="")
+    print(f"Input: {report.input_rows}, written: {report.output_rows}, rejected: {report.rejected_rows}")
+    print(f"Events: {report.error_count}, by code: {json.dumps(dict(report.error_counts_by_code))}")
+
+    for line in report.output_file.read_text(encoding="utf-8").splitlines():
+        print("Checked VIN matches input:", json.loads(line)["checked_vin"] == "1M8GDM9AXKP042788")
+
     assert report.error_file is not None
-    error = json.loads(report.error_file.read_text(encoding="utf-8"))
-    print("Rejected row:", error["record_index"], error["code"])
+    for line in report.error_file.read_text(encoding="utf-8").splitlines():
+        event = json.loads(line)
+        print(f"Record {event['record_index']}: {event['code']} ({event['field']})")
+```
+
+Run it with the Python interpreter in the environment where you installed
+DataMorph.
+
+```bash
+python -I validate_vins.py
 ```
 
 Expected output
 
 ```text
-{"id":"001","quantity":42}
-{"id":"003","quantity":7}
-Rejected row: 1 CAST_INVALID
+Input: 2, written: 1, rejected: 1
+Events: 1, by code: {"VIN_CHECKSUM_INVALID": 1}
+Checked VIN matches input: True
+Record 1: VIN_CHECKSUM_INVALID (vehicle_vin)
 ```
 
-## What the configuration does
+The `vin` input role refers to the source column `vehicle_vin`.
+`compile()` resolves the plugin and checks the configuration and schemas.
+`run()` writes the result and diagnostic files. You can call
+`plan.explain()` on the compiled plan before running it.
 
-| Field | Role in this example |
-| --- | --- |
-| `source` | Selects the CSV reader and declares the input columns in file order. `id` and `quantity` are read as `String`. |
-| `steps` | Runs `core.text.strip` first, then `core.cast`. Both steps use the `value` role bound to `quantity`. Writing to the same column makes the previous result available to the next step. |
-| `sink` | Writes the remaining rows as NDJSON, one JSON object per line. `id` retains its leading zeroes. |
-| `error_handling` | Rejects just the row where the cast fails. The separate diagnostics contain `record_index`, `step_id`, `plugin`, `code`, `message`, `field` and `raw_value`. |
+Record indices start at zero and exclude the CSV header, so `1`
+identifies the second input record. Here it generated one event. Some
+plugins report several events for a single rejected row. The `reject_row`
+action keeps the remaining rows. The configured `error_handling.sink`
+writes the events to a separate file. See the [report fields](python-api.md#execution-report)
+and [diagnostic schema](pipelines.md#diagnostic-schema-v1).
 
-`compile()` checks the configuration, resolves plugins and validates the
-schema. `run()` reads and processes the data and returns an `ExecutionReport`.
-Use `plan.explain()` before `run()` to inspect the compiled plan. The sample
-uses temporary files so you can run it repeatedly. In an application, set
-`source.path` and `sink.path` to your own files.
+The script removes its temporary files when it exits. In an application,
+set `source.path`, `sink.path` and any diagnostic destination to your own
+paths. For configuration stored as JSON, load it with
+`PipelineConfig.from_json(...)`. The [Parquet walkthrough](pipelines.md#parquet-example)
+shows a complete JSON config and launcher.
 
-## Load configuration from JSON
-
-The same `source`, `steps`, `sink` and `error_handling` fields can live in a
-UTF-8 JSON file. Instead of calling `model_validate()` on a Python mapping,
-read the complete file with `PipelineConfig.model_validate_json()` and pass
-that config to `Pipeline`. The [Parquet walkthrough](pipelines.md#parquet-example)
-shows a complete JSON file and a Python launcher. Relative file paths are
-resolved from the process working directory.
-
-Next, learn how to [choose and activate plugins](using-plugins.md) or
-[combine text columns in a specific order](pipelines.md#combine-text-columns).
+Next, [configure other plugins](using-plugins.md) or
+[download a standalone example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md).

@@ -686,66 +686,94 @@ and supported timestamp types retain their columns, order and types.
 
 ## Reject individual rows
 
-Add this property to the pipeline JSON to keep valid rows and write issues
-to a local file.
+Choose how to handle data validation failures with `error_handling.action`.
+The default, `abort`, raises `PipelineAbort` when a plugin issue rule matches.
+Inspect its `code`, `step_id`, `plugin_id` and `field`. An invalid typed
+source field in abort mode raises `SourceRecordError`. Aborted runs do
+not return an execution report and leave existing outputs in place if
+they fail before publication. A diagnostic sink is only valid in
+`reject_row` mode.
+
+To keep the remaining rows and optionally write diagnostics, set
 
 ```json
 {
   "error_handling": {
     "action": "reject_row",
-    "include_raw_value": false,
-    "sink": {"format": "ndjson", "path": "errors.ndjson", "overwrite": false}
+    "sink": {"format": "ndjson", "path": "errors.ndjson"}
   }
 }
 ```
 
-Each step evaluates every rule on that step's input, even if it writes over
-an input column. A true mask emits one event. The engine removes each matching
-row once at the end of the step and passes the remaining rows to the next step
-in source order. A null mask raises `PluginExecutionError`, including on a row
-where another rule returns true. Invalid files, plugin failures and write
-errors abort the run. The compiler requires deterministic, row-preserving,
-streamable Polars expressions in this mode. Core select and rename and the
-bundled [duplicate operations](standard-plugins.md#duplicate-detection-and-removal)
-also support it.
+Each step evaluates every issue rule against the columns as they exist
+on entry to the step, including when a step overwrites an input column.
+Each matching rule emits one event. The engine removes each matching row
+once and passes the remaining rows to the next step in source order.
+The compiler requires deterministic, row-preserving, streamable
+expressions, including supported Rust and enabled Python batch
+expressions. Core select and rename and the bundled
+[duplicate operations](standard-plugins.md#duplicate-detection-and-removal)
+also support this mode. Malformed files, a null issue mask, plugin
+execution failures and write errors abort the run in either mode.
+See [target publication](#target-publication) for failures at commit time.
 
-On success, `input_rows == output_rows + rejected_rows + duplicate_rows_removed`
-in the execution report. Duplicate removal is an explicit transformation.
-`error_count` counts events, and `error_counts_by_code` adds occurrences of
-the same code across rules and steps. Its values sum to `error_count`. Omit
-`sink` to skip diagnostic serialization with the same results and counts.
+In a successful [execution report](python-api.md#execution-report),
+`input_rows == output_rows + rejected_rows + duplicate_rows_removed`.
+`error_count` counts events, including several for one row.
+`error_counts_by_code` adds occurrences of the same code across rules
+and steps, and its values sum to `error_count`. Omit `error_handling.sink`
+to retain the same filtering and counts without producing a file.
 In that case `report.error_file` is `None`.
 
 ### Diagnostic schema v1
 
-| Field | Parquet type | NDJSON value |
-| --- | --- | --- |
-| `record_index` | `UInt64` | Nonnegative JSON integer |
-| `step_id`, `plugin`, `code`, `message` | String | JSON string |
-| `field`, `raw_value` | Nullable String | JSON string or `null` |
+| Field | Parquet type | NDJSON value | Origin |
+| --- | --- | --- | --- |
+| `record_index` | `UInt64` | Nonnegative JSON integer | Zero-based logical record position in the original file. |
+| `step_id` | `String` | JSON string | Configured step `id`, or `source` for text-source field errors. |
+| `plugin` | `String` | JSON string | Registered plugin ID, or `source.csv` / `source.ndjson` for those source errors. |
+| `code` | `String` | JSON string | The plugin rule code, or `SOURCE_VALUE_INVALID` from the text reader. |
+| `message` | `String` | JSON string | Text supplied by the rule, or a type diagnostic from the source reader. Use `code` for program logic. |
+| `field` | Nullable `String` | JSON string or null | The field named by the rule, commonly the bound input column. Batch issues name the mapped column when they declare an input role. Text-source errors name the declared column. |
+| `raw_value` | Nullable `String` | JSON string or null | The rule's value on step input or the source reader's invalid cell text, subject to the value policy below. |
 
-Set `format` to `parquet` or `ndjson`. A configured sink writes one record
-per event in unspecified order. The zero-based `record_index` identifies the
-logical record in the original source across row groups, batches and previous
-rejects. A CSV header consumes no index, and a quoted multiline field stays
-within a single record. NDJSON is UTF-8 with one object per line. Use a decoder that preserves
-64-bit integers for indices above the exact range of IEEE 754 doubles. Zero
-events produce a zero-byte NDJSON file or a zero-row Parquet file with the
-full schema.
+The source index survives batching, filtering and renames. A CSV header
+consumes no index; quoted multiline fields still belong to one logical
+record. A configured sink writes one record per event in NDJSON or
+Parquet. Use an NDJSON decoder that preserves 64-bit indices beyond the
+exact range of IEEE 754 doubles. Zero events yield a zero-byte NDJSON
+file or a zero-row Parquet file with the full schema. The
+[quickstart](quickstart.md) shows how to read an NDJSON file.
 
-`include_raw_value` defaults to false. With both a sink and explicit opt-in,
-the engine reads the plugin's `raw_value` expression on the input to that step,
-casts it to String and keeps its first 256 Unicode code points (at most
-1,024 UTF-8 bytes before serialization). A rule without a raw expression or
-with a null raw expression result produces `null`.
+#### Protect diagnostic values
 
-Set `error_handling.raw_value_rules` to override the default for specific
-fields. Each rule has a `field` and an `action` of `exclude`, `mask`, or
-`pseudonymize`. Masking writes `***`. Pseudonymization requires a `domain`
-and a key of at least 32 bytes supplied as `Pipeline(diagnostic_key=...)`.
-Use a separate domain per purpose and track key versions outside the pipeline
-configuration. Retain diagnostics only while consumers need them. Protect
-pseudonyms with the same access controls as the original data.
+`include_raw_value` defaults to false. With a sink and explicit opt-in,
+the default raw policy casts a provided plugin value to text and retains
+at most 256 Unicode code points. Text-source errors can include the
+reader's representation of the invalid input under the same limit.
+A plugin rule without a raw value, or with a null raw expression result,
+writes null. Official integration rules omit raw values; if the text reader
+rejects a value before the step, its own value policy applies.
+
+With an error sink, use `error_handling.raw_value_rules` to override the
+default for specific fields, even when `include_raw_value` is false.
+Each rule matches one exact, distinct `field`. Policies apply only where
+an event has a value that the reader or plugin can supply.
+
+| `action` | Output in `raw_value` |
+| --- | --- |
+| `exclude` | Null. |
+| `mask` | `***` for a supplied non-null value. |
+| `pseudonymize` | A 64-digit hexadecimal HMAC-SHA-256 of the full text, scoped by field and domain. |
+
+Pseudonymization requires a `domain` of 1–128 ASCII letters, digits or
+`._:/-` starting with a letter or digit, and a key of at least 32 bytes
+supplied as `Pipeline(diagnostic_key=...)`. Only this action accepts
+a domain. Keep the key outside pipeline configuration. Use different
+domains for separate purposes and track key versions with the consuming
+application. Pseudonyms remain linkable within a scope. Restrict access to pseudonyms and diagnostic files and retain them only as
+long as needed. Value policies affect diagnostic values; configure result
+projections and source storage separately.
 
 ### Target publication
 
@@ -872,8 +900,7 @@ Enable the `big-index` extra for files above the default Polars limit of
 scan. The 32-bit runtime rejects files beyond its index range.
 
 ```bash
-uv sync --frozen --extra big-index
-uv run --frozen --no-sync python -c "import polars; assert polars.get_index_type() == polars.UInt64"
+python -c "import polars; assert polars.get_index_type() == polars.UInt64"
 ```
 
 See the [performance and qualification record](benchmarks.md) for the measured

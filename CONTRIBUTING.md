@@ -1,12 +1,15 @@
 # Contributing
 
 Work on a feature branch and submit a focused pull request. Never commit secrets,
-local environments or generated build output. Use the versions listed in
-[README.md](README.md).
+local environments or generated build output. Use CPython 3.12–3.14 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+A native source build needs Cargo, a linker and the version in
+[`rust-toolchain.toml`](rust-toolchain.toml).
 
 ## Setup and checks
 
 ```bash
+git clone https://github.com/chooong-group/chooong.datamorph.git
+cd chooong.datamorph
 uv sync --frozen --python 3.14
 uv lock --check
 uv build --wheel --out-dir dist/plugins tests/fixtures/batch_plugin
@@ -59,5 +62,6 @@ dependencies or Rust. Update relevant documentation and `CHANGELOG.md`, and list
 executed checks and platform gaps in the PR. A PR does not authorize a merge,
 tag or publication.
 
-In each integration guide, give every plugin ID a runnable example
-with input data, the pipeline call, and the expected printed output.
+In an integration guide, document each plugin ID with a step configuration,
+its observable result and a link to the standalone script. Keep the complete
+pipeline in the script.

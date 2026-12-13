@@ -77,6 +77,8 @@
 
 ### Changed
 
+- Document the single-distribution setup, a bundled VIN quickstart and the
+  step and diagnostic contracts for all official integrations.
 - **Packaging change**. The `chooong.datamorph` distribution now installs all
   six official integration families. The default registry exposes their
   existing plugin IDs, and their Python imports and pipeline configuration

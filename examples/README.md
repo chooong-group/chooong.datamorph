@@ -1,8 +1,10 @@
 # DataMorph examples
 
-Run the examples from the repository root after `uv sync --frozen`. Each script
-uses a few rows, prints its results, and removes its temporary output files
-when it exits.
+[Install DataMorph](../docs/installation.md), then download the standalone
+script you want to run. Use the same Python environment to run the script
+from any directory. Each standalone script provides its own input data,
+prints its results and cleans up its temporary files. Repository developers
+can use the [checkout environment](../CONTRIBUTING.md#setup-and-checks).
 
 ## Standalone plugin examples
 
@@ -11,7 +13,7 @@ directly and edit its input or steps to try other values. Scripts that reject
 rows also print the NDJSON diagnostics.
 
 ```bash
-uv run --frozen --no-sync python examples/plugins/money/parse.py
+python -I /path/to/parse.py
 ```
 
 Install the fixture package before running the
@@ -62,10 +64,6 @@ Install the fixture package before running the
 
 ### Standard plugins
 
-```bash
-uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
-```
-
 | Plugin ID | Example |
 | --- | --- |
 | `banking.bic.validate` | [integrations/banking/bic_validate.py](integrations/banking/bic_validate.py) |
@@ -89,10 +87,6 @@ uv run --frozen --no-sync python examples/integrations/banking/iban_validate.py
 
 The finance examples use synthetic snapshots.
 
-```bash
-uv run --frozen --no-sync python examples/integrations/finance/reporting.py
-```
-
 | Plugin ID | Example |
 | --- | --- |
 | `finance.currency.minor_units` | [minor_units.py](integrations/finance/minor_units.py) |
@@ -105,10 +99,6 @@ plugins and prints the rate date, snapshot version and row diagnostics.
 ### Tax, Geo and Industry plugins
 
 The offline VAT, EDIFACT and XML examples enable Python batch execution.
-
-```bash
-uv run --frozen --no-sync python examples/integrations/industry/edifact_orders.py
-```
 
 | Plugin ID | Example |
 | --- | --- |
@@ -232,7 +222,8 @@ for the initial sync and then run the same plugin setup and example.
 
 [plugin_backends.py](plugin_backends.py) runs both plugins on the same input.
 Each increments `0` to `1`, preserves null and rejects the maximum `Int64` with
-`INT64_OVERFLOW`. The host approves the installed entry point by ID and the
-pipeline opts into Python batches with a maximum of two rows per callback.
+`INT64_OVERFLOW`. The host approves the installed entry-point ID and exact distribution
+version. The pipeline opts into Python batches with a maximum of two
+rows per callback.
 Read the [batch callback](../tests/fixtures/batch_plugin/src/datamorph_batch_example/__init__.py)
 and the [plugin API](../docs/plugins.md) to build your own.

@@ -14,8 +14,8 @@ format you select.
 | Task | Guide |
 | --- | --- |
 | Install DataMorph | [Installation](installation.md) |
-| Read a CSV, convert a value and inspect the output | [Quickstart](quickstart.md) |
-| Configure a step or activate a separately installed plugin | [Use plugins](using-plugins.md) |
+| Check VINs from a CSV and inspect the result | [Quickstart](quickstart.md) |
+| Configure a step or approve a third-party plugin | [Use plugins](using-plugins.md) |
 | Reorder text columns and insert a fixed separator, prefix or suffix | [Combine text columns](pipelines.md#combine-text-columns) |
 | Convert between CSV, NDJSON and Parquet | [File formats](pipelines.md#csv-and-ndjson-example) |
 | Retain valid rows and write separate diagnostics | [Reject individual rows](pipelines.md#reject-individual-rows) |
