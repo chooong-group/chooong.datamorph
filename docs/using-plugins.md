@@ -1,129 +1,70 @@
 # Use plugins
 
-A pipeline runs plugin steps in the order they appear in `steps`. Use the
-[plugin catalog](plugin-catalog.md) to find a plugin ID, its backend and an
-example. The [quickstart](quickstart.md) shows a full run with built-in plugins.
+A pipeline runs plugin steps in the order they appear in `steps`.
+Find the public ID in the [plugin catalog](plugin-catalog.md), or list the
+registered IDs using `PluginRegistry.with_core().plugin_ids`. For a full
+run from an installed wheel, follow the [quickstart](quickstart.md).
 
 ## Configure a step
 
 | Field | Meaning |
 | --- | --- |
-| `id` | A unique name within the pipeline. Diagnostics use it to identify the step. |
-| `plugin` | The exact plugin ID registered for this run, such as `core.text.strip`. |
-| `inputs` | Maps each required input role to a column name, such as `{"value": "quantity"}`. The plugin defines the role names and accepted types. |
-| `output` | Names the result column. You can create a column or replace a named column. |
-| `params` | Plugin-specific options, such as a rounding mode, a column list or an inline reference snapshot. |
+| `id` | Unique name within the pipeline. Diagnostics identify the step by this name. |
+| `plugin` | Exact public ID registered for the run, such as `automotive.vin.validate`. |
+| `inputs` | Maps plugin roles to available columns. For example, `{"vin": "vehicle_vin"}` supplies the plugin's `vin` role from the `vehicle_vin` column. |
+| `output` | Names the result column. You can create a column or replace an existing one. |
+| `params` | Plugin-specific options, such as a validation profile or a reference snapshot. Omit for plugins with no required parameters. |
 
-An expression step binds the columns available at that point in the pipeline.
-Later steps see changes made by earlier steps. Plugins such as `core.text.concat`
-read their column list from `params`. Projection and deduplication steps take
-column names through `params` and omit top-level `inputs` and `output`.
-See the [plugin contracts](plugins.md) and [concat examples](pipelines.md#combine-text-columns).
+An expression step binds to the schema at that point. Later steps see
+earlier output columns. Plugins such as `core.text.concat` read their column
+list from `params`. Projection and deduplication steps take column names
+through `params` and omit top-level `inputs` and `output`.
+See [plugin contracts](plugins.md) and [concat examples](pipelines.md#combine-text-columns).
 
-## Built-in plugins
-
-`Pipeline(config)` uses the bundled registry. Inspect the IDs from the
-current installation with the public registry API.
-
-```python
-from chooong.datamorph.plugins import PluginRegistry
-
-registry = PluginRegistry.with_core()
-print("core.text.strip" in registry.plugin_ids)
-```
-
-Expected output
-
-```text
-True
-```
-
-`privacy.pseudonymize` ships with DataMorph and becomes available when the
-host supplies its own key. It also requires Python batch opt-in. The
-[privacy reference](standard-plugins.md#privacy) describes the key and scope.
+`execution` and `error_handling` are pipeline settings.
+Use `execution` for backend opt-in and resource controls.
+Use `error_handling` to choose between aborting and rejecting rows and
+to configure the optional diagnostics file.
+[Execution budgets](pipelines.md#resource-budgets) · [Row diagnostics](pipelines.md#reject-individual-rows)
 
 ## Use an integration plugin
 
-Official integrations are available in the default registry. Use the plugin
-ID in the step and run the pipeline after [installing DataMorph](installation.md).
+`Pipeline(config)` uses the standard registry, which already contains the
+official integrations as part of the DataMorph wheel. Selecting one takes
+its ID and step configuration. `allowed_external_ids` and
+`trusted_distributions` are for installed third-party entry points.
+Follow the [VIN quickstart](quickstart.md) for a complete integration run.
 
-Save the example as `gtin_example.py` and run
-`uv run --frozen --no-sync python gtin_example.py`.
-
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-from chooong.datamorph import Pipeline, PipelineConfig
-
-plugin_id = "commerce.gtin.normalize"
-
-with TemporaryDirectory() as directory:
-    work = Path(directory)
-    source = work / "products.csv"
-    target = work / "products.ndjson"
-    source.write_text("gtin\n036000291452\n036000291453\n", encoding="utf-8")
-
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {
-                "format": "csv",
-                "path": source,
-                "schema": [{"name": "gtin", "dtype": "String"}],
-            },
-            "steps": [
-                {
-                    "id": "normalize_gtin",
-                    "plugin": plugin_id,
-                    "inputs": {"value": "gtin"},
-                    "output": "gtin14",
-                }
-            ],
-            "sink": {"format": "ndjson", "path": target},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(report.output_file.read_text(encoding="utf-8"), end="")
-    print("Rejected rows:", report.rejected_rows)
-```
-
-Expected output
-
-```text
-{"gtin":"036000291452","gtin14":"00036000291452"}
-Rejected rows: 1
-```
-
-The input `gtin` is a String, so it retains the leading zero. The plugin
-writes a 14-digit result to `gtin14`. DataMorph rejects the second row in this
-configuration and counts it in `report.rejected_rows`. Add an
-`error_handling.sink` when you also need a diagnostics file.
+The bundled `privacy.pseudonymize` plugin requires a host key at registry
+creation and Python batch opt-in. See the [privacy reference](standard-plugins.md#privacy).
 
 ## Enable Python batch execution
 
-Plugins with the Python batch backend require the execution flag in the
-pipeline configuration. For an external batch plugin, the wheel must also
-be installed and the host must approve its ID. Python batch callbacks process
-bounded row batches. The [catalog](plugin-catalog.md) marks the affected
-plugins, and the [batch API](plugins.md#external-python-batches) describes
-batch-size configuration and contracts.
+For a plugin with the Python batch backend, set
+`execution.allow_python_batch` to `true` in the pipeline configuration.
+Optional `python_batch_size` is 1–65,536, default 16,384. Callbacks run in
+bounded row batches. The [catalog](plugin-catalog.md) shows how to inspect
+the backend, and the [batch API](plugins.md#external-python-batches)
+describes the contract.
 
 ```json
 {"execution": {"allow_python_batch": true, "python_batch_size": 1024}}
 ```
 
+## Load a third-party plugin
+
+The host installs the plugin's distribution and explicitly approves both
+the entry-point ID in `allowed_external_ids` and its distribution's exact
+version in `trusted_distributions`. Pass the resulting registry to
+`Pipeline(config, registry=registry)`. Approve only trusted code. Loading an entry point imports it into the
+host Python process.
+[Installed entry points and trust](plugins.md#installed-plugins)
+
 ## Diagnose a plugin that does not run
 
 | Symptom | Check |
 | --- | --- |
-| `unknown plugin` during compilation | Check the exact ID in `registry.plugin_ids`. For a third-party plugin, confirm that the host approved the ID and exact distribution version and passed that registry to `Pipeline`. |
-| Installed third-party ID missing from the registry | Inspect `importlib.metadata.entry_points(group="chooong.datamorph.plugins")` in that environment. An installed entry point describes what can be approved. The registry snapshot describes what is approved for the run. |
+| `unknown plugin` during compilation | Check the exact ID in `registry.plugin_ids`. For a third-party plugin, check the installed distribution and the host approvals. |
 | Python batch disabled | Enable `execution.allow_python_batch` for the pipeline that uses the backend. |
 | Missing role, column or wrong dtype | Compare the step to its plugin contract, including columns produced or renamed by earlier steps. For CSV and NDJSON, check the declared source schema. |
-| Row-specific problem such as `GTIN_CHECKSUM_INVALID` | Inspect `report.error_counts_by_code` or the [configured diagnostic sink](pipelines.md#reject-individual-rows). The default `abort` action raises `PipelineAbort` at a rule failure. |
-
-Only approve packages whose code you trust. Loading an entry point imports
-the package into the host Python process. To implement a new plugin or to
-register a plugin instance in Python, see the [plugin authoring API](plugins.md).
+| Row-specific problem such as `VIN_CHECKSUM_INVALID` | Inspect the [report counters or diagnostics file](pipelines.md#reject-individual-rows). The default action raises `PipelineAbort` when a plugin rule matches. |

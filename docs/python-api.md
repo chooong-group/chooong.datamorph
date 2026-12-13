@@ -62,6 +62,7 @@ of a column read from a Parquet file.
 | `duplicate_rows_removed` | Records removed by deduplication steps. |
 | `output_file` | Path to the result. Read the file using the configured sink format. |
 | `error_file` | Path to the configured diagnostics file, or `None`. |
+| `manifest_file` | Published manifest path in generation mode, or `None`. |
 
 ## Errors
 

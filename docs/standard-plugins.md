@@ -2,7 +2,7 @@
 
 The default registry includes Math, Country, Contact, Units, Dedup, Records
 and the Privacy field transformations. The host supplies a key to register
-pseudonymization. Banking and Commerce plugins are bundled.
+pseudonymization.
 
 Expression steps use `inputs` and `output`. The output can reuse an input
 column name. Null propagates unless stated otherwise. With several required
@@ -74,42 +74,8 @@ original field or remove it with a column projection.
 
 ## Banking and Commerce
 
-Banking and Commerce plugins ship with DataMorph. Use their IDs in
-`Pipeline(config)`. They use native Polars expressions and process records
-offline with the supplied reference data. Syntax and checksum validation cover the identifier itself.
-Banking diagnostics retain the field name and omit raw values even under
-`include_raw_value=true`.
-
-| Plugin | Input and output | Parameters and rules |
-| --- | --- | --- |
-| `banking.iban.normalize` | `value: String → String` | Removes ASCII spaces, NBSP and narrow NBSP by default. Set `spaces: "ascii"` for ASCII space only. Uppercases ASCII letters and retains leading zeros. Empty output and other characters report `IBAN_FORMAT_INVALID`. |
-| `banking.iban.validate` | `value: String → String` | Configure `registry_version` and `formats`. Checks canonical uppercase syntax and snapshot membership, then national BBAN structure, then Mod-97 and the check-digit range. Reports `IBAN_FORMAT_INVALID`, `IBAN_COUNTRY_UNSUPPORTED` or `IBAN_CHECKSUM_INVALID`. Valid values pass through. |
-| `banking.bic.validate` | `value: String → String` | Checks ISO 9362 structure. Four uppercase ASCII alphanumerics, two assigned ISO 3166-1 alpha-2 letters, two alphanumerics and an optional three-alphanumeric branch. Reports `BIC_FORMAT_INVALID` or `BIC_COUNTRY_UNSUPPORTED`. Valid values pass through. |
-| `commerce.gtin.validate` | `value: String → String` | Checks 8, 12, 13 or 14 ASCII digits and the GS1 check digit. Reports `GTIN_FORMAT_INVALID` or `GTIN_CHECKSUM_INVALID`. Preserves input width and leading zeros. |
-| `commerce.gtin.normalize` | `value: String → String` | Applies the same checks and left-pads valid values with zeros to 14 digits. Applying the normalizer again gives the same value. |
-| `commerce.sku.lookup` | `supplier: String, sku: String → String` | Set `catalog_version` and `entries`, each with `supplier`, `sku` and `product` Strings. Matching is exact across the pair. Duplicate pairs fail compilation. Unknown non-null pairs report `SKU_UNKNOWN`. |
-
-For IBAN validation, populate the authorized national formats with a dated
-[SWIFT register](https://www.swift.com/standards/data-standards/iban-international-bank-account-number).
-Each entry has a two-letter `country` and a SWIFT-style `bban` pattern.
-`n` means ASCII digits, `a` means uppercase letters and `c` means either.
-For example, a subset with Germany and the UK can use the following parameters.
-
-```json
-{
-  "registry_version": "SWIFT 103, 2026-09 (DE, GB subset)",
-  "formats": [
-    {"country": "DE", "bban": "18!n"},
-    {"country": "GB", "bban": "4!a14!n"}
-  ]
-}
-```
-
-Each country can appear once and each BBAN has at most 30 characters. The
-plugin validates the snapshot at compile time. The deployment controls which
-countries the snapshot covers. The other identifier checks follow
-[SWIFT's BIC structure](https://www.swift.com/standards/data-standards/bic-business-identifier-code)
-and the [GS1 check-digit method](https://www.gs1us.org/tools/check-digit-calculator).
+Find IBAN, BIC, GTIN and supplier SKU contracts in the
+[Banking and Commerce guide](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/banking-commerce/README.md).
 
 Run the scripts in the
 [standalone example index](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#standard-plugins)

@@ -123,12 +123,11 @@ skip comparisons with missing operands. The second row triggers both rules.
 Results and rules are immutable records with tuples of rules. A plugin that
 declares `emits_issues=True` may return an empty tuple.
 
-In the Parquet engine, a mask value of `false` passes the rule. A `true`
+A mask value of `false` passes the rule. A `true`
 mask raises `PipelineAbort` in the default mode. In `reject_row` mode each
 true mask counts as a separate event and the row leaves the pipeline after
-the step. The engine evaluates `raw_value` only for a configured error sink
-with raw values enabled. It must be castable to String. See the [diagnostic
-schema and raw-value limit](pipelines.md#diagnostic-schema-v1).
+the step. A `raw_value` expression must be castable to String. Its use
+depends on the [configured diagnostic value policy](pipelines.md#protect-diagnostic-values).
 
 An unresolved `null` raises `PluginExecutionError` with the step ID, plugin
 ID and rule code. A null takes priority over a `true` mask on the same row.

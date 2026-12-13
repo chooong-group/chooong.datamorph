@@ -1,345 +1,148 @@
 # Electronics plugins
 
-Included in `chooong.datamorph`.
+Normalize manufacturer part numbers and package labels, resolve parts from
+a bill of materials, parse SI values, and check declaration metadata.
+Start with the [installation and pipeline quickstart](../../docs/quickstart.md).
+See [row diagnostics](../../docs/pipelines.md#reject-individual-rows)
+and the [Python API](../../docs/python-api.md). Electronics issues omit raw input.
 
-| Plugin ID | Input roles → output | Rules and diagnostics |
-| --- | --- | --- |
-| `electronics.mpn.normalize` | `manufacturer_id`, `mpn` as `String → String` | Applies the exact manufacturer's regex with optional ASCII trimming and uppercasing. Preserves leading zeros, suffixes and case unless `uppercase` is enabled. Codes `MPN_PROFILE_UNKNOWN`, `MPN_FORMAT_INVALID`. |
-| `electronics.bom.lookup` | `manufacturer_id`, `mpn` as `String → Struct` | Looks up the exact pair and returns `product_id`, `package_code` and `snapshot_version` as `String`. Reports `ELECTRONICS_PART_UNKNOWN`. Duplicate pairs fail compilation. |
-| `electronics.component_value.parse` | `value: String → Struct{amount: Decimal(38,18), unit: String}` | Parses the configured resistor or capacitor notation and returns ohms (`Ω`) or farads (`F`). Codes `COMPONENT_VALUE_INVALID`, `COMPONENT_UNIT_UNSUPPORTED`, `COMPONENT_VALUE_OVERFLOW`. |
-| `electronics.package.normalize` | `package_label: String → String` | Resolves an exact alias in the selected measurement system. A label requiring a system reports `PACKAGE_CODE_AMBIGUOUS` when none was selected. A missing alias reports `PACKAGE_CODE_UNKNOWN`. |
-| `electronics.declaration.validate_metadata` | `issuer`, `reference`, `document_version`, `manufacturer_id`, `mpn` as `String`, `issued_on: Date → Struct` | Preserves the supplied metadata and adds `profile_version: String` and `metadata_complete: Boolean`. Blank or missing fields report `DECLARATION_METADATA_REQUIRED` per field. The recorded result describes the supplied fields. |
+For the versioned profiles below, `source` is required and has at most 128
+characters with at least one non-whitespace character. `version` and fields
+described as profile labels are required strings of 1–128 printable ASCII
+characters with no leading or trailing space. Keep the source, version and
+entries together so a subsequent run uses the same reference data.
 
-## Run from the checkout
+## electronics.mpn.normalize
 
-Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
-and run `Pipeline(config)`.
+Map required `manufacturer_id: String` and `mpn: String` to the manufacturer's
+exact key and imported part number. Output is the normalized MPN as a
+`String`, preserving leading zeros and suffixes. Supply `source`,
+`version` and 1–32 `profiles`. Each profile has a unique `manufacturer_id`
+(profile label) and a required Polars regex `pattern` (1–128 characters,
+automatically anchored to the entire value). The Boolean options `trim`
+and `uppercase` default to false. With trimming, surrounding ASCII spaces,
+tabs, CR and LF are removed. The remaining MPN must be a profile label.
+The regex runs after optional ASCII uppercasing.
 
-The component parser requires `execution.allow_python_batch=true`. Use
-Parquet for structured results. Raw values are omitted from row diagnostics.
+Any null operand yields null. `MPN_PROFILE_UNKNOWN` means both roles
+are present but the exact manufacturer has no profile, including an empty
+manufacturer ID. `MPN_FORMAT_INVALID` means a known manufacturer's MPN is
+empty, outside the label constraints or fails its regex. Patterns come
+from the manufacturer or the importing system.
 
-## Configuration
-
-| Operation | Parameters |
-| --- | --- |
-| MPN normalization | `source`, `version` and up to 32 `profiles` with `manufacturer_id`, full-match `pattern`, optional `trim` and `uppercase`. Input text uses printable ASCII. |
-| BOM lookup | `source`, `version` and up to 16,384 `entries` with `manufacturer_id`, `mpn`, `product_id` and `package_code`. Matching is case-sensitive. |
-| Package normalization | `source`, `version`, optional `measurement_system` (`metric` or `imperial`) and `entries` with `label`, `package_code` and optional `measurement_system`. Unit-independent aliases apply in either system. |
-| Component parser | `family` (`resistance` or `capacitance`), optional `allow_embedded_marker` and `allow_implicit_unit`. Decimal points use a dot. Resistance accepts `Ω`, `Ohm` or `ohm`, capacitance `F`. Prefixes are `p`, `n`, `u`/`µ`/`μ`, `m`, `k`, `M`, `G` and `T`. Embedded notation such as `4k7` is enabled only for resistance. The input limit is 128 UTF-8 bytes. |
-| Declaration metadata | `source` and `version` identify the profile for the supplied metadata. The plugin checks field presence and outputs the exact declared manufacturer and part number for downstream matching. |
-
-The conversion preserves SI prefix case. A value that needs more fractional
-places than `Decimal(38,18)` reports `COMPONENT_VALUE_OVERFLOW`.
-[BIPM SI prefixes](https://www.bipm.org/en/measurement-units/si-prefixes)
-
-## Examples
-
-Copy any Python block to `example.py` and run `uv run --frozen --no-sync python example.py`.
-
-| Plugin ID | Example | Script |
-| --- | --- | --- |
-| `electronics.mpn.normalize` | [MPN normalization](#mpn-normalization) | [`mpn_normalize.py`](../../examples/integrations/electronics/mpn_normalize.py) |
-| `electronics.bom.lookup` | [BOM lookup](#bom-lookup) | [`bom_lookup.py`](../../examples/integrations/electronics/bom_lookup.py) |
-| `electronics.component_value.parse` | [Component value](#component-value) | [`component_value_parse.py`](../../examples/integrations/electronics/component_value_parse.py) |
-| `electronics.package.normalize` | [Package alias](#package-alias) | [`package_normalize.py`](../../examples/integrations/electronics/package_normalize.py) |
-| `electronics.declaration.validate_metadata` | [Declaration metadata](#declaration-metadata) | [`declaration_validate_metadata.py`](../../examples/integrations/electronics/declaration_validate_metadata.py) |
-
-### MPN normalization
-
-<details>
-<summary>Python and expected output</summary>
-
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import polars as pl
-
-from chooong.datamorph import Pipeline, PipelineConfig
-
-source = pl.DataFrame({"manufacturer": ["VENDOR-A", "VENDOR-B"], "part": [" 000a-B ", "000a-B"]})
-plugin_id = "electronics.mpn.normalize"
-step = {
-    "id": "mpn_normalize",
-    "plugin": plugin_id,
-    "inputs": {"manufacturer_id": "manufacturer", "mpn": "part"},
-    "output": "result",
-    "params": {
-        "profiles": [{"manufacturer_id": "VENDOR-A", "pattern": "[A-Za-z0-9-]+", "trim": True}],
-        "source": "synthetic",
-        "version": "mpn-1",
-    },
-}
-
-with TemporaryDirectory() as directory:
-    input_file = Path(directory) / "input.parquet"
-    output_file = Path(directory) / "output.parquet"
-    source.write_parquet(input_file)
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": input_file},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": output_file},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(pl.read_parquet(report.output_file)["result"].to_list())
-    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
-    print("Errors by code:", errors)
+```json
+{"id":"clean_part","plugin":"electronics.mpn.normalize",
+ "inputs":{"manufacturer_id":"manufacturer","mpn":"part"},"output":"mpn",
+ "params":{"source":"Example vendor","version":"mpn-1","profiles":[
+   {"manufacturer_id":"VENDOR-A","pattern":"[0-9]{3}[a-z]-[A-Z]","trim":true}]}}
 ```
 
-Expected output
+`(VENDOR-A, " 000a-B ")` becomes `"000a-B"`. A present but unlisted vendor emits
+`MPN_PROFILE_UNKNOWN`. [Run mpn_normalize.py](../../examples/integrations/electronics/mpn_normalize.py)
 
-```text
-['000a-B']
-Errors by code: {'MPN_PROFILE_UNKNOWN': 1}
+## electronics.bom.lookup
+
+Map required `manufacturer_id: String` and `mpn: String` to exact,
+case-sensitive catalog keys. The output is a `Struct` with `product_id`,
+`package_code` and `snapshot_version`, all `String`. Provide `source`,
+`version` and `entries` (0–16,384 objects). Each entry requires
+`manufacturer_id`, `mpn`, `product_id` and `package_code` as profile labels.
+Duplicate manufacturer/MPN pairs fail compilation. Normalize imported
+keys upstream when their spelling differs from the snapshot.
+
+Any null operand yields null. `ELECTRONICS_PART_UNKNOWN` means a non-null
+pair is absent, including pairs with an empty component.
+
+```json
+{"id":"find_part","plugin":"electronics.bom.lookup","inputs":{"manufacturer_id":"manufacturer","mpn":"mpn"},
+ "output":"part","params":{"source":"Example BOM","version":"bom-1","entries":[
+   {"manufacturer_id":"VENDOR-A","mpn":"000a-B","product_id":"part-42","package_code":"QFN-16"}]}}
 ```
 
-</details>
+`(VENDOR-A, 000a-B)` returns `{product_id: "part-42", package_code: "QFN-16",
+snapshot_version: "bom-1"}`. Changing the MPN's case emits
+`ELECTRONICS_PART_UNKNOWN`. [Run bom_lookup.py](../../examples/integrations/electronics/bom_lookup.py)
 
-### BOM lookup
+## electronics.component_value.parse
 
-<details>
-<summary>Python and expected output</summary>
+Map required `value: String` to component markings. The output `Struct`
+contains `amount: Decimal(38,18)` and `unit: String`, using ohms (`Ω`) for
+`family: "resistance"` or farads (`F`) for `family: "capacitance"`.
+`family` is required. Set `execution.allow_python_batch: true` on the pipeline.
 
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
+Values use unsigned ASCII digits with an optional dot and fractional
+digits. A suffix may follow immediately or after one ASCII space.
+Resistance suffixes are `Ω`, `Ohm` and `ohm`; capacitance uses `F`.
+The optional case-sensitive prefixes are `p`, `n`, `u`/`µ`/`μ`, `m`, `k`,
+`M`, `G` and `T`. `allow_embedded_marker` (Boolean, default false) enables
+resistance markings with `R`, `m`, `k`, `M`, `G` or `T` between two runs of
+digits. `allow_implicit_unit` (Boolean, default false) accepts bare numbers
+in the family's base unit. Conversion is exact, with up to 20 integer
+and 18 fractional digits. [BIPM SI prefixes](https://www.bipm.org/en/measurement-units/si-prefixes)
 
-import polars as pl
+A null yields null. Empty input, malformed numbers, disabled embedded
+notation and values longer than 128 UTF-8 bytes emit
+`COMPONENT_VALUE_INVALID`. Missing or unsupported suffixes on otherwise
+parsed numbers emit `COMPONENT_UNIT_UNSUPPORTED`. Values that cannot be
+represented exactly at the output precision emit `COMPONENT_VALUE_OVERFLOW`.
 
-from chooong.datamorph import Pipeline, PipelineConfig
-
-source = pl.DataFrame({"manufacturer": ["VENDOR-A", "VENDOR-B"], "part": ["000a-B", "000a-B"]})
-plugin_id = "electronics.bom.lookup"
-step = {
-    "id": "bom_lookup",
-    "plugin": plugin_id,
-    "inputs": {"manufacturer_id": "manufacturer", "mpn": "part"},
-    "output": "result",
-    "params": {
-        "entries": [
-            {
-                "manufacturer_id": "VENDOR-A",
-                "mpn": "000a-B",
-                "package_code": "QFN-16",
-                "product_id": "part-42",
-            }
-        ],
-        "source": "synthetic",
-        "version": "bom-1",
-    },
-}
-
-with TemporaryDirectory() as directory:
-    input_file = Path(directory) / "input.parquet"
-    output_file = Path(directory) / "output.parquet"
-    source.write_parquet(input_file)
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": input_file},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": output_file},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(pl.read_parquet(report.output_file)["result"].to_list())
-    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
-    print("Errors by code:", errors)
+```json
+{"id":"parse_resistance","plugin":"electronics.component_value.parse","inputs":{"value":"marking"},
+ "output":"resistance","params":{"family":"resistance","allow_embedded_marker":true}}
 ```
 
-Expected output
+`4k7` yields `{amount: 4700.000000000000000000, unit: "Ω"}`.
+`1 nF` emits `COMPONENT_UNIT_UNSUPPORTED`.
+[Run component_value_parse.py](../../examples/integrations/electronics/component_value_parse.py)
 
-```text
-[{'product_id': 'part-42', 'package_code': 'QFN-16', 'snapshot_version': 'bom-1'}]
-Errors by code: {'ELECTRONICS_PART_UNKNOWN': 1}
+## electronics.package.normalize
+
+Map required `package_label: String` to the imported package label. The
+output is the configured canonical package code as a `String`. Provide
+`source`, `version` and 1–16,384 `entries`, each with `label` and
+`package_code` (profile labels). The step and each entry accept optional
+`measurement_system` (`metric`, `imperial` or null, default null). Matching
+is exact. An entry with null system applies to both systems. Repeated
+label/system pairs and mixing a general and a system-specific entry for
+the same label fail compilation.
+
+A null yields null. `PACKAGE_CODE_AMBIGUOUS` means the input has a
+system-specific entry and the step supplies no system, even when only one
+entry for that label exists. `PACKAGE_CODE_UNKNOWN` means the label,
+including an empty string, has no applicable entry in the selected system.
+
+```json
+{"id":"map_package","plugin":"electronics.package.normalize","inputs":{"package_label":"label"},
+ "output":"package","params":{"source":"Example profile","version":"packages-1","entries":[
+   {"label":"QFN16","package_code":"QFN-16"},
+   {"label":"0603","measurement_system":"imperial","package_code":"1608-METRIC"}]}}
 ```
 
-</details>
+`QFN16` maps to `QFN-16`. `0603` emits `PACKAGE_CODE_AMBIGUOUS` with
+this step. [Run package_normalize.py](../../examples/integrations/electronics/package_normalize.py)
 
-### Component value
+## electronics.declaration.validate_metadata
 
-<details>
-<summary>Python and expected output</summary>
+Map required `issuer`, `reference`, `document_version`, `manufacturer_id`
+and `mpn` roles to `String` columns and `issued_on` to a `Date` column.
+Provide `source` and `version`. The output is a `Struct` containing all six
+fields under their role names with original values and types, plus
+`profile_version: String` and `metadata_complete: Boolean` (true). The
+check covers metadata presence. Document authenticity, substance content
+and regulatory conformity require separate verification.
 
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
+A null date or null, empty or whitespace-only text emits
+`DECLARATION_METADATA_REQUIRED` for that field. Several fields can fail in
+one row. Any missing field makes the result null.
 
-import polars as pl
-
-from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import Step
-
-plugin_id = "electronics.component_value.parse"
-with TemporaryDirectory() as directory:
-    source = Path(directory) / "input.parquet"
-    target = Path(directory) / "output.parquet"
-    pl.DataFrame({"marking": ["4k7", "1 mΩ", "4F"]}).write_parquet(source)
-
-    step = Step(
-        id="component_value_parse",
-        plugin=plugin_id,
-        inputs={"value": "marking"},
-        output="resistance",
-        params={"family": "resistance", "allow_embedded_marker": True},
-    )
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": source},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": target},
-            "error_handling": {"action": "reject_row"},
-            "execution": {"allow_python_batch": True},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    for value in pl.read_parquet(report.output_file)["resistance"]:
-        print(value["amount"], value["unit"])
-    print(
-        "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
-    )
+```json
+{"id":"check_declaration","plugin":"electronics.declaration.validate_metadata",
+ "inputs":{"issuer":"issuer","reference":"declaration_id","document_version":"doc_version",
+           "manufacturer_id":"manufacturer","mpn":"part","issued_on":"date"},
+ "output":"declaration","params":{"source":"Supplier example","version":"declarations-1"}}
 ```
 
-Expected output
-
-```text
-4700.000000000000000000 Ω
-0.001000000000000000 Ω
-Errors by code: {'COMPONENT_UNIT_UNSUPPORTED': 1}
-```
-
-</details>
-
-### Package alias
-
-<details>
-<summary>Python and expected output</summary>
-
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import polars as pl
-
-from chooong.datamorph import Pipeline, PipelineConfig
-
-source = pl.DataFrame({"label": ["QFN16", "0603"]})
-plugin_id = "electronics.package.normalize"
-step = {
-    "id": "package_normalize",
-    "plugin": plugin_id,
-    "inputs": {"package_label": "label"},
-    "output": "result",
-    "params": {
-        "entries": [
-            {"label": "QFN16", "package_code": "QFN-16"},
-            {"label": "0603", "measurement_system": "metric", "package_code": "metric-0603"},
-            {"label": "0603", "measurement_system": "imperial", "package_code": "imperial-0603"},
-        ],
-        "source": "synthetic",
-        "version": "packages-1",
-    },
-}
-
-with TemporaryDirectory() as directory:
-    input_file = Path(directory) / "input.parquet"
-    output_file = Path(directory) / "output.parquet"
-    source.write_parquet(input_file)
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": input_file},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": output_file},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    print(pl.read_parquet(report.output_file)["result"].to_list())
-    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
-    print("Errors by code:", errors)
-```
-
-Expected output
-
-```text
-['QFN-16']
-Errors by code: {'PACKAGE_CODE_AMBIGUOUS': 1}
-```
-
-</details>
-
-### Declaration metadata
-
-<details>
-<summary>Python and expected output</summary>
-
-```python
-from datetime import date
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-import polars as pl
-
-from chooong.datamorph import Pipeline, PipelineConfig
-
-source = pl.DataFrame(
-    {
-        "issuer": ["Supplier A", None],
-        "reference": ["DoC-42"] * 2,
-        "document_version": ["v1"] * 2,
-        "manufacturer_id": ["VENDOR-A"] * 2,
-        "mpn": ["000a-B"] * 2,
-        "issued_on": [date(2026, 12, 12)] * 2,
-    }
-)
-plugin_id = "electronics.declaration.validate_metadata"
-step = {
-    "id": "declaration_validate_metadata",
-    "plugin": plugin_id,
-    "output": "result",
-    "inputs": {
-        "document_version": "document_version",
-        "issued_on": "issued_on",
-        "issuer": "issuer",
-        "manufacturer_id": "manufacturer_id",
-        "mpn": "mpn",
-        "reference": "reference",
-    },
-    "params": {"source": "synthetic", "version": "declarations-1"},
-}
-
-with TemporaryDirectory() as directory:
-    input_file = Path(directory) / "input.parquet"
-    output_file = Path(directory) / "output.parquet"
-    source.write_parquet(input_file)
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {"format": "parquet", "path": input_file},
-            "steps": [step],
-            "sink": {"format": "parquet", "path": output_file},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config).compile().run()
-    for row in pl.read_parquet(report.output_file)["result"]:
-        print(row["reference"], row["mpn"], row["profile_version"], row["metadata_complete"])
-    errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
-    print("Errors by code:", errors)
-```
-
-Expected output
-
-```text
-DoC-42 000a-B declarations-1 True
-Errors by code: {'DECLARATION_METADATA_REQUIRED': 1}
-```
-
-</details>
+A complete record with reference `DoC-42` and date `2026-12-12` keeps those
+values and adds `metadata_complete: true`. A blank issuer emits
+`DECLARATION_METADATA_REQUIRED`.
+[Run declaration_validate_metadata.py](../../examples/integrations/electronics/declaration_validate_metadata.py)
