@@ -4,6 +4,7 @@ import ssl
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from threading import Event
 from typing import Self
 from xml.etree import ElementTree
 
@@ -12,6 +13,7 @@ import pytest
 
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
+from chooong.datamorph_specialized import vies
 
 TRANSFORM = "geo.coordinates.transform"
 VALIDATE = "industry.xml.validate"
@@ -33,6 +35,21 @@ UBL = """<?xml version="1.0" encoding="UTF-8"?>
       <cbc:ID>SKU-01</cbc:ID></cac:SellersItemIdentification></cac:Item>
   </cac:LineItem></cac:OrderLine>
 </Order>"""
+INVOICE = """<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+       xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+       xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2">
+  <cbc:UBLVersionID>2.1</cbc:UBLVersionID>
+  <cbc:ID>INV-1</cbc:ID><cbc:IssueDate>2024-02-29</cbc:IssueDate>
+  <cac:AccountingSupplierParty/><cac:AccountingCustomerParty/>
+  <cac:LegalMonetaryTotal>
+    <cbc:PayableAmount currencyID="EUR">15.00</cbc:PayableAmount>
+  </cac:LegalMonetaryTotal>
+  <cac:InvoiceLine>
+    <cbc:ID>1</cbc:ID>
+    <cbc:LineExtensionAmount currencyID="EUR">15.00</cbc:LineExtensionAmount>
+    <cac:Item/>
+  </cac:InvoiceLine>
+</Invoice>"""
 SOAP_START = b'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
 SOAP_END = b"</s:Body></s:Envelope>"
 OK_RESPONSE = b"".join(
@@ -291,6 +308,23 @@ def test_xml_extraction_keeps_typed_lines_and_first_failure(
     assert report.output_file.read_bytes() == existing
 
 
+def test_ubl_profile_selects_normative_schema_by_root(
+    tmp_path: Path, p2_extensions: PluginRegistry
+) -> None:
+    docs = [
+        UBL,
+        INVOICE,
+        INVOICE.replace(' currencyID="EUR"', ""),
+        INVOICE.replace(">2.1<", ">2.3<"),
+        INVOICE.replace("Invoice-2", "Invoice-3"),
+    ]
+    pl.DataFrame({"order": docs}).write_parquet(tmp_path / "source.parquet")
+    step = xml_step(VALIDATE, profile="ubl_2_1")
+    report = Pipeline(make_config(tmp_path, [step], batch=True), p2_extensions).compile().run()
+    assert pl.read_parquet(report.output_file)["order"].to_list() == [UBL, INVOICE]
+    assert report.error_counts_by_code == {"XML_SCHEMA_INVALID": 1, "XML_PROFILE_MISMATCH": 2}
+
+
 def test_replays_definitive_and_unavailable_vies_results(
     tmp_path: Path, p2_extensions: PluginRegistry
 ) -> None:
@@ -356,11 +390,20 @@ class Response:
         return self.data[:size]
 
 
+class Socket:
+    def __init__(self) -> None:
+        self.cancelled = Event()
+
+    def settimeout(self, value: float) -> None:
+        assert value > 0
+
+    def shutdown(self, how: int) -> None:
+        self.cancelled.set()
+
+
 def test_vies_client_checks_framing_and_preserves_service_failure(
     p2_extensions: PluginRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from chooong.datamorph_specialized import vies
-
     fault = SOAP_START + b"<s:Fault><faultstring>MS_UNAVAILABLE</faultstring></s:Fault>" + SOAP_END
     responses = iter(
         [
@@ -377,9 +420,13 @@ def test_vies_client_checks_framing_and_preserves_service_failure(
     class Connection:
         def __init__(self, host: str, *, timeout: float, context: ssl.SSLContext) -> None:
             assert host == "ec.europa.eu"
-            assert timeout == 10.0
+            assert 0 < timeout <= 10.0
+            self.sock = Socket()
             assert context.check_hostname
             assert context.verify_mode is ssl.CERT_REQUIRED
+
+        def connect(self) -> None:
+            pass
 
         def request(self, method: str, path: str, body: bytes, *, headers: dict[str, str]) -> None:
             assert method == "POST"
@@ -399,11 +446,15 @@ def test_vies_client_checks_framing_and_preserves_service_failure(
     with pytest.raises(ValueError, match="test service"):
         vies.check_vat("DE100")
     environment = vies.ViesEnvironment.TEST
-    valid = vies.check_vat("DE100", environment=environment)
+    client = vies.ViesClient(
+        environment=environment,
+        policy=vies.ViesPolicy(max_attempts=1, min_interval=1e-6, circuit_failures=6),
+    )
+    valid = client.check_vat("DE100")
     assert valid.status is vies.ViesStatus.VALID
     assert valid.request_date == date(2026, 12, 11)
     assert "DE100" not in repr(valid)
-    invalid = vies.check_vat("DE100", environment=environment)
+    invalid = client.check_vat("DE100")
     assert invalid.status is vies.ViesStatus.INVALID
     assert invalid.failure is None
     for failure in (
@@ -413,7 +464,120 @@ def test_vies_client_checks_framing_and_preserves_service_failure(
         vies.ViesFailure.HTTP,
         vies.ViesFailure.RESPONSE,
     ):
-        unseen = vies.check_vat("DE100", environment=environment)
+        unseen = client.check_vat("DE100")
         assert unseen.status is vies.ViesStatus.UNAVAILABLE
         assert unseen.failure is failure
         assert unseen.request_date is None
+
+
+def test_vies_connect_read_and_total_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    active_socket = Socket()
+    failures = iter(
+        [vies.ViesFailure.CONNECT_TIMEOUT, vies.ViesFailure.READ_TIMEOUT, vies.ViesFailure.DEADLINE]
+    )
+
+    class Connection:
+        def __init__(self, host: str, *, timeout: float, context: ssl.SSLContext) -> None:
+            self.sock = active_socket
+            self.failure = next(failures)
+
+        def connect(self) -> None:
+            if self.failure is vies.ViesFailure.CONNECT_TIMEOUT:
+                raise TimeoutError
+
+        def request(self, method: str, path: str, body: bytes, *, headers: dict[str, str]) -> None:
+            pass
+
+        def getresponse(self) -> Response:
+            if self.failure is vies.ViesFailure.DEADLINE:
+                assert self.sock.cancelled.wait(1), "socket was left active after the deadline"
+            raise TimeoutError
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(vies, "HTTPSConnection", Connection)
+    policy = vies.ViesPolicy(
+        max_attempts=1, connect_timeout=0.1, read_timeout=0.1, total_timeout=0.3, min_interval=1e-6
+    )
+    client = vies.ViesClient(environment=vies.ViesEnvironment.TEST, policy=policy)
+    assert client.check_vat("DE100").failure is vies.ViesFailure.CONNECT_TIMEOUT
+    assert client.check_vat("DE100").failure is vies.ViesFailure.READ_TIMEOUT
+    assert client.check_vat("DE100").failure is vies.ViesFailure.DEADLINE
+    assert active_socket.cancelled.is_set()
+
+
+def test_vies_retries_transient_status_and_opens_circuit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from http import HTTPStatus
+
+    statuses = iter([503, 503, 200, 429, 200])
+    requested: list[int] = []
+
+    class Connection:
+        def __init__(self, host: str, *, timeout: float, context: ssl.SSLContext) -> None:
+            self.sock = Socket()
+
+        def connect(self) -> None:
+            pass
+
+        def request(self, method: str, path: str, body: bytes, *, headers: dict[str, str]) -> None:
+            pass
+
+        def getresponse(self) -> Response:
+            status = next(statuses)
+            requested.append(status)
+            return Response(status, OK_RESPONSE if status == HTTPStatus.OK else b"")
+
+        def close(self) -> None:
+            pass
+
+    now = 0.0
+    monkeypatch.setattr(vies, "HTTPSConnection", Connection)
+    monkeypatch.setattr(vies, "monotonic", lambda: now)
+    monkeypatch.setattr(vies, "uniform", lambda _lower, _upper: 0.001)
+    client = vies.ViesClient(
+        environment=vies.ViesEnvironment.TEST,
+        policy=vies.ViesPolicy(max_attempts=2, min_interval=0.001, circuit_failures=1),
+    )
+    assert client.check_vat("DE100").failure is vies.ViesFailure.SERVICE
+    assert requested == [503, 503]
+    assert client.check_vat("DE100").failure is vies.ViesFailure.CIRCUIT_OPEN
+    now = 40.0
+    assert client.check_vat("DE100").status is vies.ViesStatus.VALID
+    assert client.check_vat("DE100").failure is vies.ViesFailure.RATE_LIMITED
+    now = 41.0
+    assert client.check_vat("DE100").failure is vies.ViesFailure.UPSTREAM_LIMIT
+    assert requested == [503, 503, 200, 429]
+
+
+def test_vies_snapshot_preserves_source_and_capture_date(
+    tmp_path: Path, p2_extensions: PluginRegistry
+) -> None:
+    environment = vies.ViesEnvironment.TEST
+    captured = date(2026, 12, 12)
+    check = vies.ViesCheck("DE100", environment, vies.ViesStatus.VALID, date(2026, 12, 11))
+    snapshot = vies.ViesSnapshot.from_checks(
+        [check], version="capture-1", environment=environment, captured_on=captured
+    )
+    step = Step(
+        id="vies",
+        plugin=VIES,
+        inputs={"value": "vat"},
+        output="vies",
+        params={"snapshot": snapshot.model_dump(mode="json")},
+    )
+    pl.DataFrame({"vat": ["DE100", None]}).write_parquet(tmp_path / "source.parquet")
+    compiled = Pipeline(make_config(tmp_path, [step]), p2_extensions).compile()
+    output = pl.read_parquet(compiled.run().output_file)
+    assert output["vies"].to_list() == [
+        {
+            "vat_id": "DE100",
+            "request_date": date(2026, 12, 11),
+            "snapshot_version": "capture-1",
+            "environment": "test",
+            "source": "european_commission_vies",
+            "captured_on": captured,
+        },
+        None,
+    ]
+    assert output.equals(pl.read_parquet(compiled.run().output_file))
