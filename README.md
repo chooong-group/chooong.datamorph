@@ -29,7 +29,7 @@ Plugins with the Python batch backend require
 | Electronics | [Part numbers, BOMs, component values and declarations](integrations/electronics/README.md) |
 | Finance | [Currency precision and historical FX](integrations/finance/README.md) |
 | Insurance | [Policy revisions and claim dates](integrations/insurance/README.md) |
-| Tax, geo and industry | [VAT, coordinates, EDIFACT and offline UBL 2.1 validation](integrations/tax-geo-industry/README.md) |
+| Tax, geo and industry | [VAT, coordinates, EDIFACT, UBL 2.1 and offline invoice profiles](integrations/tax-geo-industry/README.md) |
 
 ## Python API and development
 

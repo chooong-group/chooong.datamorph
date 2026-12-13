@@ -391,3 +391,40 @@ functions for XML outside the UBL order profile.
 DOCTYPEs and external resource resolution are blocked during document
 parsing. Size or syntax failures report an `XmlError` code.
 [Run xml_documents.py](../../examples/integrations/industry/xml_documents.py)
+
+## Offline invoice profiles
+
+Use the explicit Python `InvoiceValidator` when you need invoice business
+rules or Factur-X PDF validation. It uses versioned files provisioned on
+the host and verifies each file against the pinned size and SHA-256
+before reading its rules or launching Java. Validation and package
+installation run offline. Store the release files separately under an
+application-controlled directory. The regular XML plugins still use
+their bundled OASIS XSDs.
+
+| Profile | Accepted formats | Required local release files |
+| --- | --- | --- |
+| `xrechnung` | UBL 2.1 and CII D16B XML | [KoSIT validator 1.6.3](https://github.com/itplr-kosit/validator/releases/tag/v1.6.3) and [XRechnung 3.0.2 rules dated 2026-08-31](https://github.com/itplr-kosit/validator-configuration-xrechnung/releases/tag/v2026-08-31) |
+| `peppol_bis_billing` | UBL 2.1 Invoice and CreditNote XML | [KoSIT validator 1.6.3](https://github.com/itplr-kosit/validator/releases/tag/v1.6.3) and [KoSIT Peppol BIS Billing 3.0.21 rules](https://github.com/itplr-kosit/validator-configuration-bis/releases/tag/release-3.0.21) |
+| `factur_x_zugferd` | Factur-X/ZUGFeRD 2 CII XML and hybrid PDF | [Mustang CLI 2.27.0](https://github.com/ZUGFeRD/mustangproject/releases/tag/core-2.27.0), which includes its Factur-X/ZUGFeRD 2.6 rules and PDF/A validator |
+
+Keep the KoSIT configuration ZIP files intact. Call
+`chooong.datamorph_specialized.invoice.invoice_rule_packs()` for exact
+release filenames, sizes and digests. The profile engine requires a
+locally installed Java 17 executable and is invoked in a temporary
+directory without opening a service port. Each invocation has a 256 MiB
+Java heap limit and a 30-second process timeout by default. XML inputs
+are limited to 8 MiB and PDF inputs to 16 MiB. The input XML is parsed
+with DTD and external resolution disabled before Java receives it.
+
+```bash
+python examples/integrations/industry/invoice_profiles.py xrechnung invoice.xml --assets /path/to/rule-files
+python examples/integrations/industry/invoice_profiles.py factur_x_zugferd invoice.pdf --assets /path/to/rule-files
+```
+
+`InvoiceValidator.validate(data, profile=..., format=...)` returns a typed
+verdict and the rule-pack version. KoSIT rejections include available
+business-rule IDs. Report text and invoice contents stay out of the
+return value. A missing, altered or failed validator raises
+`InvoiceValidatorError`. PDF validation requires a valid PDF part and
+a valid embedded invoice from the selected Factur-X/ZUGFeRD family.

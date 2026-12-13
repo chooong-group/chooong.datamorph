@@ -7,6 +7,8 @@
 - Validate all 65 UBL 2.1 document types offline with `industry.xml.validate`
   and `profile: "ubl_2_1"`. Add Python utilities for bounded XML parsing,
   XPath selection, local XSD catalogs and streaming document containers.
+- Add an offline invoice validator for host-provisioned XRechnung, Peppol
+  BIS Billing and Factur-X/ZUGFeRD release packs, including hybrid PDF.
 - Add a Python reader and serializer for EDIFACT batch interchanges,
   including functional groups, repeated elements and control validation.
 - Add an explicit VIES client with request budgets, retries, rate limiting

@@ -113,7 +113,9 @@ The offline VAT, EDIFACT and XML examples enable Python batch execution.
 | `tax.vat.vies.validate` | [integrations/tax/vies_validate.py](integrations/tax/vies_validate.py) |
 
 For the Python format APIs, see the [EDIFACT interchange](integrations/industry/edifact_interchange.py)
-and [streamed XML records](integrations/industry/xml_documents.py) examples.
+[streamed XML records](integrations/industry/xml_documents.py), and
+[offline invoice validation](integrations/industry/invoice_profiles.py) examples.
+The invoice example uses [local rule files](../integrations/tax-geo-industry/README.md#offline-invoice-profiles).
 
 The VIES example replays a synthetic snapshot by default. Pass `--live-test`
 to submit the documented synthetic IDs to the European Commission test service.

@@ -33,4 +33,5 @@ The [quickstart](quickstart.md) shows how to assemble and run a pipeline.
 
 [Validate against the 65 bundled document XSDs](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryxmlvalidate) ·
 [Extract typed order fields](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#industryxmlextract) ·
-[Work with general XML documents](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#general-xml-in-python)
+[Work with general XML documents](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#general-xml-in-python) ·
+[Validate offline invoice profiles](https://github.com/chooong-group/chooong.datamorph/blob/main/integrations/tax-geo-industry/README.md#offline-invoice-profiles)
