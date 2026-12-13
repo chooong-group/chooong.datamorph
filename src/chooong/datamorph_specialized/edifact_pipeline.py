@@ -49,6 +49,7 @@ _ISSUES: Final = (
     BatchIssue(DirectoryCode.CODE, "EDIFACT code is absent from the applicable code list"),
     BatchIssue(DirectoryCode.DATE, "EDIFACT message contains an invalid date or time"),
     BatchIssue(DirectoryCode.TOTAL, "EDIFACT control total disagrees with the message"),
+    BatchIssue(DirectoryCode.MESSAGE_RULE, "EDIFACT message violates a directory message rule"),
     BatchIssue(DirectoryCode.PROFILE, "EDIFACT message does not match the configured profile"),
     BatchIssue(DirectoryCode.RULE, "EDIFACT message violates a profile rule"),
     BatchIssue(DirectoryCode.LIMIT, "EDIFACT message exceeds the directory validation limit"),

@@ -38,18 +38,23 @@ def catalog() -> EdifactDirectory:
     return load_d96a(Path(path))
 
 
-def _wire_tags(table: str, *, include_optional: bool) -> Iterator[str]:
+def _wire_tags(
+    table: str, *, include_optional: bool, required_positions: frozenset[str]
+) -> Iterator[str]:
     # Read the official diagram's columns directly. A vertical line in an
     # omitted group's column identifies rows that must also be omitted.
     rows = iter(table.splitlines())
     assert any(line.split() == ["Pos", "Tag", "Name", "S", "R"] for line in rows)
     omitted: set[int] = set()
+    detail = False
     for row in rows:
+        if row.strip() in {"DETAIL SECTION", "SUMMARY SECTION"}:
+            detail = row.strip() == "DETAIL SECTION"
         if not row[:4].isdigit():
             continue
         statuses = re.findall(r"\s([MC])\s+[0-9]+(?=[\s─┘┴│┐]|$)", row)
         assert statuses, row
-        mandatory = statuses[-1] == "M"
+        mandatory = statuses[-1] == "M" or row[:4] in required_positions
         if "Segment group" in row:
             if not mandatory and not include_optional:
                 omitted.add(row.index("┐"))
@@ -57,7 +62,7 @@ def _wire_tags(table: str, *, include_optional: bool) -> Iterator[str]:
         fields = row.split()
         tag = fields[2] if fields[1] in "+*#|X-" else fields[1]
         if not omitted and (mandatory or include_optional):
-            yield tag
+            yield ("UNS+D" if detail else "UNS+S") if tag == "UNS" else tag
         omitted.difference_update(index for index, value in enumerate(row) if value in "┴┘")
         if tag == "UNT":
             break
@@ -73,8 +78,12 @@ def _value(field: Field, catalog: EdifactDirectory) -> str:
 
 
 def _segment(tag: str, catalog: EdifactDirectory) -> str:
-    if tag == "UNS":
-        return "UNS+S'"
+    if tag.startswith("UNS+"):
+        return tag + "'"
+    if tag == "DTM":
+        return "DTM+137:20261213:102'"
+    if tag == "BGM":
+        return "BGM++DOC-42'"
     fields = []
     for field in catalog.segments[tag]:
         if not field.required:
@@ -112,12 +121,33 @@ def test_d96a_all_official_messages_have_positive_and_negative_samples(
         assert catalog.messages.keys() == published
         for name in sorted(published):
             standard = directory.read(f"{name}_D.96A").decode("cp437")
+            required_in_prose = {
+                "DESADV": frozenset({"0030"}),
+                "ORDRSP": frozenset({"0140"}),
+                "PRICAT": frozenset({"0090"}),
+                "SAFHAZ": frozenset({"0040"}),
+            }
+            header_parties = {
+                "ORDRSP": "NAD+BY+BUYER::92'NAD+SE+SELLER::91'",
+                "PRICAT": "NAD+MR+CATALOG-USER::92'NAD+MS+CATALOG-ISSUER::91'",
+            }
             for include_optional in (False, True):
-                body = tuple(_wire_tags(standard, include_optional=include_optional))[1:-1]
-                text = "".join(_segment(tag, catalog) for tag in body)
-                (valid,) = read_interchanges((_interchange(name, text, len(body)),))
+                body = tuple(
+                    _wire_tags(
+                        standard,
+                        include_optional=include_optional,
+                        required_positions=required_in_prose.get(name, frozenset()),
+                    )
+                )[1:-1]
+                segments = [_segment(tag, catalog) for tag in body]
+                count = len(body)
+                if name in header_parties:
+                    segments[body.index("NAD")] = header_parties[name]
+                    count += 1
+                text = "".join(segments)
+                (valid,) = read_interchanges((_interchange(name, text, count),))
                 catalog.validate(valid)
-            (invalid,) = read_interchanges((_interchange(name, text + "ZZZ+1'", len(body) + 1),))
+            (invalid,) = read_interchanges((_interchange(name, text + "ZZZ+1'", count + 1),))
             with pytest.raises(DirectoryError, match=DirectoryCode.STRUCTURE):
                 catalog.validate(invalid)
 
@@ -142,6 +172,158 @@ def test_d96a_orders_checks_codes_lengths_and_release(catalog: EdifactDirectory)
         (document,) = read_interchanges((wire,))
         with pytest.raises(DirectoryError, match=code):
             catalog.validate(document)
+
+
+@pytest.mark.parametrize(
+    ("body", "error", "element"),
+    [
+        ("BGM+220+PO-42+9'DTM+137:20261213:102'LIN+1++ITEM:SA'UNS+S'", None, None),
+        ("BGM+220+PO-42+9'DTM+137:20261213:102'LIN+1++ITEM:SA'UNS+D'", DirectoryCode.FIELD, "0081"),
+        (
+            "BGM+220+PO-42+9'DTM+2:20261213:102'LIN+1++ITEM:SA'DTM+137:20261213:102'UNS+S'",
+            "EDI_DIRECTORY_MESSAGE_RULE_FAILED",
+            "2005",
+        ),
+    ],
+)
+def test_d96a_orders_requires_its_document_date_and_summary_boundary(
+    catalog: EdifactDirectory, body: str, error: str | None, element: str | None
+) -> None:
+    (document,) = read_interchanges((_interchange("ORDERS", body, body.count("'")),))
+    if error is None:
+        catalog.validate(document)
+    else:
+        with pytest.raises(DirectoryError, match=error) as exc:
+            catalog.validate(document)
+        assert exc.value.element == element
+
+
+@pytest.mark.parametrize("declared", ["1", "2"])
+def test_d96a_dangerous_goods_notification_counts_equipment(
+    catalog: EdifactDirectory, declared: str
+) -> None:
+    body = (
+        f"BGM+833+DG-42+9'CNT+16:{declared}'TDT+20'LOC+9+DEHAM::6'EQD+CN+TLLU1234567'"
+        "CNI+1'GID+1'FTX+AAA+++PAINT'DGS+IMD+3+1263'SGP+TLLU1234567'"
+    )
+    (document,) = read_interchanges((_interchange("IFTIAG", body, body.count("'")),))
+    if declared == "1":
+        catalog.validate(document)
+    else:
+        with pytest.raises(DirectoryError, match=DirectoryCode.TOTAL):
+            catalog.validate(document)
+
+
+@pytest.mark.parametrize(
+    ("header", "address", "accepted"),
+    [
+        ("BGM+833+DG-42+4'CNT+16:1'RFF+ACW:DG-41'", "", True),
+        ("BGM+833+DG-42+5'CNT+16:1'", "RFF+ACW:DG-41'", False),
+        ("BGM+833+DG-42+9'CNT+16:1'", "", True),
+    ],
+)
+def test_d96a_dangerous_goods_update_references_the_previous_document_in_the_header(
+    catalog: EdifactDirectory, header: str, address: str, accepted: bool
+) -> None:
+    body = (
+        header
+        + "TDT+20'LOC+9+DEHAM::6'"
+        + address
+        + "EQD+CN+TLLU1234567'CNI+1'GID+1'FTX+AAA+++PAINT'DGS+IMD+3+1263'SGP+TLLU1234567'"
+    )
+    (document,) = read_interchanges((_interchange("IFTIAG", body, body.count("'")),))
+    if accepted:
+        catalog.validate(document)
+    else:
+        with pytest.raises(DirectoryError, match="EDI_DIRECTORY_MESSAGE_RULE_FAILED") as err:
+            catalog.validate(document)
+        assert err.value.element == "1154"
+
+
+def test_d96a_inventory_report_limits_package_counts_to_line_detail(
+    catalog: EdifactDirectory,
+) -> None:
+    # INVRPT positions 0220 and 0590 both use PAC. Only 0220 forbids DE 7224.
+    body = (
+        "BGM+35+INV-42+9'DTM+137:20261213:102'"
+        "CPS+1'PAC+++CT'LIN+1++SKU-42:SA'QTY+145:12:PCE'CPS+2+1'PAC+6++CT'"
+    )
+    (document,) = read_interchanges((_interchange("INVRPT", body, body.count("'")),))
+    catalog.validate(document)
+    invalid = body.replace("PAC+++CT", "PAC+6++CT")
+    (changed,) = read_interchanges((_interchange("INVRPT", invalid, invalid.count("'")),))
+    with pytest.raises(DirectoryError, match="EDI_DIRECTORY_MESSAGE_RULE_FAILED") as err:
+        catalog.validate(changed)
+    assert err.value.element == "7224"
+
+
+@pytest.mark.parametrize(
+    ("name", "header", "detail"),
+    [
+        ("ORDRSP", "BGM+231+ACK-42+29'DTM+137:20261213:102'", "LIN+1++SKU-42:SA'UNS+S'"),
+        ("PRICAT", "BGM+9+CAT-42+9'DTM+137:20261213:102'", "PGI+3'LIN+1++SKU-42:SA'"),
+    ],
+)
+def test_d96a_identifies_both_message_parties_in_the_header(
+    catalog: EdifactDirectory, name: str, header: str, detail: str
+) -> None:
+    recipient, issuer, issuer_id = (
+        ("NAD+BY+BUYER::92'", "NAD+SE", "SELLER")
+        if name == "ORDRSP"
+        else ("NAD+MR+CATALOG-USER::92'", "NAD+MS", "CATALOG-ISSUER")
+    )
+    valid = f"{header}{recipient}{issuer}+{issuer_id}::91'{detail}"
+    (document,) = read_interchanges((_interchange(name, valid, valid.count("'")),))
+    catalog.validate(document)
+    for incomplete, element in (
+        (recipient, "3035"),
+        (f"{recipient}{issuer}'", "3039"),
+    ):
+        wire = header + incomplete + detail
+        (document,) = read_interchanges((_interchange(name, wire, wire.count("'")),))
+        with pytest.raises(DirectoryError, match=DirectoryCode.MESSAGE_RULE) as err:
+            catalog.validate(document)
+        assert err.value.segment == "NAD"
+        assert err.value.element == element
+
+
+def test_d96a_remittance_summary_has_one_currency(catalog: EdifactDirectory) -> None:
+    body = (
+        "BGM+481+REM-42+9'DTM+137:20261213:102'"
+        "CUX+2:EUR:11'DOC+380+INV-42'MOA+12:110:USD'"
+        "UNS+S'MOA+9:100:EUR'MOA+52:5:EUR'"
+    )
+    (valid,) = read_interchanges((_interchange("REMADV", body, body.count("'")),))
+    catalog.validate(valid)
+    for contradicts in (
+        body.replace("52:5:EUR", "52:5:USD"),
+        body.replace("9:100:EUR", "9:100:USD").replace("52:5:EUR", "52:5:USD"),
+    ):
+        (invalid,) = read_interchanges((_interchange("REMADV", contradicts, body.count("'")),))
+        with pytest.raises(DirectoryError, match=DirectoryCode.MESSAGE_RULE) as err:
+            catalog.validate(invalid)
+        assert err.value.element == "6345"
+
+
+@pytest.mark.parametrize(
+    ("document_type", "settlement", "valid"),
+    [
+        ("481", "DTM+205:20261214:102'DTM+205:202612140930:203'", True),
+        ("481", "DTM+205:20261214:102'DTM+205:202612150930:203'", False),
+        ("67", "DTM+205:20261214:102'DTM+205:20261215:102'", True),
+    ],
+)
+def test_d96a_remittance_relates_to_one_settlement_date_except_disputes(
+    catalog: EdifactDirectory, document_type: str, settlement: str, valid: bool
+) -> None:
+    body = f"BGM+{document_type}+REM-42+9'DTM+137:20261213:102'{settlement}UNS+S'MOA+9:100:EUR'"
+    (document,) = read_interchanges((_interchange("REMADV", body, body.count("'")),))
+    if valid:
+        catalog.validate(document)
+    else:
+        with pytest.raises(DirectoryError, match=DirectoryCode.MESSAGE_RULE) as err:
+            catalog.validate(document)
+        assert err.value.element == "2380"
 
 
 @pytest.mark.parametrize(

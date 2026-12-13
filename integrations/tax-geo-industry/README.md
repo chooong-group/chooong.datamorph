@@ -260,23 +260,37 @@ counts and their references. Decode UNOA and UNOB as ASCII and UNOC
 through UNOL as ISO 8859-1, -2, -5, -7, -3, -4, -6, -8, -9 and -15
 respectively. UNOY, UNOW and UNOX can be read as decoded Unicode text.
 Use `chooong.datamorph_specialized.edifact_bytes.read_encoded_interchange(data)`
-for one complete interchange as bytes. It interprets the ISO 646
-bootstrap through S001, UNOW UTF-8 switches (ISO-IR 196) and the UNOX
-designations and shifts for ISO 646, the UNOC–UNOL ISO 8859 repertoires,
-JIS X 0201/0208/0212, GB 2312 and KS X 1001. Unknown designations report
-`EDI_PROFILE_UNSUPPORTED`. Invalid encoding, including broken switches,
-reports `EDI_SYNTAX_INVALID`. A decoded text stream can be supplied as
-`iter(lambda: stream.read(8192), "")`.
+for one complete interchange as bytes. The ISO 646 bootstrap ends at S001.
+Its fourth component (0133) can select a wire encoding from codes 1–8.
+UTF-16 and UCS-4 use big-endian order unless a BOM declares the order.
+UCS-2 rejects supplementary code points. A mutually agreed encoding
+(`ZZZ`) must be decoded by the host before calling the text reader.
+
+UNOW supports the ISO-IR UTF-8 switches, including the ISO/IEC 10646
+implementation levels. UNOX also supports the ISO-IR UCS-2, UCS-4 and
+UTF-16 switches, plus ISO 2022 designations and shifts. Built-in graphic
+sets cover ISO 646, UNOC–UNOL ISO 8859, JIS X 0201/0208/0212, GB 2312 and
+KS X 1001. Supply other registered graphic tables locally as
+`graphic_sets=(Iso2022GraphicSet(registration, tail, positions, characters),)`.
+`tail` is the part of the designation following the G-slot prefix,
+`positions` is 94 or 96, and `characters` maps GL byte sequences to Unicode
+characters. Pass an optional `revision` byte for a revised registration.
+Unknown designations report `EDI_PROFILE_UNSUPPORTED`. Invalid encodings
+and broken switches report `EDI_SYNTAX_INVALID`.
 [ISO/UNECE character repertoires](https://service.gefeg.com/jwg1/Archive/cl/v4x/40215/cl1.htm)
+· [0133 encoding codes](https://service.gefeg.com/jwg1/Archive/cl/v4x/40218/cl17.htm)
 · [ISO-IR 196 registration](https://itscj.ipsj.or.jp/ir/196.pdf)
+· [ISO/IEC 2022 designation and invocation](https://ecma-international.org/publications-and-standards/standards/ecma-35/)
 
 `serialize_encoded_interchange(document)` writes bytes using the declared
 repertoire. Read with `preserve_layout=True` to retain the original byte
 sequence for an unchanged interchange, including its ISO 2022 designations.
-After a change, UNOW and UNOX use the UTF-8 code extension for non-ASCII text.
+After a change, the writer uses 0133 when specified. Otherwise UNOW and
+UNOX use the UTF-8 code extension for non-ASCII text.
 
 The default limits are 65,536 characters per segment and a maximum
-of 16,777,216 characters and 100,000 segments per interchange, including framing. Increase them explicitly with
+of 16,777,216 characters and 100,000 segments per interchange, including
+framing. The byte reader also limits input to 64 MiB. Increase the limits with
 `EdifactLimits` when needed. Invalid syntax and unsupported syntax IDs
 produce `EdifactError` without payload text. `serialize_interchange()`
 yields text segments in wire order and preserves the element hierarchy
@@ -301,10 +315,21 @@ Load it once and reuse the result.
 `directory.messages` exposes the 125 published message types and their
 segment usage, nested groups and cardinalities. `directory.validate(interchange)`
 checks the structure, field requirements, representations and code values
-listed in the archive. It checks dates, times and periods described
-by element 2379, and compares CNT qualifier 2 and the INVOIC qualifier 4
-against the LIN count. Other totals can depend on the message or partner
-agreement. The basic ORDERS plugin uses the same parser and grammar engine
+listed in the archive. It checks dates, times and periods described by
+element 2379, and takes the required UNS section marker from the message
+table. CNT compares qualifiers 2 and 10 with LIN and CNI when the message
+has those structures. INVOIC qualifier 4 counts invoice lines and IFTIAG
+qualifier 16 counts equipment.
+
+The directory applies message-specific requirements for document numbers
+and header dates where the message description requires them. IFTIAG
+changes and replacements require a header reference to the previous
+message. INVRPT accepts the package count in the line's packing group.
+ORDRSP and PRICAT require both parties in the header. REMADV uses one
+settlement currency for its summary and identifies one settlement date.
+The date restriction allows an exception for commercial disputes.
+Message-specific field requirements report `EDI_DIRECTORY_MESSAGE_RULE_FAILED`.
+The basic ORDERS plugin uses the same parser and grammar engine
 with its narrower purchase-order profile. `DirectoryError` exposes the
 error code and, when available, the failing segment and element identifiers.
 

@@ -74,6 +74,9 @@ def test_edifact_extended_repertoires_in_decoded_text() -> None:
     ("syntax", "wire_value", "expected"),
     [
         ("UNOW", b"Livrer \x1b%G\xe6\x9d\xb1\xe4\xba\xac\x1b%@", "Livrer 東京"),
+        ("UNOW", b"Livrer \x1b%/I\xe6\x9d\xb1\xe4\xba\xac\x1b%@", "Livrer 東京"),
+        ("UNOW", b"\x1b%/H\xe0\xb8\x81\xe0\xb8\xb4\x1b%@", "\u0e01\u0e34"),
+        ("UNOX", b"Livrer \x1b%/L\x67\x71\x4e\xac\x00\x1b\x00%\x00@", "Livrer 東京"),
         ("UNOX", b"Dispatch \x1b$BF|K\\\x1b(B", "Dispatch 日本"),
         ("UNOX", b"\x1b-F\xc1\xc8\xc7\xcd\xc1", "ΑΘΗΝΑ"),
         ("UNOX", b"\x1b-F\x0eAHGMA\x0f", "ΑΘΗΝΑ"),
@@ -111,6 +114,8 @@ def test_edifact_wire_code_extensions(syntax: str, wire_value: bytes, expected: 
         ("UNOW", b"\x1b%G\xed\xa0\x80\x1b%@", EdifactCode.SYNTAX),
         ("UNOW", b"\x1b%G\xe6\x9d\xb1", EdifactCode.SYNTAX),
         ("UNOW", b"\x1b%Gabc+123\x1b%@", EdifactCode.SYNTAX),
+        ("UNOW", b"\x1b%/G\xe0\xb8\x81\xe0\xb8\xb4\x1b%@", EdifactCode.SYNTAX),
+        ("UNOW", b"Caf\x1b%/He\xcc\x81\x1b%@", EdifactCode.SYNTAX),
         ("UNOX", b"\x1b$BF\x1b(B", EdifactCode.SYNTAX),
         ("UNOX", b"\xc1", EdifactCode.SYNTAX),
         ("UNOX", b"\x1b(Zsample", EdifactCode.PROFILE),
@@ -127,6 +132,93 @@ def test_edifact_invalid_wire_code_extensions(syntax: str, value: bytes, code: E
     )
     with pytest.raises(EdifactError, match=code):
         read_encoded_interchange(raw)
+
+
+@pytest.mark.parametrize(
+    ("encoding_code", "codec", "repertoire", "item"),
+    [
+        ("3", "cp500", "UNOC", "Café"),
+        ("4", "cp850", "UNOC", "Café"),
+        ("5", "utf-16-be", "UNOW", "東京"),
+        ("6", "utf-32-be", "UNOY", "𠮷"),
+        ("7", "utf-8", "UNOW", "東京"),
+        ("8", "utf-16-le", "UNOX", "𠮷"),
+    ],
+)
+def test_edifact_s001_selects_the_wire_encoding(
+    encoding_code: str, codec: str, repertoire: str, item: str
+) -> None:
+    from chooong.datamorph_specialized.edifact_bytes import (
+        read_encoded_interchange,
+        serialize_encoded_interchange,
+    )
+
+    start = f"UNB+{repertoire}:4:00B:{encoding_code}"
+    rest = (
+        "+SUPPLIER+BUYER+20261213:1200+I1'UNH+42+ORDERS:D:96A:UN'"
+        f"FTX+AAI+++{item}'UNT+3+42'UNZ+1+I1'"
+    )
+    bom = b"\xff\xfe" if codec == "utf-16-le" else b""
+    raw = start.encode("ascii") + bom + rest.encode(codec)
+    document = read_encoded_interchange(raw, preserve_layout=True)
+    (message,) = document.entries
+    assert isinstance(message, Message)
+    assert message.body[0].simple(3) == item
+    assert serialize_encoded_interchange(document) == raw
+    without_original = read_encoded_interchange(raw)
+    assert read_encoded_interchange(serialize_encoded_interchange(without_original)) == document
+
+
+def test_edifact_unknown_or_undeclared_s001_encoding_is_not_silently_assumed() -> None:
+    from chooong.datamorph_specialized.edifact_bytes import read_encoded_interchange
+
+    raw = (
+        b"UNB+UNOW:4::999+SUPPLIER+BUYER+20261213:1200+I1'"
+        b"UNH+42+ORDERS:D:96A:UN'FTX+AAI+++SAMPLE'UNT+3+42'UNZ+1+I1'"
+    )
+    with pytest.raises(EdifactError, match=EdifactCode.PROFILE):
+        read_encoded_interchange(raw)
+    unicode_text = raw.replace(b"999", b"5").decode("ascii").replace("SAMPLE", "𠮷")
+    head, rest = unicode_text.split("+SUPPLIER")
+    with pytest.raises(EdifactError, match=EdifactCode.SYNTAX):
+        read_encoded_interchange(head.encode("ascii") + ("+SUPPLIER" + rest).encode("utf-16-be"))
+
+
+@pytest.mark.parametrize(
+    ("wire", "registration", "tail", "revision", "characters", "expected"),
+    [
+        (
+            b"\x1b(KM}nchen\x1b(B",
+            21,
+            b"K",
+            None,
+            {b"}": "ü", b"M": "M", b"n": "n", b"c": "c", b"h": "h", b"e": "e"},
+            "München",
+        ),
+        (b"\x1b&@\x1b$BF|K\\\x1b(B", 168, b"B", b"@", {b"F|": "日", b"K\\": "本"}, "日本"),
+    ],
+)
+def test_edifact_unox_uses_a_host_provisioned_iso_2375_graphic_table(
+    wire: bytes,
+    registration: int,
+    tail: bytes,
+    revision: bytes | None,
+    characters: dict[bytes, str],
+    expected: str,
+) -> None:
+    from chooong.datamorph_specialized.edifact_bytes import (
+        Iso2022GraphicSet,
+        read_encoded_interchange,
+    )
+
+    code = b"UNB+UNOX:4+SUPPLIER+BUYER+20261213:1200+I1'UNH+42+ORDERS:D:96A:UN'"
+    text = code + b"FTX+AAI+++Delivery " + wire + b"'UNT+3+42'UNZ+1+I1'"
+    table = Iso2022GraphicSet(registration, tail, 94, characters, revision=revision)
+    with pytest.raises(EdifactError, match=EdifactCode.PROFILE):
+        read_encoded_interchange(text)
+    (message,) = read_encoded_interchange(text, graphic_sets=(table,)).entries
+    assert isinstance(message, Message)
+    assert message.body[0].simple(3) == f"Delivery {expected}"
 
 
 @pytest.mark.parametrize(

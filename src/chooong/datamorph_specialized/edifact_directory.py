@@ -23,6 +23,7 @@ from chooong.datamorph_specialized.edifact import (
     Tag,
 )
 from chooong.datamorph_specialized.edifact_semantics import (
+    invalid_message_field,
     mismatched_control_total,
     valid_date_time,
 )
@@ -61,6 +62,7 @@ class DirectoryCode(StrEnum):
     CODE = "EDI_DIRECTORY_CODE_UNKNOWN"
     DATE = "EDI_DIRECTORY_DATE_INVALID"
     TOTAL = "EDI_DIRECTORY_TOTAL_MISMATCH"
+    MESSAGE_RULE = "EDI_DIRECTORY_MESSAGE_RULE_FAILED"
     PROFILE = "EDI_DIRECTORY_PROFILE_MISMATCH"
     RULE = "EDI_DIRECTORY_PROFILE_RULE_FAILED"
     LIMIT = "EDI_DIRECTORY_VALIDATION_LIMIT"
@@ -143,6 +145,17 @@ class SegmentUse:
     tag: str
     minimum: int
     maximum: int
+    section: Section | None = None
+
+
+class Section(StrEnum):
+    """Values of D.96A service data element 0081."""
+
+    DETAIL = "D"
+    SUMMARY = "S"
+
+
+_TABLE_SECTIONS: Final = {"DETAIL SECTION": Section.DETAIL, "SUMMARY SECTION": Section.SUMMARY}
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +267,9 @@ def _message_structure(lines: list[str]) -> tuple[MessagePart, ...]:
     if not any(_TABLE_HEADER.fullmatch(line) for line in rows):
         raise DirectoryError(DirectoryCode.CATALOG)
     stack = [_OpenGroup(0, 1, 1, [])]
+    section = None
     for line in rows:
+        section = _TABLE_SECTIONS.get(line.strip(), section)
         if not line[:4].isascii() or not line[:4].isdigit():
             continue
         entry = _STRUCTURE_ROW.fullmatch(line)
@@ -265,7 +280,7 @@ def _message_structure(lines: list[str]) -> tuple[MessagePart, ...]:
         if group is not None:
             stack.append(_OpenGroup(int(group), minimum, int(maximum), []))
         else:
-            stack[-1].children.append(SegmentUse(tag, minimum, int(maximum)))
+            stack[-1].children.append(_segment_use(tag, minimum, int(maximum), section))
         for _ in range(box.count("┘") + box.count("┴")):
             _group_end(stack)
         if tag == Tag.MESSAGE_TRAILER:
@@ -278,6 +293,14 @@ def _message_structure(lines: list[str]) -> tuple[MessagePart, ...]:
     ):
         raise DirectoryError(DirectoryCode.CATALOG)
     return structure
+
+
+def _segment_use(tag: str, minimum: int, maximum: int, section: Section | None) -> SegmentUse:
+    if tag != "UNS":
+        return SegmentUse(tag, minimum, maximum)
+    if section is None or (minimum, maximum) != (1, 1):
+        raise DirectoryError(DirectoryCode.CATALOG, segment=tag)
+    return SegmentUse(tag, minimum, maximum, section)
 
 
 def _message_catalog(
@@ -422,10 +445,15 @@ class EdifactDirectory:
         validate_structure(message, parts)
         for segment in message.body:
             self._validate_segment(segment, decimal_mark)
-        if (
-            any(segment.tag == "CNT" for segment in message.body)
-            and "LIN" in _segment_tags(parts)
-            and mismatched_control_total(message)
+        sections = tuple(segment.simple(0) for segment in message.body if segment.tag == "UNS")
+        if sections and sections != tuple(_section_boundaries(parts)):
+            raise DirectoryError(DirectoryCode.FIELD, segment="UNS", element="0081")
+        if (failed := invalid_message_field(message)) is not None:
+            raise DirectoryError(
+                DirectoryCode.MESSAGE_RULE, segment=failed.segment, element=failed.identifier
+            )
+        if any(segment.tag == "CNT" for segment in message.body) and mismatched_control_total(
+            message, tags=frozenset(_segment_tags(parts))
         ):
             raise DirectoryError(DirectoryCode.TOTAL, segment="CNT", element="6066")
 
@@ -486,13 +514,22 @@ class EdifactDirectory:
         if not value and not field.required:
             return
         rule = field.representation or self.representations[field.identifier]
+        codes = self.code_lists.get(field.identifier)
         if not rule.accepts(value, decimal_mark) or (
-            rule.kind is RepresentationKind.NUMERIC and index in segment.extended
+            (rule.kind is RepresentationKind.NUMERIC or codes is not None)
+            and index in segment.extended
         ):
             raise DirectoryError(DirectoryCode.FIELD, segment=segment.tag, element=field.identifier)
-        codes = self.code_lists.get(field.identifier)
         if codes is not None and value not in codes:
             raise DirectoryError(DirectoryCode.CODE, segment=segment.tag, element=field.identifier)
+
+
+def _section_boundaries(parts: tuple[MessagePart, ...]) -> Iterator[Section]:
+    for part in parts:
+        if isinstance(part, SegmentGroup):
+            yield from _section_boundaries(part.children)
+        elif part.section is not None:
+            yield part.section
 
 
 def _segment_tags(parts: tuple[MessagePart, ...]) -> Iterator[str]:

@@ -25,11 +25,16 @@ _SYNTAX_PREFIX_LENGTH: Final = 10
 _CONTROL_TRAILER_FIELDS: Final = 2
 _CONTROL_PARTY_LENGTH: Final = 35
 _SYNTAX_WITH_REPETITIONS: Final = 4
+_SYNTAX_V4_COMPONENTS: Final = 4
+_SYNTAX_REQUIRED_COMPONENTS: Final = 2
+_SERVICE_DIRECTORY_RELEASE: Final = re.compile(r"[A-Za-z0-9]{0,6}")
+_SERVICE_CHARACTER_ENCODING: Final = re.compile(r"[A-Za-z0-9]{0,3}")
 _LONG_CONTROL_DATE: Final = 8
 _SHORT_CONTROL_DATE: Final = 6
 _CONTROL_TIME_LENGTH: Final = 4
 _DEFAULT_SEGMENT_LIMIT: Final = 65_536
 _DEFAULT_INTERCHANGE_LIMIT: Final = 16 * 1024 * 1024
+_DEFAULT_INTERCHANGE_BYTE_LIMIT: Final = 64 * 1024 * 1024
 _EXTENSION_MARKER: Final = "\x1b"
 
 type Composite = tuple[str, ...]
@@ -195,11 +200,7 @@ class _SegmentReader:
             return None
         length = 0
         for char in chain((first,), source):
-            length += 1
-            if char == self.chars.release:
-                self.token.append(self.literal(source))
-                length += 1
-            elif self.extension_marks and char == _EXTENSION_MARKER:
+            if self.extension_marks and char == _EXTENSION_MARKER:
                 if not self.elements:
                     raise EdifactError(EdifactCode.SYNTAX)
                 self.extended.add(
@@ -207,6 +208,11 @@ class _SegmentReader:
                         len(self.elements) - 1, len(self.repetitions), len(self.components)
                     )
                 )
+                continue
+            length += 1
+            if char == self.chars.release:
+                self.token.append(self.literal(source))
+                length += 1
             elif char in self.separators:
                 self.separator(char)
                 if char == self.chars.terminator:
@@ -336,10 +342,12 @@ class EdifactLimits:
     max_segment_chars: int = _DEFAULT_SEGMENT_LIMIT
     max_interchange_chars: int = _DEFAULT_INTERCHANGE_LIMIT
     max_segments: int = 100_000
+    max_interchange_bytes: int = _DEFAULT_INTERCHANGE_BYTE_LIMIT
 
     def __post_init__(self) -> None:
         if (
             self.max_segments < 1
+            or self.max_interchange_bytes < 1
             or self.max_segment_chars < 1
             or self.max_interchange_chars < self.max_segment_chars
         ):
@@ -347,11 +355,12 @@ class EdifactLimits:
 
 
 class _Characters:
-    def __init__(self, chunks: Iterable[str]) -> None:
+    def __init__(self, chunks: Iterable[str], *, extension_marks: bool = False) -> None:
         self._source = chain.from_iterable(chunks)
         self._buffer: deque[str] = deque()
         self.position = 0
         self.stop: int | None = None
+        self.extension_marks = extension_marks
 
     def peek(self, count: int) -> str:
         while len(self._buffer) < count and (char := next(self._source, None)) is not None:
@@ -371,7 +380,8 @@ class _Characters:
 
     def __next__(self) -> str:
         char = self._buffer.popleft() if self._buffer else next(self._source)
-        self.position += 1
+        if not self.extension_marks or char != _EXTENSION_MARKER:
+            self.position += 1
         if self.stop is not None and self.position > self.stop:
             raise EdifactError(EdifactCode.LIMIT)
         return char
@@ -585,6 +595,25 @@ def _syntax(source: _Characters, service: ServiceChars) -> tuple[Charset, str]:
         raise EdifactError(EdifactCode.PROFILE) from None
 
 
+def _syntax_encoding(components: Composite, version: int) -> str:
+    """Validate S001 optional positions and return 0133 (empty means default)."""
+    maximum = (
+        _SYNTAX_V4_COMPONENTS
+        if version == _SYNTAX_WITH_REPETITIONS
+        else _SYNTAX_REQUIRED_COMPONENTS
+    )
+    if not _SYNTAX_REQUIRED_COMPONENTS <= len(components) <= maximum:
+        raise EdifactError(EdifactCode.SYNTAX)
+    if len(components) > _SYNTAX_REQUIRED_COMPONENTS and not _SERVICE_DIRECTORY_RELEASE.fullmatch(
+        components[_SYNTAX_REQUIRED_COMPONENTS]
+    ):
+        raise EdifactError(EdifactCode.SYNTAX)
+    encoding = components[-1] if len(components) == _SYNTAX_V4_COMPONENTS else ""
+    if not _SERVICE_CHARACTER_ENCODING.fullmatch(encoding):
+        raise EdifactError(EdifactCode.SYNTAX)
+    return encoding
+
+
 def _checked_segments(
     source: _Characters,
     syntax: _HeaderSyntax,
@@ -625,7 +654,7 @@ def read_interchanges(
 def _read_interchanges(
     chunks: Iterable[str], limits: EdifactLimits, *, preserve_layout: bool, extension_marks: bool
 ) -> Iterator[Interchange]:
-    source = _Characters(chunks)
+    source = _Characters(chunks, extension_marks=extension_marks)
     while source.peek(1):
         source.stop = source.position + limits.max_interchange_chars
         before_header = source.line_breaks(preserve=preserve_layout)
@@ -638,8 +667,10 @@ def _read_interchanges(
         header = next(segments, None)
         if header is None or header.tag != Tag.INTERCHANGE_HEADER:
             raise EdifactError(EdifactCode.SYNTAX)
-        if header.composite(0)[:2] != (syntax.charset.value, str(syntax.version)):
+        identifier = header.composite(0)
+        if identifier[:2] != (syntax.charset.value, str(syntax.version)):
             raise EdifactError(EdifactCode.SYNTAX)
+        _syntax_encoding(identifier, syntax.version)
         entries, trailer = _interchange(segments, header, syntax.version)
         after_trailer = source.line_breaks(preserve=True) if preserve_layout else ""
         yield Interchange(
