@@ -9,10 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import polars as pl
-from chooong.datamorph_specialized.vies import ViesCheck, ViesEnvironment, ViesStatus, check_vat
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
+from chooong.datamorph_specialized.vies import ViesCheck, ViesEnvironment, ViesStatus, check_vat
 
 
 def main() -> None:
@@ -73,11 +72,7 @@ def main() -> None:
                 },
             }
         )
-        registry = PluginRegistry.with_core(
-            allowed_external_ids={plugin},
-            trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-        )
-        report = Pipeline(config, registry=registry).compile().run()
+        report = Pipeline(config).compile().run()
         print(pl.read_parquet(report.output_file)["vies_evidence"].to_list())
         print(errors.read_text(encoding="utf-8"), end="")
 

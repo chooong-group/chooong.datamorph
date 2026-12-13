@@ -1,6 +1,6 @@
 # Banking and Commerce plugins
 
-Package `chooong.datamorph-domains`
+Included in `chooong.datamorph`.
 
 | Plugin ID | Input roles → output | Rules and diagnostics |
 | --- | --- | --- |
@@ -13,15 +13,11 @@ Package `chooong.datamorph-domains`
 
 ## Run from the checkout
 
-```bash
-uv sync --frozen
-uv build --wheel --out-dir dist/domains integrations/banking-commerce
-uv pip install --no-deps dist/domains/chooong_datamorph_domains-*.whl
-```
+Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
+and run `Pipeline(config)`.
 
-The host passes the registry to `Pipeline(config, registry=registry)`. Use the
-same plugin ID in the step's `plugin` field. All six plugins use native Polars
-expressions and propagate nulls. Banking diagnostics omit raw input values.
+All six plugins use native Polars expressions and propagate nulls. Banking
+diagnostics omit raw input values.
 
 ## Examples
 
@@ -48,7 +44,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"value": ["de89 3704 0044 0532 0130 00", "DE89-123", None]})
 plugin_id = "banking.iban.normalize"
@@ -72,11 +67,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["iban"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -103,13 +94,9 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph.plugins import Step
 
 plugin_id = "banking.iban.validate"
-registry = PluginRegistry.with_core(
-    allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-domains": "0.1.0"}
-)
-
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
     target = Path(directory) / "output.parquet"
@@ -136,7 +123,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["checked_iban"].to_list())
     print(
         "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
@@ -164,7 +151,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"value": ["A1BCDE00", "ABCDGB00XXX", "ABCDZZ00", None]})
 plugin_id = "banking.bic.validate"
@@ -188,11 +174,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["value"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -219,7 +201,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"value": ["036000291452", "6291041500214", None]})
 plugin_id = "commerce.gtin.validate"
@@ -243,11 +224,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["value"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -274,7 +251,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"value": ["96385074", "036000291452", "6291041500214", None]})
 plugin_id = "commerce.gtin.normalize"
@@ -298,11 +274,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["gtin14"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -329,7 +301,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"supplier": ["A", "B", "A"], "sku": ["001", "001", "404"]})
 plugin_id = "commerce.sku.lookup"
@@ -360,11 +331,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     output = pl.read_parquet(report.output_file)
     print(output.select("supplier", "sku", "product").rows())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}

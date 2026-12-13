@@ -264,8 +264,11 @@ name = "chooong-datamorph"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "certifi" },
+    { name = "lxml" },
     { name = "polars" },
     { name = "pydantic" },
+    { name = "python-stdnum" },
 ]
 
 [package.optional-dependencies]
@@ -275,15 +278,12 @@ big-index = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "certifi" },
-    { name = "lxml" },
     { name = "mkdocs" },
     { name = "mkdocs-material" },
     { name = "mypy" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
-    { name = "python-stdnum" },
     { name = "ruff" },
     { name = "twine" },
     { name = "types-lxml" },
@@ -291,23 +291,23 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "certifi", specifier = ">=2026.11.20" },
+    { name = "lxml", specifier = "==6.2.1" },
     { name = "polars", specifier = ">=1.44,<2" },
     { name = "polars", extras = ["rt64"], marker = "extra == 'big-index'", specifier = ">=1.44,<2" },
     { name = "pydantic", specifier = ">=2.12,<3" },
+    { name = "python-stdnum", specifier = "==2.2" },
 ]
 provides-extras = ["big-index"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "certifi", specifier = ">=2026.11.20" },
-    { name = "lxml", specifier = "==6.2.1" },
     { name = "mkdocs", specifier = ">=1.6,<2" },
     { name = "mkdocs-material", specifier = ">=9.8,<10" },
     { name = "mypy", specifier = ">=1.10,<3" },
     { name = "pre-commit", specifier = ">=4,<5" },
     { name = "pytest", specifier = ">=8.2,<10" },
     { name = "pytest-cov", specifier = ">=5,<8" },
-    { name = "python-stdnum", specifier = "==2.2" },
     { name = "ruff", specifier = ">=0.16.3" },
     { name = "twine", specifier = ">=5.1,<8" },
     { name = "types-lxml", specifier = "==2026.2.16" },

@@ -4,7 +4,6 @@ from enum import StrEnum
 from typing import Final
 
 import polars as pl
-from chooong.datamorph_specialized.common import NoParams, manifest
 from stdnum.eu import vat
 from stdnum.exceptions import InvalidChecksum, ValidationError
 
@@ -15,6 +14,7 @@ from chooong.datamorph.plugins import (
     PluginBackend,
     PythonBatchPlugin,
 )
+from chooong.datamorph_specialized.common import NoParams, manifest
 
 VALUE: Final = "value"
 COUNTRIES: Final = frozenset(

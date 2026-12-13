@@ -2,21 +2,24 @@
 
 import argparse
 import json
-import resource
 import sys
 from collections.abc import Mapping
 from enum import StrEnum
-from pathlib import Path
-from time import perf_counter
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 import polars as pl
+from measurements import Measurement, digest
 from polars.testing import assert_frame_equal
 from pydantic import BaseModel
 
 from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.core.config import Execution
+from chooong.datamorph.core.diagnostics import DiagnosticPolicy
+from chooong.datamorph.core.planning import compile_expression, internal_names
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
+    BatchIssue,
     ExpressionPlugin,
     ExpressionResult,
     InputDType,
@@ -25,7 +28,11 @@ from chooong.datamorph.plugins import (
     PluginKind,
     PluginManifest,
     PluginRegistry,
+    ResolvedExpression,
+    ResolvedPythonBatch,
+    Step,
 )
+from chooong.datamorph.sandbox import LinuxSandbox, isolated_plugin
 
 MAX: Final = (1 << 63) - 1
 INTERVAL: Final = 100_003
@@ -39,6 +46,16 @@ class Backend(StrEnum):
     POLARS = "benchmark.polars.increment"
     RUST = "reference.rust.increment"
     BATCH = "reference.python_batch.increment"
+    ISOLATED = "benchmark.isolated.increment"
+
+    @property
+    def batch(self) -> bool:
+        return self in (Backend.BATCH, Backend.ISOLATED)
+
+
+class Scope(StrEnum):
+    PIPELINE = "pipeline"
+    COMPUTE = "compute"
 
 
 class Params(BaseModel):
@@ -54,25 +71,37 @@ def polars_increment(inputs: Mapping[str, pl.Expr], params: Params) -> Expressio
     )
 
 
-def make_registry(backend: Backend) -> PluginRegistry:
+def manifest(backend: Backend, implementation: PluginBackend) -> PluginManifest[Params]:
+    return PluginManifest(
+        name=backend,
+        api_version=PLUGIN_API_VERSION,
+        kind=PluginKind.EXPRESSION,
+        backend=implementation,
+        params_model=Params,
+        input_roles=(FIELD,),
+        streamable=True,
+        deterministic=True,
+        row_preserving=True,
+        emits_issues=True,
+        input_dtypes=(InputDType(FIELD, pl.Int64()),),
+    )
+
+
+def make_registry(backend: Backend, sandbox: LinuxSandbox | None) -> PluginRegistry:
     if backend is Backend.POLARS:
         return PluginRegistry(
+            [ExpressionPlugin(manifest(backend, PluginBackend.POLARS), polars_increment)]
+        )
+    if backend is Backend.ISOLATED:
+        if sandbox is None:
+            raise ValueError("the isolated backend requires a configured Linux sandbox")
+        return PluginRegistry(
             [
-                ExpressionPlugin(
-                    PluginManifest(
-                        name=backend,
-                        api_version=PLUGIN_API_VERSION,
-                        kind=PluginKind.EXPRESSION,
-                        backend=PluginBackend.POLARS,
-                        params_model=Params,
-                        input_roles=(FIELD,),
-                        streamable=True,
-                        deterministic=True,
-                        row_preserving=True,
-                        emits_issues=True,
-                        input_dtypes=(InputDType(FIELD, pl.Int64()),),
-                    ),
-                    polars_increment,
+                isolated_plugin(
+                    manifest(backend, PluginBackend.PYTHON_BATCH),
+                    pl.Int64(),
+                    execute=sandbox,
+                    issues=(BatchIssue(CODE, MESSAGE, FIELD),),
                 )
             ]
         )
@@ -98,7 +127,35 @@ def generate_input(path: Path, rows: int) -> None:
     )
 
 
-def measure_run(source: Path, backend: Backend, batch_size: int) -> None:
+def verify_pipeline(
+    source: Path, target: Path, diagnostics: Path, backend: Backend, rows: int
+) -> None:
+    expected = (
+        pl.scan_parquet(source).filter(pl.col("id") % INTERVAL != 0).with_columns(pl.col(FIELD) + 1)
+    )
+    streams = [
+        frame.collect_batches(chunk_size=65_536, engine="streaming")
+        for frame in (expected, pl.scan_parquet(target))
+    ]
+    for wanted, actual in zip(*streams, strict=True):
+        assert_frame_equal(actual, wanted)
+    with diagnostics.open(encoding="utf-8") as file:
+        for index, line in zip(range(0, rows, INTERVAL), file, strict=True):
+            if json.loads(line) != {
+                "record_index": index,
+                "step_id": STEP,
+                "plugin": backend,
+                "code": CODE,
+                "message": MESSAGE,
+                "field": FIELD,
+                "raw_value": str(MAX),
+            }:
+                raise ValueError(f"unexpected backend diagnostic for input index {index}")
+
+
+def measure_pipeline(
+    source: Path, backend: Backend, batch_size: int, registry: PluginRegistry
+) -> dict[str, object]:
     target = source.with_name(f"{backend}.parquet")
     diagnostics = source.with_name(f"{backend}.ndjson")
     config = PipelineConfig.model_validate(
@@ -113,57 +170,63 @@ def measure_run(source: Path, backend: Backend, batch_size: int) -> None:
                 "sink": {"format": "ndjson", "path": diagnostics, "overwrite": True},
             },
             "execution": {
-                "allow_python_batch": backend is Backend.BATCH,
+                "allow_python_batch": backend.batch,
                 "python_batch_size": batch_size,
             },
         }
     )
-    start = perf_counter()
-    report = Pipeline(config, make_registry(backend)).compile().run()
-    elapsed = perf_counter() - start
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    rss_bytes = rss if sys.platform == "darwin" else rss * 1024
-
+    measurement = Measurement.start()
+    report = Pipeline(config, registry).compile().run()
+    metrics = measurement.finish(report.input_rows)
     rejected = range(0, report.input_rows, INTERVAL)
-    assert report.rejected_rows == report.error_count == len(rejected)
-    assert report.error_counts_by_code == {CODE: len(rejected)}
-    assert report.output_rows == report.input_rows - len(rejected)
-    assert_frame_equal(
-        pl.read_parquet(target),
-        pl.read_parquet(source)
-        .filter(pl.col("id") % INTERVAL != 0)
-        .with_columns(pl.col(FIELD) + 1),
+    if (
+        report.rejected_rows != len(rejected)
+        or report.error_count != len(rejected)
+        or report.error_counts_by_code != {CODE: len(rejected)}
+        or report.output_rows != report.input_rows - len(rejected)
+    ):
+        raise ValueError("unexpected backend row balance")
+    verify_pipeline(source, target, diagnostics, backend, report.input_rows)
+    return {
+        **metrics,
+        "rows": report.input_rows,
+        "rejected": report.rejected_rows,
+        "output_bytes": target.stat().st_size,
+        "diagnostic_bytes": diagnostics.stat().st_size,
+        "output_sha256": digest(target),
+        "diagnostic_sha256": digest(diagnostics),
+    }
+
+
+def measure_compute(
+    source: Path, backend: Backend, batch_size: int, registry: PluginRegistry
+) -> dict[str, object]:
+    data = pl.read_parquet(source)
+    step = Step(id=STEP, plugin=backend, inputs={FIELD: FIELD}, output=FIELD)
+    resolved = registry.resolve(step)
+    if not isinstance(resolved, (ResolvedExpression, ResolvedPythonBatch)):
+        raise ValueError("expected an expression plugin")
+    frame = data.lazy()
+    compiled, checked, _ = compile_expression(
+        frame,
+        resolved,
+        data.schema,
+        internal_names(set(data.columns)),
+        diagnostics=DiagnosticPolicy(False, (), None),
+        execution=Execution(allow_python_batch=backend.batch, python_batch_size=batch_size),
     )
-    assert pl.read_ndjson(diagnostics).to_dicts() == [
-        {
-            "record_index": index,
-            "step_id": STEP,
-            "plugin": backend,
-            "code": CODE,
-            "message": MESSAGE,
-            "field": FIELD,
-            "raw_value": str(MAX),
-        }
-        for index in rejected
-    ]
-    sys.stdout.write(
-        json.dumps(
-            {
-                "backend": backend,
-                "rows": report.input_rows,
-                "input_bytes": source.stat().st_size,
-                "rejected": report.rejected_rows,
-                "seconds": round(elapsed, 3),
-                "rows_per_second": round(report.input_rows / elapsed),
-                "peak_rss_mib": round(rss_bytes / 2**20, 1),
-                "python_batch_size": batch_size if backend is Backend.BATCH else None,
-                "polars": pl.__version__,
-                "index": str(pl.get_index_type()),
-                "threads": pl.thread_pool_size(),
-            }
-        )
-        + "\n"
+    issue = compiled.issues[0]
+    query = checked.select("id", FIELD, pl.col(issue.alias).alias("invalid"))
+    measurement = Measurement.start()
+    result = query.collect(engine="streaming")
+    metrics = measurement.finish(data.height)
+    wanted = data.select(
+        "id",
+        pl.when(pl.col("id") % INTERVAL != 0).then(pl.col(FIELD) + 1).alias(FIELD),
+        (pl.col("id") % INTERVAL == 0).alias("invalid"),
     )
+    assert_frame_equal(result, wanted)
+    return {**metrics, "rows": data.height, "rejected": len(range(0, data.height, INTERVAL))}
 
 
 def main() -> None:
@@ -176,11 +239,39 @@ def main() -> None:
     measure.add_argument("source", type=Path)
     measure.add_argument("backend", type=Backend, choices=list(Backend))
     measure.add_argument("--batch-size", type=int, default=16_384)
+    measure.add_argument("--scope", type=Scope, choices=list(Scope), default=Scope.PIPELINE)
+    measure.add_argument("--bubblewrap", type=Path)
+    measure.add_argument("--runtime", type=Path)
+    measure.add_argument("--cgroup", type=Path)
+    measure.add_argument("--worker-python", type=PurePosixPath, default="/usr/local/bin/python3")
     args = parser.parse_args()
     if args.command == "generate":
         generate_input(args.source, args.rows)
-    else:
-        measure_run(args.source, args.backend, args.batch_size)
+        return
+    sandbox = None
+    if args.backend is Backend.ISOLATED:
+        if not (args.bubblewrap and args.runtime and args.cgroup):
+            measure.error("the isolated backend requires --bubblewrap, --runtime and --cgroup")
+        sandbox = LinuxSandbox(
+            args.bubblewrap, args.runtime, args.cgroup, args.worker_python, ("-I", "/increment.py")
+        )
+    registry = make_registry(args.backend, sandbox)
+    run = measure_pipeline if args.scope is Scope.PIPELINE else measure_compute
+    result = run(args.source, args.backend, args.batch_size, registry)
+    sys.stdout.write(
+        json.dumps(
+            {
+                **result,
+                "backend": args.backend,
+                "scope": args.scope,
+                "input_bytes": args.source.stat().st_size,
+                "input_sha256": digest(args.source),
+                "python_batch_size": args.batch_size if args.backend.batch else None,
+                "exit_status": 0,
+            }
+        )
+        + "\n"
+    )
 
 
 if __name__ == "__main__":

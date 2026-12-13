@@ -7,7 +7,6 @@ from enum import StrEnum
 from typing import Annotated, Final, Self
 
 import polars as pl
-from chooong.datamorph_finance.currency import AMOUNT, CURRENCY, MAX_EXPONENT, currency_lookup
 from pydantic import Field, model_validator
 
 from chooong.datamorph.plugins import (
@@ -36,6 +35,7 @@ from chooong.datamorph.plugins.authoring import (
     minor_units_exponent,
     round_coefficient,
 )
+from chooong.datamorph_finance.currency import AMOUNT, CURRENCY, MAX_EXPONENT, currency_lookup
 
 SOURCE_CURRENCY: Final = "source_currency"
 RATE_DATE: Final = "rate_date"

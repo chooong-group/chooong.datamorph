@@ -10,7 +10,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 
 def main() -> None:
@@ -81,11 +80,7 @@ def main() -> None:
                 },
             }
         )
-        registry = PluginRegistry.with_core(
-            allowed_external_ids={step.plugin for step in config.steps},
-            trusted_distributions={"chooong.datamorph-finance": "0.1.0"},
-        )
-        report = Pipeline(config, registry=registry).compile().run()
+        report = Pipeline(config).compile().run()
         print(pl.read_parquet(report.output_file))
         print(errors.read_text(encoding="utf-8"), end="")
 

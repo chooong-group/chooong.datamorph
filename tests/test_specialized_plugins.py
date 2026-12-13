@@ -4,14 +4,13 @@ import json
 import math
 from datetime import date
 from decimal import Decimal
-from importlib.metadata import entry_points
 from pathlib import Path
 
 import polars as pl
 import pytest
 
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
-from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, Step, StepValidationError
+from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
 
 TAX = "tax.vat.validate"
 COORDINATES = "geo.coordinates.validate"
@@ -77,31 +76,16 @@ def orders(**limits: int) -> Step:
 
 @pytest.fixture
 def specialized() -> PluginRegistry:
-    installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if not installed & IDS:
-        pytest.skip("install the separately built DataMorph specialized wheel")
-    assert installed >= IDS
-    assert not IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(
-        allowed_external_ids=IDS, trusted_distributions={"chooong.datamorph-specialized": "0.1.0"}
-    )
+    registry = PluginRegistry.with_core()
+    assert set(registry.plugin_ids) >= IDS
+    return registry
 
 
-def test_installed_wheel_needs_host_and_batch_opt_in(
-    tmp_path: Path, specialized: PluginRegistry
-) -> None:
+def test_bundled_vat_still_needs_batch_opt_in(tmp_path: Path) -> None:
     pl.DataFrame({"value": ["DE136695976"]}).write_parquet(tmp_path / "source.parquet")
     step = Step(id="vat", plugin=TAX, inputs={"value": "value"}, output="value")
-    config = make_config(tmp_path, [step], batch=True)
-    with pytest.raises(StepValidationError, match="unknown plugin"):
-        Pipeline(config).compile()
-    partial = PluginRegistry.with_core(
-        allowed_external_ids={GEOJSON},
-        trusted_distributions={"chooong.datamorph-specialized": "0.1.0"},
-    )
-    assert IDS.intersection(partial.plugin_ids) == {GEOJSON}
     with pytest.raises(StepValidationError, match="allow_python_batch"):
-        Pipeline(make_config(tmp_path, [step]), specialized).compile()
+        Pipeline(make_config(tmp_path, [step])).compile()
 
 
 def test_vat_canonical_prefixes_and_redacted_diagnostics(

@@ -9,10 +9,16 @@ description = "Local CSV, NDJSON and Parquet pipelines with lazy Polars expressi
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
 license = "Apache-2.0"
-license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt", "licenses/rust-std.html"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt", "licenses/*"]
 authors = [{name = "Marcus Steinbach"}]
 maintainers = [{name = "Chooong"}]
-dependencies = ["polars>=1.44,<2", "pydantic>=2.12,<3"]
+dependencies = [
+    "certifi>=2026.11.20",
+    "lxml==6.2.1",
+    "polars>=1.44,<2",
+    "pydantic>=2.12,<3",
+    "python-stdnum==2.2",
+]
 classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
@@ -43,10 +49,12 @@ big-index = ["polars[rt64]>=1.44,<2"]
 manifest-path = "datamorph-core/Cargo.toml"
 module-name = "chooong.datamorph.rust"
 python-source = "src"
+python-packages = ["chooong"]
 features = ["pyo3/extension-module"]
 locked = true
 include = [
     {path = "benchmarks/**/*.py", format = "sdist"},
+    {path = "benchmarks/compare_text.sh", format = "sdist"},
     {path = "examples/README.md", format = "sdist"},
     {path = "examples/**/*.py", format = "sdist"},
     {path = "examples/**/*.json", format = "sdist"},
@@ -58,6 +66,7 @@ include = [
     {path = "tests/fixtures/batch_plugin/pyproject.toml", format = "sdist"},
     {path = "docs/**/*.md", format = "sdist"},
     {path = "docs/stylesheets/*.css", format = "sdist"},
+    {path = "integrations/*/README.md", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},
     {path = "rust-toolchain.toml", format = "sdist"},
     {path = "CONTRIBUTING.md", format = "sdist"},
@@ -69,15 +78,12 @@ exclude = [".data/**", "AGENTS.md", "**/__pycache__/**"]
 
 [dependency-groups]
 dev = [
-    "certifi>=2026.11.20",  # Match the trust store used by the VIES client tests.
-    "lxml==6.2.1",  # Match the schema validator used by the P2 wheel tests.
     "mkdocs>=1.6,<2",
     "mkdocs-material>=9.8,<10",  # Documentation navigation and copyable code blocks.
     "mypy>=1.10,<3",
     "pre-commit>=4,<5",
     "pytest>=8.2,<10",
     "pytest-cov>=5,<8",
-    "python-stdnum==2.2",  # Match the VAT backend used by the P2 wheel tests.
     "ruff>=0.16.3",
     "twine>=5.1,<8",
     "types-lxml==2026.2.16",
@@ -148,15 +154,7 @@ docstring-code-format = true
 python_version = "3.12"
 strict = true
 warn_unreachable = true
-mypy_path = [
-    "src",
-    "integrations/banking-commerce/src",
-    "integrations/finance/src",
-    "integrations/tax-geo-industry/src",
-    "integrations/insurance/src",
-    "integrations/automotive/src",
-    "integrations/electronics/src",
-]
+mypy_path = ["src"]
 explicit_package_bases = true
 
 [tool.pytest.ini_options]

@@ -7,10 +7,10 @@ from enum import StrEnum
 from typing import Annotated, Final, Self
 
 import polars as pl
-from chooong.datamorph_specialized.common import NoParams, Params, manifest
 from pydantic import Field, model_validator
 
 from chooong.datamorph.plugins import ExpressionPlugin, ExpressionResult, IssueRule
+from chooong.datamorph_specialized.common import NoParams, Params, manifest
 
 LONGITUDE: Final = "longitude"
 LATITUDE: Final = "latitude"

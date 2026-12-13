@@ -1,4 +1,4 @@
-"""Shared input and parameter contracts for the optional wheel."""
+"""Shared input and parameter contracts for banking and commerce."""
 
 from typing import Final
 

@@ -9,7 +9,7 @@ valid rows to Parquet with a separate file for rejected records.
 
 ## Install from the repository
 
-Requires CPython 3.12–3.14. Building the native base wheel needs Rust, Cargo
+Requires CPython 3.12–3.14. Building the native wheel needs Rust, Cargo
 and a native linker. The checkout pins the Rust and build-tool versions.
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) to run
 the commands below.
@@ -119,87 +119,25 @@ and runnable examples. In a step, `inputs` maps the plugin's role names to
 source columns, `output` names the result column, and `params` supplies the
 plugin-specific settings.
 
-## Install and activate an integration plugin
+## Use the bundled integrations
 
-The `chooong.datamorph` wheel contains the bundled plugins and the native
-runtime. The six top-level `integrations/` directories are separate wheel
-projects. Build the wheel for the domain you need and install it in the same
-Python environment as the matching base wheel.
+The `chooong.datamorph` wheel contains the native runtime and all six
+integration families. Add their plugin IDs to the pipeline steps and run
+`Pipeline(config)`. Plugins using Python batches require
+`execution.allow_python_batch`.
 
-| Domain | Installable wheel | Usage and examples |
-| --- | --- | --- |
-| Banking and commerce | `chooong.datamorph-domains` | [IBAN, BIC, GTIN and supplier SKU](integrations/banking-commerce/README.md) |
-| Finance | `chooong.datamorph-finance` | [Currency precision and historical FX](integrations/finance/README.md) |
-| Tax, geo and industry | `chooong.datamorph-specialized` | [VAT, coordinates, EDIFACT and UBL XML](integrations/tax-geo-industry/README.md) |
-| Insurance | `chooong.datamorph-insurance` | [Policy revisions and claim dates](integrations/insurance/README.md) |
-| Automotive | `chooong.datamorph-automotive` | [VINs and odometer readings](integrations/automotive/README.md) |
-| Electronics | `chooong.datamorph-electronics` | [MPNs, BOMs, component values and declarations](integrations/electronics/README.md) |
+| Domain | Usage and examples |
+| --- | --- |
+| Banking and commerce | [IBAN, BIC, GTIN and supplier SKU](integrations/banking-commerce/README.md) |
+| Finance | [Currency precision and historical FX](integrations/finance/README.md) |
+| Tax, geo and industry | [VAT, coordinates, EDIFACT and UBL XML](integrations/tax-geo-industry/README.md) |
+| Insurance | [Policy revisions and claim dates](integrations/insurance/README.md) |
+| Automotive | [VINs and odometer readings](integrations/automotive/README.md) |
+| Electronics | [MPNs, BOMs, component values and declarations](integrations/electronics/README.md) |
 
-For example, install the Banking and Commerce wheel in the checkout environment.
-
-```bash
-uv build --wheel --out-dir dist/plugins integrations/banking-commerce
-uv pip install --find-links dist/plugins chooong.datamorph-domains==0.1.0
-```
-
-Your application approves the plugin ID and the installed wheel version, then passes
-the resulting registry to the pipeline. Save this block as `gtin_example.py` and run
-`uv run --frozen --no-sync python gtin_example.py`.
-
-```python
-from pathlib import Path
-from tempfile import TemporaryDirectory
-
-from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
-
-plugin_id = "commerce.gtin.normalize"
-registry = PluginRegistry.with_core(
-    allowed_external_ids={plugin_id},
-    trusted_distributions={"chooong.datamorph-domains": "0.1.0"},
-)
-
-with TemporaryDirectory() as directory:
-    work = Path(directory)
-    source = work / "products.csv"
-    target = work / "products.ndjson"
-    source.write_text("gtin\n036000291452\n036000291453\n", encoding="utf-8")
-
-    config = PipelineConfig.model_validate(
-        {
-            "schema_version": 1,
-            "source": {
-                "format": "csv",
-                "path": source,
-                "schema": [{"name": "gtin", "dtype": "String"}],
-            },
-            "steps": [
-                {
-                    "id": "normalize_gtin",
-                    "plugin": plugin_id,
-                    "inputs": {"value": "gtin"},
-                    "output": "gtin14",
-                }
-            ],
-            "sink": {"format": "ndjson", "path": target},
-            "error_handling": {"action": "reject_row"},
-        }
-    )
-    report = Pipeline(config, registry=registry).compile().run()
-    print(report.output_file.read_text(encoding="utf-8"), end="")
-    print("Rejected rows:", report.rejected_rows)
-```
-
-Expected output
-
-```text
-{"gtin":"036000291452","gtin14":"00036000291452"}
-Rejected rows: 1
-```
-
-For Python batch plugins, also set `execution.allow_python_batch` to `true`.
-The [plugin guide](docs/using-plugins.md) explains how to check installed entry
-points, approve plugin IDs and diagnose missing plugins.
+Run the [GTIN example](docs/using-plugins.md#use-an-integration-plugin) with
+the standard registry. For third-party wheels, see
+[installed plugins](docs/plugins.md#installed-plugins).
 
 ## Documentation and development
 
@@ -208,7 +146,8 @@ points, approve plugin IDs and diagnose missing plugins.
 - [Plugin authoring](docs/plugins.md) covers manifests, registration and execution backends.
 - [Contributing](CONTRIBUTING.md) covers builds and checks. Run `uv sync --frozen`
   and `uv run --frozen --no-sync mkdocs serve` to preview the documentation locally.
-- [Benchmarks](docs/benchmarks.md) show measured throughput and memory use with verification commands.
+- [Benchmarks](docs/benchmarks.md) explain how to compare installed wheels, verify
+  their output, and check throughput and memory regressions.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
 

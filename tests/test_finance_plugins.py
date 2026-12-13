@@ -2,7 +2,6 @@
 
 from datetime import date
 from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, localcontext
-from importlib.metadata import entry_points
 from pathlib import Path
 from random import Random
 
@@ -10,7 +9,7 @@ import polars as pl
 import pytest
 
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
-from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, Step, StepValidationError
+from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
 
 MINOR = "finance.currency.minor_units"
 SCALE = "finance.amount.validate_scale"
@@ -118,26 +117,9 @@ def fx(
 
 @pytest.fixture
 def finance() -> PluginRegistry:
-    installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if not installed & IDS:
-        pytest.skip("install the separately built DataMorph Finance wheel")
-    assert installed >= IDS
-    assert not IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(
-        allowed_external_ids=IDS, trusted_distributions={"chooong.datamorph-finance": "0.1.0"}
-    )
-
-
-def test_installed_wheel_needs_host_approval(tmp_path: Path, finance: PluginRegistry) -> None:
-    pl.DataFrame({"code": ["EUR"]}).write_parquet(tmp_path / "input.parquet")
-    config = make_config(tmp_path, [minor_units_step()])
-    with pytest.raises(StepValidationError, match="unknown plugin"):
-        Pipeline(config).compile()
-    partial = PluginRegistry.with_core(
-        allowed_external_ids={MINOR}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"}
-    )
-    assert IDS.intersection(partial.plugin_ids) == {MINOR}
-    assert Pipeline(config, finance).compile().run().output_rows == 1
+    registry = PluginRegistry.with_core()
+    assert set(registry.plugin_ids) >= IDS
+    return registry
 
 
 def test_minor_exponents_and_independent_diagnostics(

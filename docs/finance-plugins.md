@@ -1,17 +1,7 @@
 # Finance plugins
 
-Install `chooong.datamorph-finance` alongside the Core wheel from the same
-source revision. The host approves individual IDs with
-`PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-finance": "0.1.0"})` and passes the
-registry to `Pipeline(config, registry=registry)`. All three plugins use
-native Polars expressions.
-
-```bash
-uv build --wheel --out-dir dist/finance integrations/finance
-uv pip install --find-links dist/finance chooong.datamorph-finance==0.1.0
-```
-
-Run these commands after [installing DataMorph in the checkout](installation.md#install-from-a-checkout).
+The finance plugins ship with `chooong.datamorph` and use native Polars
+expressions. Use their IDs in a step and run `Pipeline(config)`.
 
 | Plugin | Input roles | Output |
 | --- | --- | --- |

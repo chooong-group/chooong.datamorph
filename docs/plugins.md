@@ -170,6 +170,10 @@ configuration examples](pipelines.md#core-transformations-and-validation).
 
 ## Installed plugins
 
+Core and all official integrations are included in DataMorph and available
+through `PluginRegistry.with_core()`. Use entry points for third-party
+packages that the application approves explicitly.
+
 In the extension package's `pyproject.toml`, point the entry point at the
 configured plugin instance (the `quantity` object above in this example).
 
@@ -189,7 +193,7 @@ registry = PluginRegistry(
 )
 ```
 
-For a snapshot that also contains the Core plugins, use
+For a snapshot that also contains the bundled plugins, use
 `PluginRegistry.with_core()` with the same arguments.
 All bundled IDs are reserved before loading any approved entry point. An
 approved entry point that announces a bundled ID causes
@@ -200,7 +204,8 @@ and explicit registrations for collisions before loading any approved entry
 point. The loaded instance must match the advertised name and API version.
 Approve the exact installed distribution version alongside its IDs. Package names use
 the normalized distribution spelling. `registry.distribution(plugin_id)` reports the
-identity that matched. Review and pin the wheel in the host environment before approval.
+identity that matched, or `None` for bundled or explicitly registered instances.
+Review and pin the wheel in the host environment before approval.
 An entry-point name is user-supplied metadata.
 Loading runs third-party Python code with host privileges. The snapshot can be
 shared by concurrent readers. External plugin authors are responsible for

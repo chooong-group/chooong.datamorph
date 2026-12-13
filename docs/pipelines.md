@@ -68,12 +68,9 @@ If a strict cast fails, `run()` raises `PipelineAbort` with attributes
 schema and plugin failures surface as technical exceptions. The staged file is
 removed on failure, and an existing destination remains intact.
 
-The default registry includes Core transformations, bundled
-[standard plugins](standard-plugins.md) and the Rust reference expression.
-The [installation guide](installation.md#what-each-package-contains) lists
-the separate integration wheels. Follow the [plugin guide](using-plugins.md)
-to approve installed IDs, pass a registry to the pipeline and enable Python
-batch execution when required.
+The default registry includes Core transformations, all official integration
+plugins, and the Rust reference expression. The [plugin guide](using-plugins.md)
+shows how to use their IDs and enable Python batch execution.
 
 ## Casting columns
 
@@ -837,20 +834,32 @@ An unresolved `null` mask raises `PluginExecutionError` with the step, plugin
 and rule code. Within a row, this takes priority over a rule that returns
 `true`. Validation and counting use the same scan as writing.
 
-In `reject_row` mode, each step with rules streams its transformed columns,
-original row indices and Boolean masks into a private Parquet checkpoint.
-Counting, filtering and optional diagnostics read those materialized masks.
-Each step is evaluated once per run. At most two adjacent checkpoints coexist,
-and plans with multiple issue-producing steps also stage one Parquet fragment
-per step when a diagnostic sink is configured. The final diagnostic writer
-streams those fragments into one file. Plan the disk budget for these files
-as well as the staged outputs and any existing destinations. Each batch
-from a text reader contains up to 8,192 records and 16 MiB of encoded input.
-Parquet results and checkpoints from text sources size each row group
-by the estimated in-memory width, with targets of 16 MiB and 8,192 rows.
-A wider individual row receives its own group. DataMorph encodes each
-group with Polars and assembles the groups into one staged Parquet file.
-Text writers serialize ordered streaming batches directly into the staged result file.
+In `reject_row` mode, each step with rules is evaluated once. With a Parquet
+source, each such step writes a private checkpoint with the transformed
+columns, original row indices and issue masks. Counting, filtering and
+diagnostics read the materialized masks.
+
+With a CSV or NDJSON source, the checkpoint writer separates valid rows
+from matching or null masks. The reject partition holds the original row
+indices, issue masks and any configured diagnostic values. Counts and
+diagnostics read that partition. If the last step has rules and the result
+is CSV or NDJSON, valid rows go directly to the staged result. All issue
+counts and null-mask checks complete before publication.
+
+Multiple issue-producing steps can stage one diagnostic fragment per
+step. The diagnostic sink preserves step order, then source record order,
+then rule declaration order. Budget for adjacent checkpoints, reject
+partitions, diagnostic fragments, staged outputs and existing destinations.
+Text-reader batches contain up to 8,192 records and 16 MiB of encoded input.
+Flat UTF-8 input with String, Int64 and UInt64 columns can use the native
+decoder, which sends decoded batches to Polars through Arrow. It handles
+simple CSV fields and NDJSON objects whose keys follow the declared order.
+The general reader resumes at the first record outside that grammar and
+applies the same validation, including for multiline fields, escaped content
+and out-of-order keys.
+Parquet results and checkpoints from text sources size each row group using
+estimated in-memory width, with targets of 16 MiB and 8,192 rows. A wider
+individual row receives its own group.
 
 `explain()` lists the planned source scan, checkpoint writers, readers for
 counting and valid rows, and any diagnostic readers, fragments and sinks.

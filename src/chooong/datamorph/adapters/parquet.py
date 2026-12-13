@@ -103,6 +103,9 @@ class ParquetGroups:
             self.append(validate(empty) if validate is not None else empty)
         return self.writer.finish()
 
+    def close(self) -> None:
+        self.writer.close()
+
 
 def write_adaptive_parquet(
     frame: pl.LazyFrame,
@@ -119,7 +122,7 @@ def write_adaptive_parquet(
         frame.sink_batches(write, engine="streaming", lazy=False)
         return groups.finish(frame, validate)
     finally:
-        groups.writer.close()
+        groups.close()
 
 
 def scan(path: Path) -> pl.LazyFrame:

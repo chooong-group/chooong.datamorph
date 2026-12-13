@@ -1,7 +1,7 @@
 # Use plugins
 
 A pipeline runs plugin steps in the order they appear in `steps`. Use the
-[plugin catalog](plugin-catalog.md) to find a plugin ID, its package and an
+[plugin catalog](plugin-catalog.md) to find a plugin ID, its backend and an
 example. The [quickstart](quickstart.md) shows a full run with built-in plugins.
 
 ## Configure a step
@@ -38,20 +38,14 @@ Expected output
 True
 ```
 
-`privacy.pseudonymize` ships in the base wheel and becomes available when the
+`privacy.pseudonymize` ships with DataMorph and becomes available when the
 host supplies its own key. It also requires Python batch opt-in. The
 [privacy reference](standard-plugins.md#privacy) describes the key and scope.
 
 ## Use an integration plugin
 
-Build and install its separate wheel, approve the ID in application code,
-and use that ID in the step. For this example, run the following commands
-from the checkout after the [base installation](installation.md#install-from-a-checkout).
-
-```bash
-uv build --wheel --out-dir dist/plugins integrations/banking-commerce
-uv pip install --find-links dist/plugins chooong.datamorph-domains==0.1.0
-```
+Official integrations are available in the default registry. Use the plugin
+ID in the step and run the pipeline after [installing DataMorph](installation.md).
 
 Save the example as `gtin_example.py` and run
 `uv run --frozen --no-sync python gtin_example.py`.
@@ -61,10 +55,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 plugin_id = "commerce.gtin.normalize"
-registry = PluginRegistry.with_core(allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-domains": "0.1.0"})
 
 with TemporaryDirectory() as directory:
     work = Path(directory)
@@ -92,7 +84,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(report.output_file.read_text(encoding="utf-8"), end="")
     print("Rejected rows:", report.rejected_rows)
 ```
@@ -126,8 +118,8 @@ batch-size configuration and contracts.
 
 | Symptom | Check |
 | --- | --- |
-| `unknown plugin` during compilation | Check the exact ID in `registry.plugin_ids`. For an integration, confirm that you installed the wheel into the Python environment running the pipeline, approved the ID, and passed that registry to `Pipeline`. |
-| Installed ID missing from the registry | Inspect `importlib.metadata.entry_points(group="chooong.datamorph.plugins")` in that environment. An installed entry point describes what can be approved. The registry snapshot describes what is approved for the run. |
+| `unknown plugin` during compilation | Check the exact ID in `registry.plugin_ids`. For a third-party plugin, confirm that the host approved the ID and exact distribution version and passed that registry to `Pipeline`. |
+| Installed third-party ID missing from the registry | Inspect `importlib.metadata.entry_points(group="chooong.datamorph.plugins")` in that environment. An installed entry point describes what can be approved. The registry snapshot describes what is approved for the run. |
 | Python batch disabled | Enable `execution.allow_python_batch` for the pipeline that uses the backend. |
 | Missing role, column or wrong dtype | Compare the step to its plugin contract, including columns produced or renamed by earlier steps. For CSV and NDJSON, check the declared source schema. |
 | Row-specific problem such as `GTIN_CHECKSUM_INVALID` | Inspect `report.error_counts_by_code` or the [configured diagnostic sink](pipelines.md#reject-individual-rows). The default `abort` action raises `PipelineAbort` at a rule failure. |

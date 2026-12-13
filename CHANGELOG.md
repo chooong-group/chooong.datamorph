@@ -57,26 +57,41 @@
 - Add P1 standard plugins for arithmetic, countries, contact data, units,
   exact duplicate detection and removal, masking, field suppression and
   host-keyed HMAC pseudonymization. Reports include `duplicate_rows_removed`.
-- Add the optional `chooong.datamorph-domains` wheel for IBAN, BIC, GTIN and
-  versioned supplier SKU lookups, with individual host approval and examples.
-- Add the optional `chooong.datamorph-specialized` wheel with EU and XI VAT
+- Add banking and commerce plugins for IBAN, BIC, GTIN and
+  versioned supplier SKU lookups.
+- Add specialized plugins with EU and XI VAT
   checks, WGS 84 point validation, Haversine distance, GeoJSON points and
   a bounded UN/EDIFACT ORDERS D.96A profile with typed order lines.
 - Add `core.date.business_days` and `core.date.fiscal_period` for explicit
   work calendars and fiscal year labels.
 - Add `core.currency.minor_units` and `core.currency.convert` for exact
   conversions with versioned currency and directed rate snapshots.
-- Add the optional `chooong.datamorph-finance` wheel with currency exponent
+- Add finance plugins with currency exponent
   lookup, exact amount scale validation and dated FX conversion with
   snapshot provenance.
-- Extend the specialized wheel with EPSG:4326 ↔ EPSG:3857 reprojection,
+- Add EPSG:4326 ↔ EPSG:3857 reprojection,
   local UBL 2.1 Order XML validation and extraction, and explicit online VIES
   checks with reproducible pipeline replay.
-- Add separate wheels for insurance policies and claims, automotive VINs and
+- Add plugins for insurance policies and claims, automotive VINs and
   odometer readings, and electronics parts and declaration metadata.
 
 ### Changed
 
+- **Packaging change**. The `chooong.datamorph` distribution now installs all
+  six official integration families. The default registry exposes their
+  existing plugin IDs, and their Python imports and pipeline configuration
+  stay compatible. Recreate your environment or uninstall the six former
+  wheels before installing the unified wheel. Remove the former distribution
+  requirements and their official plugin approvals.
+  [Migration instructions](docs/installation.md#upgrade-from-separate-integration-wheels)
+
+- Decode flat UTF-8 CSV and NDJSON batches with Rust and transfer them to
+  Polars through Arrow. The general reader handles other records and types.
+- Reuse the strict JSON decoder across text batches and check NDJSON sink
+  chunks in bulk when their size fits the record limit.
+- Split text-source reject checkpoints into valid rows and the columns needed
+  for diagnostics. A final step with rules can stream valid rows directly into
+  a staged CSV or NDJSON result, reducing scratch usage.
 - Installed plugins now require exact distribution versions in the host's
   `trusted_distributions` map alongside the existing plugin ID allowlist.
   Configuration files keep schema version 1.
@@ -84,17 +99,8 @@
   nested fields. Use an explicit cast or set `sink.wide_integers: "string"`
   to retain the full value as decimal text.
 - Stateful duplicate processing requires `source.max_rows` or a hard memory budget.
-- File and process adapters are separate from the core. Integration packages
+- File and process adapters are separate from the core. Integration modules
   use the exported plugin API and authoring contracts.
-
-
-- Document checkout and wheel installation, plugin activation, and a complete
-  run with inputs and outputs. Group all bundled and integration plugins by
-  distribution in the documentation site.
-- Name the integration source directories `banking-commerce` and
-  `tax-geo-industry`. Keep the published package names and plugin IDs.
-- Organize source modules into pipeline core, bundled plugins by domain, and
-  external integrations. Public imports and plugin IDs stay compatible.
 
 ### Fixed
 

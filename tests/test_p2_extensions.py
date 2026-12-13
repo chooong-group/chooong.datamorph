@@ -3,7 +3,6 @@
 import ssl
 from datetime import date
 from decimal import Decimal
-from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Self
 from xml.etree import ElementTree
@@ -12,7 +11,7 @@ import polars as pl
 import pytest
 
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
-from chooong.datamorph.plugins import ENTRY_POINT_GROUP, PluginRegistry, Step, StepValidationError
+from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
 
 TRANSFORM = "geo.coordinates.transform"
 VALIDATE = "industry.xml.validate"
@@ -51,14 +50,9 @@ OK_RESPONSE = b"".join(
 
 @pytest.fixture
 def p2_extensions() -> PluginRegistry:
-    installed = {entry.name for entry in entry_points(group=ENTRY_POINT_GROUP)}
-    if "geo.coordinates.validate" not in installed:
-        pytest.skip("install the separately built DataMorph specialized wheel")
-    assert installed >= IDS
-    assert not IDS.intersection(PluginRegistry.with_core().plugin_ids)
-    return PluginRegistry.with_core(
-        allowed_external_ids=IDS, trusted_distributions={"chooong.datamorph-specialized": "0.1.0"}
-    )
+    registry = PluginRegistry.with_core()
+    assert set(registry.plugin_ids) >= IDS
+    return registry
 
 
 def make_config(

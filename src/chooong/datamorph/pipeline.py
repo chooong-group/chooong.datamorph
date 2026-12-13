@@ -8,10 +8,11 @@ import os
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Final, Never
+from typing import Never
 from uuid import uuid4
 
 import polars as pl
@@ -19,7 +20,7 @@ from polars.exceptions import PolarsError
 from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
 
 from chooong.datamorph.adapters.acl import secure_workspace
-from chooong.datamorph.adapters.checkpoints import Diagnostics, RejectPlan
+from chooong.datamorph.adapters.checkpoints import BatchFilter, Diagnostics, RejectPlan
 from chooong.datamorph.adapters.filesystem import (
     Destination,
     ErrorTarget,
@@ -108,7 +109,10 @@ from chooong.datamorph.plugins.columns.projection import ResolvedColumns
 from chooong.datamorph.plugins.records import Remove, ResolvedRecords
 from chooong.datamorph.registry import PluginRegistry
 
-DEFAULT_REGISTRY: Final = PluginRegistry.with_core()
+
+@cache
+def _default_registry() -> PluginRegistry:
+    return PluginRegistry.with_core()
 
 
 class PipelineAbort(DataMorphError, RuntimeError):
@@ -477,10 +481,14 @@ class ExecutionPlan:
             return write_parquet(frame, staged)
         return write_adaptive_parquet(frame, staged)
 
-    def write_result(self, frame: pl.LazyFrame, staged: Path) -> int:
+    def write_result(
+        self, frame: pl.LazyFrame, staged: Path, validate: BatchFilter | None = None
+    ) -> int:
         if isinstance(self.sink, ParquetSink):
             return self.write_parquet_result(frame.with_columns(self.wide_projection), staged)
-        return write_text(frame, staged, self.output_schema, self.sink, budget=self.budgets)
+        return write_text(
+            frame, staged, self.output_schema, self.sink, validate=validate, budget=self.budgets
+        )
 
     def write_checked(self, staged: Path) -> int:
         if not isinstance(self.sink, ParquetSink):
@@ -585,7 +593,7 @@ class TextExecution:
 @dataclass(frozen=True, slots=True)
 class Pipeline:
     config: PipelineConfig
-    registry: PluginRegistry = DEFAULT_REGISTRY
+    registry: PluginRegistry = field(default_factory=_default_registry)
     filesystem: FileSystemPolicy | None = None
     diagnostic_key: bytes | None = field(default=None, repr=False)
 
@@ -669,7 +677,13 @@ class Pipeline:
         if reject_index is not None:
             stages = compiled_steps if source_step is None else (source_step, *compiled_steps)
             reject = RejectPlan(
-                indexed_source, stages, reject_index, tuple(schema), removes_duplicates
+                indexed_source,
+                stages,
+                reject_index,
+                tuple(schema),
+                removes_duplicates,
+                partition_checkpoints=reader is not None,
+                stream_last=reader is not None and not isinstance(sink_config, ParquetSink),
             )
         key = next(names) if issues and reject is None else None
         wide_projection = (

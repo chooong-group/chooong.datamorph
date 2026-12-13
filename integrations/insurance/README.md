@@ -1,6 +1,6 @@
 # Insurance plugins
 
-Package `chooong.datamorph-insurance`
+Included in `chooong.datamorph`.
 
 | Plugin ID | Input roles → output | Rules and diagnostics |
 | --- | --- | --- |
@@ -11,17 +11,11 @@ Package `chooong.datamorph-insurance`
 
 ## Run from the checkout
 
-```bash
-uv sync --frozen
-uv build --wheel --out-dir dist/insurance integrations/insurance
-uv pip install --no-deps dist/insurance/chooong_datamorph_insurance-*.whl
-```
+Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
+and run `Pipeline(config)`.
 
-Use the selected ID in the step's `plugin` field. Pass
-`PluginRegistry.with_core(allowed_external_ids={"insurance.policy.lookup"}, trusted_distributions={"chooong.datamorph-insurance": "0.1.0"})`
-to `Pipeline(config, registry=...)`. Include `execution.allow_python_batch`
-for the lookup. Use Parquet for the revision struct. Row diagnostics omit
-raw values.
+Enable `execution.allow_python_batch` for policy lookup. Use Parquet for
+the revision struct. Row diagnostics omit raw values.
 
 ## Profiles and snapshots
 
@@ -52,7 +46,7 @@ Copy any Python block to `example.py` and run `uv run --frozen --no-sync python 
 | `insurance.policy.lookup` | [Policy lookup](#policy-lookup) | [`policy_lookup.py`](../../examples/integrations/insurance/policy_lookup.py) |
 | `insurance.claim.dates.validate` | [Claim dates](#claim-dates) | [`claim_dates_validate.py`](../../examples/integrations/insurance/claim_dates_validate.py) |
 
-- [Vehicle claim](../../examples/integrations/insurance/vehicle_claim.py) · With the automotive wheel installed, the staged row has validated vehicle key `1M8GDM9AXKP042788` and revision `r2`. A second row reports `CLAIM_REPORTED_BEFORE_EVENT`.
+- [Vehicle claim](../../examples/integrations/insurance/vehicle_claim.py) · The staged row has validated vehicle key `1M8GDM9AXKP042788` and revision `r2`. A second row reports `CLAIM_REPORTED_BEFORE_EVENT`.
 
 ### Policy ID
 
@@ -66,7 +60,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"policy": [" ab-00-42 ", "NO-7"]})
 plugin_id = "insurance.policy.id.normalize"
@@ -101,11 +94,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-insurance": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -133,7 +122,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame(
     {"start": [date(2025, 1, 1), date(2025, 1, 1)], "end": [None, date(2025, 1, 1)]}
@@ -160,11 +148,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-insurance": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -192,13 +176,9 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph.plugins import Step
 
 plugin_id = "insurance.policy.lookup"
-registry = PluginRegistry.with_core(
-    allowed_external_ids={plugin_id}, trusted_distributions={"chooong.datamorph-insurance": "0.1.0"}
-)
-
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
     target = Path(directory) / "output.parquet"
@@ -250,7 +230,7 @@ with TemporaryDirectory() as directory:
             "execution": {"allow_python_batch": True},
         }
     )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     for row in pl.read_parquet(report.output_file).to_dicts():
         revision = row["effective_revision"]
         print(
@@ -284,7 +264,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame(
     {
@@ -321,11 +300,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-insurance": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)

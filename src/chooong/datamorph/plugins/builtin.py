@@ -22,6 +22,39 @@ from chooong.datamorph.plugins.reference import PLUGINS as REFERENCE_PLUGINS
 from chooong.datamorph.plugins.text.transform import PLUGINS as TEXT_PLUGINS
 from chooong.datamorph.plugins.units import PLUGINS as UNITS_PLUGINS
 from chooong.datamorph.plugins.validate.rules import PLUGINS as VALIDATE_PLUGINS
+from chooong.datamorph_automotive.vehicle import (
+    COMPARE_ODOMETER,
+    CONVERT_ODOMETER,
+    NORMALIZE_VIN,
+    VALIDATE_VIN,
+)
+from chooong.datamorph_domains.banking import BIC_VALIDATE, IBAN_NORMALIZE, IBAN_VALIDATE
+from chooong.datamorph_domains.commerce import GTIN_NORMALIZE, GTIN_VALIDATE, SKU_LOOKUP
+from chooong.datamorph_electronics.catalog import (
+    LOOKUP_BOM,
+    NORMALIZE_MPN,
+    NORMALIZE_PACKAGE,
+    VALIDATE_DECLARATION_METADATA,
+)
+from chooong.datamorph_electronics.component import PARSE_VALUE
+from chooong.datamorph_finance.currency import MINOR_UNITS, VALIDATE_SCALE
+from chooong.datamorph_finance.fx import CONVERT
+from chooong.datamorph_insurance.policy import (
+    LOOKUP,
+    NORMALIZE_ID,
+    VALIDATE_CLAIM_DATES,
+    VALIDATE_PERIOD,
+)
+from chooong.datamorph_specialized.geo import (
+    COORDINATES_TRANSFORM,
+    COORDINATES_VALIDATE,
+    DISTANCE_HAVERSINE,
+    GEOJSON_POINT,
+)
+from chooong.datamorph_specialized.industry import ORDERS_PARSE
+from chooong.datamorph_specialized.tax import VAT_VALIDATE
+from chooong.datamorph_specialized.vies import VAT_VIES_VALIDATE
+from chooong.datamorph_specialized.xml_order import XML_EXTRACT, XML_VALIDATE
 
 BUNDLED_PLUGINS = (
     *RECORDS_PLUGINS,
@@ -46,4 +79,35 @@ BUNDLED_PLUGINS = (
     *TEXT_PLUGINS,
     *VALIDATE_PLUGINS,
     *REFERENCE_PLUGINS,
+    NORMALIZE_VIN,
+    VALIDATE_VIN,
+    CONVERT_ODOMETER,
+    COMPARE_ODOMETER,
+    IBAN_NORMALIZE,
+    IBAN_VALIDATE,
+    BIC_VALIDATE,
+    GTIN_VALIDATE,
+    GTIN_NORMALIZE,
+    SKU_LOOKUP,
+    NORMALIZE_MPN,
+    LOOKUP_BOM,
+    NORMALIZE_PACKAGE,
+    VALIDATE_DECLARATION_METADATA,
+    PARSE_VALUE,
+    MINOR_UNITS,
+    VALIDATE_SCALE,
+    CONVERT,
+    NORMALIZE_ID,
+    VALIDATE_PERIOD,
+    LOOKUP,
+    VALIDATE_CLAIM_DATES,
+    VAT_VALIDATE,
+    VAT_VIES_VALIDATE,
+    COORDINATES_VALIDATE,
+    COORDINATES_TRANSFORM,
+    DISTANCE_HAVERSINE,
+    GEOJSON_POINT,
+    ORDERS_PARSE,
+    XML_VALIDATE,
+    XML_EXTRACT,
 )

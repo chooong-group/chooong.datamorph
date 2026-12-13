@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph.plugins import Step
 
 
 def main() -> None:
@@ -116,21 +116,7 @@ def main() -> None:
                 },
             }
         )
-        allowed = {step.plugin for step in steps if not step.plugin.startswith("core.")}
-        report = (
-            Pipeline(
-                config,
-                registry=PluginRegistry.with_core(
-                    allowed_external_ids=allowed,
-                    trusted_distributions={
-                        "chooong.datamorph-insurance": "0.1.0",
-                        "chooong.datamorph-automotive": "0.1.0",
-                    },
-                ),
-            )
-            .compile()
-            .run()
-        )
+        report = Pipeline(config).compile().run()
         print(
             pl.read_parquet(report.output_file)
             .select("vehicle_key", "revision", "event")

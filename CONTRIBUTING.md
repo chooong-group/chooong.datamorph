@@ -10,13 +10,10 @@ local environments or generated build output. Use the versions listed in
 uv sync --frozen --python 3.14
 uv lock --check
 uv build --wheel --out-dir dist/plugins tests/fixtures/batch_plugin
-for package in banking-commerce finance tax-geo-industry insurance automotive electronics; do
-  uv build --wheel --out-dir dist/plugins "integrations/$package"
-done
 uv pip install --no-deps dist/plugins/*.whl
-uv run --frozen --no-sync ruff check src integrations tests
-uv run --frozen --no-sync ruff format --check src integrations tests
-uv run --frozen --no-sync mypy src integrations tests
+uv run --frozen --no-sync ruff check src tests
+uv run --frozen --no-sync ruff format --check src tests
+uv run --frozen --no-sync mypy src tests
 uv run --frozen --no-sync pytest --cov --cov-report=term-missing
 cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
 cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
@@ -31,29 +28,29 @@ CI runs the full test suite on each CPython minor version supported by
 `project.requires-python` in `pyproject.toml`. It measures branch coverage on
 Python 3.14, which traces Python callbacks in Polars worker threads. For local
 compatibility checks, select the desired interpreter with `uv sync --frozen
---python 3.12` (or `3.13`), reinstall the plugin wheels, then run
+--python 3.12` (or `3.13`), reinstall the external batch fixture, then run
 `uv run --frozen --no-sync pytest`.
 
 ## Build and validate distributions
 
-From the repository root, the following Bash commands build both distributions
-and rebuild the sdist into a wheel. Each wheel is then installed in a separate
-fresh environment outside the checkout. The isolated interpreter ignores the
-checkout and `PYTHONPATH`.
+These commands build the single distribution as a wheel and an sdist, then
+rebuild the sdist. Each wheel is installed in a fresh environment outside
+the checkout and used to validate an order against the packaged UBL schema.
 
 ```bash
-uv build --sdist --wheel --out-dir dist
+example="$PWD/examples/integrations/industry/xml_validate.py"
 validation_dir=$(mktemp -d)
-uv build dist/*.tar.gz --wheel --out-dir "$validation_dir/from-sdist"
-uv run --frozen --no-sync twine check --strict dist/* "$validation_dir"/from-sdist/*.whl
-for wheel_dir in "$PWD/dist" "$validation_dir/from-sdist"; do
+uv build --sdist --wheel --out-dir "$validation_dir/dist"
+uv build "$validation_dir"/dist/*.tar.gz --wheel --out-dir "$validation_dir/from-sdist"
+uv run --frozen --no-sync twine check --strict "$validation_dir"/dist/* "$validation_dir"/from-sdist/*.whl
+for wheel_dir in "$validation_dir/dist" "$validation_dir/from-sdist"; do
   test_env=$(mktemp -d "$validation_dir/venv.XXXXXX")
   uv venv --python 3.13 "$test_env"
   test_python="$test_env/bin/python"
   if [ -f "$test_env/Scripts/python.exe" ]; then test_python="$test_env/Scripts/python.exe"; fi
   uv pip install --python "$test_python" "$wheel_dir"/*.whl
   uv pip check --python "$test_python"
-  (cd "$validation_dir" && "$test_python" -I -c "from chooong.datamorph.plugins import PluginRegistry, Step; import chooong.datamorph.rust")
+  (cd "$validation_dir" && "$test_python" -I "$example")
 done
 ```
 
@@ -62,5 +59,5 @@ dependencies or Rust. Update relevant documentation and `CHANGELOG.md`, and list
 executed checks and platform gaps in the PR. A PR does not authorize a merge,
 tag or publication.
 
-In each integration package README, give every plugin ID a runnable example
+In each integration guide, give every plugin ID a runnable example
 with input data, the pipeline call, and the expected printed output.

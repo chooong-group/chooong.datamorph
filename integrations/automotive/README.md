@@ -1,6 +1,6 @@
 # Automotive and fleet plugins
 
-Package `chooong.datamorph-automotive`
+Included in `chooong.datamorph`.
 
 | Plugin ID | Input roles → output | Rules and diagnostics |
 | --- | --- | --- |
@@ -16,17 +16,12 @@ keeps the fixed twelve-place output when it can represent the exact value.
 
 ## Run from the checkout
 
-```bash
-uv sync --frozen
-uv build --wheel --out-dir dist/automotive integrations/automotive
-uv pip install --no-deps dist/automotive/chooong_datamorph_automotive-*.whl
-```
+Run `uv sync --frozen` at the repository root. Set the plugin ID in the step
+and run `Pipeline(config)`.
 
-Approve IDs through `PluginRegistry.with_core(allowed_external_ids={...}, trusted_distributions={"chooong.datamorph-automotive": "0.1.0"})`
-and pass the registry to `Pipeline(config, registry=registry)`. All four
-plugins use native Polars expressions. VINs and readings are omitted from
-raw diagnostic fields. The comparison can report time order whenever both
-timestamps exist. A missing operand leaves a null result.
+All four plugins use native Polars expressions. VINs and readings are omitted
+from raw diagnostic fields. The comparison can report time order whenever
+both timestamps exist. A missing operand leaves a null result.
 
 ## Examples
 
@@ -51,7 +46,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"vin": [" 1m8-gdm9axkp042788 ", "1M8GDM9AXKP O42788"]})
 plugin_id = "automotive.vin.normalize"
@@ -76,11 +70,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -107,7 +97,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame({"vin": ["1M8GDM9AXKP042788", "1M8GDM9A8KP042788"]})
 plugin_id = "automotive.vin.validate"
@@ -132,11 +121,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)
@@ -164,14 +149,9 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph.plugins import Step
 
 plugin_id = "automotive.odometer.convert"
-registry = PluginRegistry.with_core(
-    allowed_external_ids={plugin_id},
-    trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
-)
-
 with TemporaryDirectory() as directory:
     source = Path(directory) / "input.parquet"
     target = Path(directory) / "output.parquet"
@@ -199,7 +179,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["kilometres"].to_list())
     print(
         "Errors by code:", {str(code): count for code, count in report.error_counts_by_code.items()}
@@ -229,7 +209,6 @@ from tempfile import TemporaryDirectory
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import PluginRegistry
 
 source = pl.DataFrame(
     {
@@ -266,11 +245,7 @@ with TemporaryDirectory() as directory:
             "error_handling": {"action": "reject_row"},
         }
     )
-    registry = PluginRegistry.with_core(
-        allowed_external_ids={plugin_id},
-        trusted_distributions={"chooong.datamorph-automotive": "0.1.0"},
-    )
-    report = Pipeline(config, registry=registry).compile().run()
+    report = Pipeline(config).compile().run()
     print(pl.read_parquet(report.output_file)["result"].to_list())
     errors = {str(code): count for code, count in sorted(report.error_counts_by_code.items())}
     print("Errors by code:", errors)

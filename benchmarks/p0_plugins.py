@@ -2,17 +2,16 @@
 
 import argparse
 import json
-import resource
 from datetime import date
 from decimal import ROUND_HALF_EVEN, Decimal
 from itertools import islice, product
 from pathlib import Path
 from string import ascii_uppercase
-from time import perf_counter
 from typing import Final
 
 import polars as pl
 
+from benchmarks.measurements import Measurement, digest
 from benchmarks.parquet_engine import CGROUP, bytes_or_none, sample_staging
 from chooong.datamorph import Pipeline, PipelineConfig
 
@@ -194,10 +193,9 @@ def measure_run(directory: Path, rows: int, diagnostics: bool) -> None:
     config = make_config(directory, diagnostics)
     errors = None if config.error_handling.sink is None else config.error_handling.sink.path
     with sample_staging(config.sink.path, errors, enabled=True) as staged:
-        start = perf_counter()
+        measurement = Measurement.start()
         report = Pipeline(config).compile().run()
-        elapsed = perf_counter() - start
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+        metrics = measurement.finish(report.input_rows)
     peak = bytes_or_none(CGROUP / "memory.peak")
     rejected = (rows + INVALID_INTERVAL - 1) // INVALID_INTERVAL
     if (
@@ -211,17 +209,22 @@ def measure_run(directory: Path, rows: int, diagnostics: bool) -> None:
     print(  # noqa: T201
         json.dumps(
             {
+                **metrics,
                 "input_rows": rows,
                 "input_bytes": config.source.path.stat().st_size,
+                "input_sha256": digest(config.source.path),
                 "rate_count": RATE_COUNT,
                 "diagnostics": diagnostics,
-                "elapsed_seconds": elapsed,
-                "rows_per_second": rows / elapsed,
+                "elapsed_seconds": metrics["seconds"],
+                "rows_per_second": metrics["rows_s"],
                 "memory_max_bytes": limit,
                 "cgroup_peak_bytes": peak,
-                "process_peak_bytes": rss,
                 "peak_staging_bytes_sampled": staged().total_bytes,
                 "rejected_rows": rejected,
+                "output_bytes": report.output_file.stat().st_size,
+                "output_sha256": digest(report.output_file),
+                "diagnostic_sha256": digest(report.error_file) if report.error_file else None,
+                "exit_status": 0,
             }
         )
     )
