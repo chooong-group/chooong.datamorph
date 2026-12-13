@@ -134,6 +134,7 @@
 - Check D.96A section markers, required document identification, and
   header parties in ORDRSP and PRICAT. Apply the IFTIAG change reference,
   INVRPT package scope and REMADV settlement currency and date requirements.
+- Keep valid D.96A directory codes with combined UNECE change indicators.
 - Reject an all-zero Polish NIP in the offline VAT check.
 - Restore the Win32 ACL structure layout used when overwriting result and diagnostic files.
 - Preserve extended access ACLs when replacing output and diagnostic files

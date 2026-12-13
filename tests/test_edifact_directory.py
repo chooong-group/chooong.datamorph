@@ -174,6 +174,19 @@ def test_d96a_orders_checks_codes_lengths_and_release(catalog: EdifactDirectory)
             catalog.validate(document)
 
 
+def test_d96a_despatch_uses_the_published_despatch_date_qualifier(
+    catalog: EdifactDirectory,
+) -> None:
+    # D.96A UNCL 2005 has both name and definition change markers on 11.
+    body = (
+        "BGM+351+ASN-42+9'DTM+137:202612131000:203'"
+        "DTM+11:202612130945:203'DTM+132:202612131430:203'"
+        "CPS+1'LIN+1++ITEM:SA'QTY+12:20:PCE'"
+    )
+    (document,) = read_interchanges((_interchange("DESADV", body, body.count("'")),))
+    catalog.validate(document)
+
+
 @pytest.mark.parametrize(
     ("body", "error", "element"),
     [

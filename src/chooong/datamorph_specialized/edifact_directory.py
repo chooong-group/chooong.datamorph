@@ -49,7 +49,9 @@ _FIELD_ROW: Final = re.compile(
     r"[0-9]{3}\s+(?:[+*#|X-]+\s+)?([CS][0-9]{3}|[0-9]{4})\s+"
     r".*?\s([MC])(?:\s+(an|a|n)(\.\.)?([0-9]+))?\s*"
 )
-_CODE_ROW: Final = re.compile(r"[+*#|X-]?[ ]{2,8}([A-Z0-9][A-Z0-9./-]{0,7})\s+\S.*")
+# D.96A UNCL can combine change indicators (e.g. #|). X marks an
+# entry for future deletion. An actual deletion (-) is excluded.
+_CODE_ROW: Final = re.compile(r"(?:[+*#|X]+ {1,8}| {2,8})([A-Z0-9][A-Z0-9./-]{0,7})\s+\S.*")
 _DIGITS: Final = re.compile(r"-?[0-9]+([.,][0-9]+)?")
 
 
@@ -240,9 +242,7 @@ def _code_lists(lines: list[str]) -> dict[str, frozenset[str]]:
         if header is None:
             continue
         identifiers = frozenset(
-            match[1]
-            for line in block[1:]
-            if not line.startswith("-") and (match := _CODE_ROW.fullmatch(line)) is not None
+            match[1] for line in block[1:] if (match := _CODE_ROW.fullmatch(line)) is not None
         )
         if identifiers:
             result[header[1]] = identifiers
