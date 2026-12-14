@@ -20,6 +20,7 @@ use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaErr
 use crate::csv::{CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
+use crate::ndjson::{NdjsonError, NdjsonLines};
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
@@ -28,7 +29,10 @@ use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKin
 use crate::reference;
 use crate::registry::{self, EntryPointRejection, PinError};
 use crate::temporal::{self, OffsetPolicy, TemporalError};
-use crate::text::{self, ColumnType, FlatTextError, Format};
+use crate::text::{
+    self, ColumnType, FlatTextError, Format, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES,
+    TEXT_BUFFER_BYTES,
+};
 
 #[pyfunction]
 fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
@@ -408,8 +412,8 @@ impl TextBatch {
 #[pyclass(module = "chooong.datamorph.rust")]
 struct FlatTextReader(text::FlatTextReader);
 
-create_exception!(rust, CsvInvalidEncoding, PyValueError);
-create_exception!(rust, CsvRecordLimit, PyValueError);
+create_exception!(rust, TextInvalidEncoding, PyValueError);
+create_exception!(rust, TextRecordLimit, PyValueError);
 
 fn source_io_error(error: io::Error, path: Option<&Path>) -> PyErr {
     let Some(code) = error.raw_os_error() else {
@@ -423,12 +427,19 @@ fn source_io_error(error: io::Error, path: Option<&Path>) -> PyErr {
     PyOSError::new_err((code, message, filename))
 }
 
+fn open_source(path: &Path, offset: u64) -> PyResult<BufReader<File>> {
+    let mut file = File::open(path).map_err(|error| source_io_error(error, Some(path)))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|error| source_io_error(error, None))?;
+    Ok(BufReader::with_capacity(TEXT_BUFFER_BYTES, file))
+}
+
 impl From<CsvError> for PyErr {
     fn from(error: CsvError) -> Self {
         match error {
             CsvError::Io(error) => source_io_error(error, None),
-            CsvError::InvalidEncoding => CsvInvalidEncoding::new_err(error.to_string()),
-            CsvError::RecordLimit(_) => CsvRecordLimit::new_err(error.to_string()),
+            CsvError::InvalidEncoding => TextInvalidEncoding::new_err(error.to_string()),
+            CsvError::RecordLimit(_) => TextRecordLimit::new_err(error.to_string()),
             _ => PyValueError::new_err(error.to_string()),
         }
     }
@@ -449,11 +460,8 @@ impl CsvRecordReader {
         offset: u64,
     ) -> PyResult<Self> {
         let dialect = CsvDialect::new(dialect.0, dialect.1)?;
-        let mut file = File::open(&path).map_err(|error| source_io_error(error, Some(&path)))?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|error| source_io_error(error, None))?;
         Ok(Self(Some(CsvReader::new(
-            BufReader::with_capacity(64 * 1024, file),
+            open_source(&path, offset)?,
             dialect,
             encoding.parse().map_err(PyErr::from)?,
             names,
@@ -483,6 +491,45 @@ impl CsvRecordReader {
         self.0
             .as_mut()
             .ok_or_else(|| PyValueError::new_err("CSV reader is closed"))
+    }
+}
+
+impl From<NdjsonError> for PyErr {
+    fn from(error: NdjsonError) -> Self {
+        match error {
+            NdjsonError::Io(error) => source_io_error(error, None),
+            NdjsonError::InvalidUtf8 => TextInvalidEncoding::new_err(error.to_string()),
+            NdjsonError::RecordLimit(_) => TextRecordLimit::new_err(error.to_string()),
+        }
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust")]
+struct NdjsonRecordReader(Option<NdjsonLines<BufReader<File>>>);
+
+#[pymethods]
+impl NdjsonRecordReader {
+    #[new]
+    fn new(path: PathBuf, first: bool, limit: usize, offset: u64) -> PyResult<Self> {
+        Ok(Self(Some(NdjsonLines::new(
+            open_source(&path, offset)?,
+            first,
+            limit,
+        ))))
+    }
+
+    fn read<'py>(&mut self, py: Python<'py>) -> PyResult<Option<(Bound<'py, PyString>, usize)>> {
+        let reader = self
+            .0
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("NDJSON reader is closed"))?;
+        Ok(py
+            .detach(move || reader.read())?
+            .map(|line| (PyString::new(py, line.data), line.bytes)))
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
     }
 }
 
@@ -544,6 +591,8 @@ impl FlatTextReader {
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
+    module.add("MAX_TEXT_RECORD_BYTES", MAX_TEXT_RECORD_BYTES)?;
+    module.add("MAX_TEXT_BATCH_BYTES", MAX_TEXT_BATCH_BYTES)?;
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
     module.add("INCREMENT_ID", reference::INCREMENT_ID)?;
     module.add("INCREMENT_VALUE_ROLE", reference::INCREMENT_VALUE_ROLE)?;
@@ -585,10 +634,11 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PluginCatalog>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<CsvRecordReader>()?;
+    module.add_class::<NdjsonRecordReader>()?;
     module.add(
-        "CsvInvalidEncoding",
-        module.py().get_type::<CsvInvalidEncoding>(),
+        "TextInvalidEncoding",
+        module.py().get_type::<TextInvalidEncoding>(),
     )?;
-    module.add("CsvRecordLimit", module.py().get_type::<CsvRecordLimit>())?;
+    module.add("TextRecordLimit", module.py().get_type::<TextRecordLimit>())?;
     module.add_class::<FlatTextReader>()
 }

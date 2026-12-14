@@ -63,22 +63,17 @@ from chooong.datamorph.core.schema import (
 )
 from chooong.datamorph.core.spreadsheet import escape_label, escape_text
 from chooong.datamorph.rust import (
-    CsvInvalidEncoding,
-    CsvRecordLimit,
     CsvRecordReader,
     FlatTextReader,
+    NdjsonRecordReader,
+    TextInvalidEncoding,
+    TextRecordLimit,
 )
 
 MISSING = object()
 MAX_U32_ROWS: Final = 2**32 - 1
 FLAT_NATIVE_TYPES: Final = frozenset((pl.String(), pl.Int64(), pl.UInt64()))
 PLAIN_JSON_KEY: Final = re.compile(r'[^"\\\x00-\x1f]+')
-
-
-def remaining_bytes(size: int, remaining: int, limit: int) -> int:
-    if size > remaining:
-        raise ResourceLimitError(f"size exceeds the limit of {limit} bytes")
-    return remaining - size
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +103,7 @@ def read_csv(
                 return
             values, size = batch
             yield TextRecord(values, size)
-    except CsvInvalidEncoding:
+    except TextInvalidEncoding:
         raise SourceRecordError(
             SourceErrorCode.STRUCTURE_INVALID,
             f"CSV source {path}: invalid {source.encoding.upper()}",
@@ -116,17 +111,15 @@ def read_csv(
         ) from None
     except ValueError as exc:
         location = f"record {record}" if record else "header"
-        message = f"CSV {location}: {exc}"
-        record_index = record - 1 if record else None
-        if isinstance(exc, CsvRecordLimit):
-            raise SourceLimitError(SourceErrorCode.RESOURCE_LIMIT, message, record_index) from None
-        raise SourceRecordError(SourceErrorCode.STRUCTURE_INVALID, message, record_index) from None
+        raise structural_error(
+            f"CSV {location}: {exc}", record - 1 if record else None, exc
+        ) from None
     finally:
         reader.close()
 
 
 def structural_error(message: str, record_index: int | None, cause: Exception) -> SourceRecordError:
-    if isinstance(cause, (ResourceLimitError, RecursionError)):
+    if isinstance(cause, (ResourceLimitError, TextRecordLimit, RecursionError)):
         return SourceLimitError(SourceErrorCode.RESOURCE_LIMIT, message, record_index)
     return SourceRecordError(SourceErrorCode.STRUCTURE_INVALID, message, record_index)
 
@@ -191,23 +184,21 @@ def read_ndjson(
     names = tuple(column.name for column in source.columns)
     known = frozenset(names)
     check_unknown = source.unknown_fields is UnknownFields.ERROR
-    with path.open("rb") as file:
-        file.seek(offset)
+    reader = NdjsonRecordReader(path, first=index == 0, limit=limit, offset=offset)
+    try:
         for record in count(index + 1):
-            line = file.readline(limit + 1)
-            if not line or (record == 1 and line == codecs.BOM_UTF8):
-                return
             try:
-                size = len(line)
-                remaining_bytes(size, limit, limit)
-                data = line.removeprefix(codecs.BOM_UTF8) if record == 1 else line
-                value = decoder.decode(data.decode())
+                batch = reader.read()
+                if batch is None:
+                    return
+                data, size = batch
+                value = decoder.decode(data)
                 if not isinstance(value, dict):
                     raise ValueError("expected one JSON object per line")
                 if check_unknown and not known.issuperset(value):
                     raise ValueError("unknown key")
                 yield TextRecord([value.get(name, MISSING) for name in names], size)
-            except UnicodeDecodeError:
+            except TextInvalidEncoding:
                 raise SourceRecordError(
                     SourceErrorCode.STRUCTURE_INVALID,
                     f"NDJSON record {record}: invalid UTF-8",
@@ -221,6 +212,8 @@ def read_ndjson(
                     f"NDJSON record {record}: invalid number",
                     record - 1,
                 ) from None
+    finally:
+        reader.close()
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,7 +5,7 @@
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufReader};
 use std::path::Path;
 use std::str;
 
@@ -16,7 +16,12 @@ use polars_arrow::array::{
 use polars_arrow::datatypes::{ArrowDataType, Field};
 
 use crate::config::{CsvDialect, TextSchema};
+use crate::ndjson::read_bounded_line;
 use crate::numeric_text::{IntegerSyntax, integer_form};
+
+pub const MAX_TEXT_RECORD_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_TEXT_BATCH_BYTES: usize = 2 * MAX_TEXT_RECORD_BYTES;
+pub(crate) const TEXT_BUFFER_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 pub enum ColumnType {
@@ -237,7 +242,7 @@ impl FlatTextReader {
         limit: usize,
         format: Format,
     ) -> Result<Self, FlatTextError> {
-        if limit == 0 || limit > 8 * 1024 * 1024 {
+        if limit == 0 || limit > MAX_TEXT_RECORD_BYTES {
             return Err(FlatTextError::InvalidSchemaOrRecordLimit);
         }
         let columns = schema
@@ -248,7 +253,7 @@ impl FlatTextReader {
                 Column { name, key, kind }
             })
             .collect();
-        let file = BufReader::with_capacity(64 * 1024, File::open(path)?);
+        let file = BufReader::with_capacity(TEXT_BUFFER_BYTES, File::open(path)?);
         let mut reader = Self {
             file,
             columns,
@@ -268,10 +273,7 @@ impl FlatTextReader {
     }
 
     fn read_line(&mut self) -> std::io::Result<()> {
-        self.file
-            .by_ref()
-            .take(self.limit as u64 + 1)
-            .read_until(b'\n', &mut self.buffer)?;
+        read_bounded_line(&mut self.file, &mut self.buffer, self.limit)?;
         Ok(())
     }
 
@@ -305,7 +307,7 @@ impl FlatTextReader {
         rows: usize,
         bytes: usize,
     ) -> Result<Option<StructArray>, FlatTextError> {
-        if rows == 0 || rows > 8192 || bytes < self.limit || bytes > 16 * 1024 * 1024 {
+        if rows == 0 || rows > 8192 || bytes < self.limit || bytes > MAX_TEXT_BATCH_BYTES {
             return Err(FlatTextError::InvalidBatchLimit);
         }
         if self.resume {

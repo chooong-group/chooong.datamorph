@@ -5,6 +5,7 @@ pub mod config;
 pub mod csv;
 pub mod diagnostics;
 pub mod dtypes;
+pub mod ndjson;
 pub mod numeric_text;
 pub mod parquet;
 pub mod plugin_contract;
