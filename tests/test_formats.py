@@ -981,6 +981,14 @@ def test_csv_windows1252_roundtrip_and_utf8_bom(tmp_path: Path) -> None:
     Pipeline(back).compile().run()
     assert pl.read_parquet(output).row(0) == ("Région €", 1.25)
 
+    encoded = tmp_path / "windows-1252.csv"
+    legacy = make_config(
+        {"format": "parquet", "path": output},
+        {"format": "csv", "path": encoded, "encoding": "windows-1252", "delimiter": ";"},
+    )
+    Pipeline(legacy).compile().run()
+    assert encoded.read_bytes() == b'"value";"ratio"\r\n"R\xe9gion \x80";"1.25"\r\n'
+
 
 def test_output_budget_leaves_previous_result_in_place(tmp_path: Path) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "result.ndjson"

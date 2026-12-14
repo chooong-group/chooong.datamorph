@@ -21,7 +21,7 @@ use crate::config::{
     self, CsvDialect, CsvDialectError, PIPELINE_SCHEMA_VERSION, TextSchema, TextSchemaError,
 };
 use crate::config_file::{ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
-use crate::csv::{CsvError, CsvReader};
+use crate::csv::{CsvEncoding, CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::ndjson::{NdjsonError, NdjsonLines};
@@ -514,6 +514,47 @@ impl From<CsvError> for PyErr {
 }
 
 #[pyclass(module = "chooong.datamorph.rust")]
+struct CsvOutputEncoding(CsvEncoding);
+
+#[pymethods]
+impl CsvOutputEncoding {
+    #[new]
+    fn new(encoding: &str) -> PyResult<Self> {
+        Ok(Self(encoding.parse().map_err(PyErr::from)?))
+    }
+
+    fn encode<'py>(&self, value: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyBytes>> {
+        match value
+            .to_str()
+            .ok()
+            .and_then(|value| self.0.encode(value).ok())
+        {
+            Some(bytes) => Ok(PyBytes::new(value.py(), &bytes)),
+            None => Err(self.encoding_error(value)),
+        }
+    }
+
+    fn quoted_payload_bytes(&self, value: &Bound<'_, PyString>) -> PyResult<usize> {
+        if let Ok(text) = value.to_str()
+            && let Ok(size) = self.0.quoted_payload_bytes(text)
+        {
+            return Ok(size);
+        }
+        Err(self.encoding_error(value))
+    }
+}
+
+impl CsvOutputEncoding {
+    fn encoding_error(&self, value: &Bound<'_, PyString>) -> PyErr {
+        // The Python codec supplies the original UnicodeEncodeError and its exact span.
+        match value.call_method1("encode", (self.0.as_str(),)) {
+            Err(error) => error,
+            Ok(_) => PyRuntimeError::new_err("native CSV encoding disagrees with the Python codec"),
+        }
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust")]
 struct CsvRecordReader(Option<CsvReader<BufReader<File>>>);
 
 #[pymethods]
@@ -732,6 +773,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyCgroupV2>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<CsvRecordReader>()?;
+    module.add_class::<CsvOutputEncoding>()?;
     module.add_class::<NdjsonRecordReader>()?;
     module.add_class::<NdjsonOutputBudget>()?;
     module.add(

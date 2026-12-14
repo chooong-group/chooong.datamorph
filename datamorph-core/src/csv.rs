@@ -1,5 +1,6 @@
 //! Strict, bounded CSV record decoding for the version 1 text source.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, BufRead};
 use std::str::FromStr;
@@ -32,6 +33,14 @@ impl FromStr for CsvEncoding {
 }
 
 impl CsvEncoding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Windows1252 => "windows-1252",
+            Self::Latin1 => "iso-8859-1",
+        }
+    }
+
     fn decode(self, bytes: Vec<u8>) -> Result<String, CsvError> {
         match self {
             Self::Utf8 => String::from_utf8(bytes).map_err(|_| CsvError::InvalidEncoding),
@@ -47,6 +56,45 @@ impl CsvEncoding {
                 })
                 .collect(),
         }
+    }
+
+    fn encode_byte(self, value: char) -> Result<u8, CsvError> {
+        let code = u32::from(value);
+        match self {
+            Self::Latin1 => u8::try_from(code).map_err(|_| CsvError::InvalidEncoding),
+            Self::Windows1252 if code <= 0x7f || (0xa0..=0xff).contains(&code) => Ok(code as u8),
+            Self::Windows1252 => WINDOWS_1252_HIGH
+                .iter()
+                .position(|candidate| *candidate == value)
+                .map(|index| 0x80 + index as u8)
+                .ok_or(CsvError::InvalidEncoding),
+            Self::Utf8 => unreachable!("UTF-8 values are already encoded"),
+        }
+    }
+
+    pub fn encode(self, value: &str) -> Result<Cow<'_, [u8]>, CsvError> {
+        if self == Self::Utf8 || value.is_ascii() {
+            return Ok(Cow::Borrowed(value.as_bytes()));
+        }
+        let bytes = value
+            .chars()
+            .map(|character| self.encode_byte(character))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Cow::Owned(bytes))
+    }
+
+    /// Bytes in a quoted field before adding the two enclosing quotes.
+    pub fn quoted_payload_bytes(self, value: &str) -> Result<usize, CsvError> {
+        let quotes = value.bytes().filter(|byte| *byte == b'"').count();
+        if self == Self::Utf8 || value.is_ascii() {
+            return Ok(value.len() + quotes);
+        }
+        let mut size = quotes;
+        for character in value.chars() {
+            self.encode_byte(character)?;
+            size += 1;
+        }
+        Ok(size)
     }
 }
 
@@ -258,6 +306,21 @@ mod tests {
     use std::io::BufReader;
 
     use super::*;
+
+    #[test]
+    fn legacy_encodings_round_trip_their_defined_bytes() {
+        for encoding in [CsvEncoding::Latin1, CsvEncoding::Windows1252] {
+            for byte in 0..=u8::MAX {
+                if let Ok(value) = encoding.decode(vec![byte]) {
+                    assert_eq!(encoding.encode(&value).unwrap().as_ref(), [byte]);
+                    let quoted_bytes = if byte == b'"' { 2 } else { 1 };
+                    assert_eq!(encoding.quoted_payload_bytes(&value).unwrap(), quoted_bytes);
+                }
+            }
+        }
+        assert!(CsvEncoding::Windows1252.encode("\u{0081}").is_err());
+        assert!(CsvEncoding::Latin1.encode("€").is_err());
+    }
 
     #[test]
     fn counts_encoded_bytes_across_quotes_and_split_crlf() {
