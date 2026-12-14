@@ -29,6 +29,7 @@ use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
 use crate::parquet::{self, ParquetPartError};
+use crate::planning::{self, InvalidValidationKey, ValidationIssue, ValidationKeys};
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
 use crate::projection::{self, Projection, ProjectionError};
 use crate::reference;
@@ -156,6 +157,46 @@ fn bind_column_rename(
         Ok(projection) => Ok(projection.into_columns().collect()),
         Err(error) => Err(projection_error(py, error)?),
     }
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "InternalNames")]
+struct PyInternalNames(planning::InternalNames);
+
+#[pymethods]
+impl PyInternalNames {
+    #[new]
+    fn new(reserved: HashSet<String>) -> Self {
+        Self(planning::InternalNames::new(reserved))
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&mut self) -> Option<String> {
+        self.0.next()
+    }
+}
+
+impl From<InvalidValidationKey> for PyErr {
+    fn from(error: InvalidValidationKey) -> Self {
+        PyRuntimeError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn validation_keys(issues: usize) -> PyResult<Vec<(u64, u64)>> {
+    Ok(ValidationKeys::new(issues)?.codes().collect())
+}
+
+#[pyfunction]
+fn decode_validation_key(key: u64, issues: usize) -> PyResult<Option<(usize, bool)>> {
+    Ok(ValidationKeys::new(issues)?
+        .decode(key)?
+        .map(|issue| match issue {
+            ValidationIssue::Rejected(index) => (index, false),
+            ValidationIssue::InvalidMask(index) => (index, true),
+        }))
 }
 
 impl From<DiagnosticConfigError> for PyErr {
@@ -797,6 +838,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_expression_roles, module)?)?;
     module.add_function(wrap_pyfunction!(bind_column_select, module)?)?;
     module.add_function(wrap_pyfunction!(bind_column_rename, module)?)?;
+    module.add_function(wrap_pyfunction!(validation_keys, module)?)?;
+    module.add_function(wrap_pyfunction!(decode_validation_key, module)?)?;
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;
@@ -816,6 +859,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.add_class::<EntryPointAdmission>()?;
     module.add_class::<PluginCatalog>()?;
+    module.add_class::<PyInternalNames>()?;
     module.add_class::<PyCgroupV2>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<CsvRecordReader>()?;

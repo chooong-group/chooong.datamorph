@@ -109,6 +109,7 @@ from chooong.datamorph.core.schema import check_json_structure, check_parquet_ty
 from chooong.datamorph.plugins.columns.projection import ResolvedColumns
 from chooong.datamorph.plugins.records import Remove, ResolvedRecords
 from chooong.datamorph.registry import PluginRegistry
+from chooong.datamorph.rust import decode_validation_key
 
 
 @cache
@@ -554,11 +555,14 @@ class ExecutionPlan:
         return batch.drop(self.validation_key)
 
     def validate_issue(self, code: int) -> None:
-        if code > len(self.issues):
-            issue = self.issues[code - len(self.issues) - 1]
+        result = decode_validation_key(code, len(self.issues))
+        if result is None:
+            return
+        index, invalid_mask = result
+        issue = self.issues[index]
+        if invalid_mask:
             raise issue.null_mask()
-        if code:
-            self.abort(self.issues[code - 1])
+        self.abort(issue)
 
     @staticmethod
     def abort(issue: BoundIssue) -> Never:

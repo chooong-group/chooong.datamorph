@@ -10,6 +10,7 @@ pub mod dtypes;
 pub mod ndjson;
 pub mod numeric_text;
 pub mod parquet;
+pub mod planning;
 pub mod plugin_contract;
 pub mod projection;
 pub mod reference;

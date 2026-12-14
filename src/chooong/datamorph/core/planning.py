@@ -1,7 +1,6 @@
 """Compile transformations and issue masks without opening files."""
 
 from collections.abc import Iterator, Sequence
-from itertools import count
 
 import polars as pl
 import polars.selectors as cs
@@ -28,15 +27,13 @@ from chooong.datamorph.core.reject import (
 from chooong.datamorph.core.schema import check_parquet_type
 from chooong.datamorph.plugins.columns.projection import ResolvedColumns
 from chooong.datamorph.plugins.records import Mark, ResolvedRecords
+from chooong.datamorph.rust import InternalNames, validation_keys
 
 type EngineStep = ResolvedExpression | ResolvedPythonBatch | ResolvedColumns | ResolvedRecords
 
 
 def internal_names(reserved: set[str]) -> Iterator[str]:
-    for index in count():
-        name = f"__datamorph_issue_{index}"
-        if name not in reserved:
-            yield name
+    return InternalNames(reserved)
 
 
 def project_output(
@@ -51,14 +48,15 @@ def project_output(
     # One native UInt64 partition key per row. Only the valid partition can
     # open a writer, so validation stays in the same backpressured sink path.
     # Check all null masks before considering any true mask on the same row.
+    keys = validation_keys(len(issues))
     code = pl.coalesce(
         *(
             pl.when(pl.col(issue.alias).is_null()).then(pl.lit(index, dtype=pl.UInt64))
-            for index, issue in enumerate(issues, start=len(issues) + 1)
+            for issue, (_, index) in zip(issues, keys, strict=True)
         ),
         *(
             pl.when(pl.col(issue.alias)).then(pl.lit(index, dtype=pl.UInt64))
-            for index, issue in enumerate(issues, start=1)
+            for issue, (index, _) in zip(issues, keys, strict=True)
         ),
         pl.lit(0, dtype=pl.UInt64),
     )
