@@ -131,6 +131,7 @@
 
 ### Fixed
 
+- Install the IANA time zone data on Windows for date and time plugins.
 - Parse String-to-Float32 casts at the target width in nearest mode and return
   exact Float32 casts through the pipeline without a Polars schema error.
 - Allow exact Decimal-to-Decimal casts across precisions and scales.

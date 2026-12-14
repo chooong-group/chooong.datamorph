@@ -18,6 +18,7 @@ dependencies = [
     "polars>=1.44,<2",
     "pydantic>=2.12,<3",
     "python-stdnum==2.2",
+    "tzdata; sys_platform == 'win32'",
 ]
 classifiers = [
     "Intended Audience :: Developers",

@@ -20,7 +20,7 @@ PLUGINS: Final = EXAMPLES / "plugins"
 
 def example_output(script: Path, working_directory: Path, *arguments: str) -> str:
     result = subprocess.run(
-        [sys.executable, "-I", str(script), *arguments],
+        [sys.executable, "-I", "-X", "utf8", str(script), *arguments],
         cwd=working_directory,
         capture_output=True,
         check=False,
