@@ -55,7 +55,12 @@ nav:
       - Use plugins: using-plugins.md
   - Guides:
       - File pipelines: pipelines.md
+      - Command line: cli.md
       - Standard plugins: standard-plugins.md
+      - Banking and commerce: banking.md
+      - Insurance: insurance.md
+      - Automotive: automotive.md
+      - Electronics: electronics.md
       - Finance plugins: finance-plugins.md
       - Tax, Geo and Industry plugins: specialized-plugins.md
   - Reference:

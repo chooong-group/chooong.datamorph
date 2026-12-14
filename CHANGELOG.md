@@ -4,6 +4,9 @@
 
 ### Added
 
+- Install the `datamorph` CLI for pipeline validation, execution, plugin
+  inspection, schema export, workspace cleanup and generation recovery.
+
 - Validate all 65 UBL 2.1 document types offline with `industry.xml.validate`
   and `profile: "ubl_2_1"`. Add Python utilities for bounded XML parsing,
   XPath selection, local XSD catalogs and streaming document containers.

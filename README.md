@@ -7,7 +7,7 @@ the source data before running DataMorph.
 
 [Installation](docs/installation.md) · [Quickstart](docs/quickstart.md) ·
 [Using plugins](docs/using-plugins.md) · [Plugin catalog](docs/plugin-catalog.md) ·
-[Python API](docs/python-api.md)
+[Python API](docs/python-api.md) · [CLI](docs/cli.md)
 
 ## Install and run
 
@@ -19,6 +19,8 @@ To try a candidate, [install a supplied wheel](docs/installation.md#install-a-su
 The [VIN quickstart](docs/quickstart.md) checks two sample records with the
 US check-digit profile, writes an NDJSON result and explains the rejection.
 All bundled integrations are available through the standard registry.
+Run `datamorph validate pipeline.json` before `datamorph run pipeline.json`
+to check the configured source and output schemas.
 Plugins with the Python batch backend require
 [`execution.allow_python_batch`](docs/using-plugins.md#enable-python-batch-execution).
 

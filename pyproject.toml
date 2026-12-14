@@ -37,6 +37,9 @@ classifiers = [
 ]
 keywords = ["python", "rust", "datamorph"]
 
+[project.scripts]
+datamorph = "chooong.datamorph.adapters.cli:main"
+
 [project.urls]
 Repository = "https://github.com/chooong-group/chooong.datamorph"
 Issues = "https://github.com/chooong-group/chooong.datamorph/issues"
@@ -165,6 +168,7 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 branch = true
+patch = ["subprocess"]
 source_pkgs = [
     "chooong.datamorph",
     "chooong.datamorph_automotive",

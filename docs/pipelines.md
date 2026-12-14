@@ -771,7 +771,10 @@ Pseudonymization requires a `domain` of 1–128 ASCII letters, digits or
 supplied as `Pipeline(diagnostic_key=...)`. Only this action accepts
 a domain. Keep the key outside pipeline configuration. Use different
 domains for separate purposes and track key versions with the consuming
-application. Pseudonyms remain linkable within a scope. Restrict access to pseudonyms and diagnostic files and retain them only as
+application. For rotation, switch the host-supplied key between runs.
+Pseudonyms change with the key. If existing data must remain joinable,
+reprocess the data within the required retention window using the new key.
+Pseudonyms remain linkable within a scope. Restrict access to pseudonyms and diagnostic files and retain them only as
 long as needed. Value policies affect diagnostic values; configure result
 projections and source storage separately.
 

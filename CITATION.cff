@@ -7,7 +7,8 @@ authors:
     given-names: Marcus
 repository-code: https://github.com/chooong-group/chooong.datamorph
 abstract: >-
-  Python and Rust package scaffold for DataMorph, a data transformation library.
+  DataMorph transforms local CSV, NDJSON and Parquet files with typed Python,
+  Polars and Rust pipelines.
 keywords:
   - python
   - rust
