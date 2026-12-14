@@ -66,19 +66,44 @@ pub fn prepare_artifact(path: &Path) -> Result<Fingerprint, PublicationReadError
     Ok(fingerprint(file)?)
 }
 
+fn open_directory(path: &Path) -> Result<File, PublicationReadError> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(path)
+        .map_err(|error| PublicationReadError::Open {
+            path: path.to_path_buf(),
+            error,
+        })
+}
+
+pub fn sync_directory(path: &Path) -> Result<(), PublicationReadError> {
+    Ok(open_directory(path)?.sync_all()?)
+}
+
+/// Hold an exclusive lock on the directory identity until the descriptor is dropped.
+pub struct PublicationLock {
+    _directory: File,
+}
+
+impl PublicationLock {
+    pub fn acquire(path: &Path) -> Result<Self, PublicationReadError> {
+        let directory = open_directory(path)?;
+        // SAFETY: the live directory descriptor belongs to this function until the lock is acquired.
+        if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX) } != 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+        Ok(Self {
+            _directory: directory,
+        })
+    }
+}
+
 pub struct RecoveryDirectory(File);
 
 impl RecoveryDirectory {
     pub fn open(path: &Path) -> Result<Self, PublicationReadError> {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(path)
-            .map_err(|error| PublicationReadError::Open {
-                path: path.to_path_buf(),
-                error,
-            })?;
-        Ok(Self(file))
+        open_directory(path).map(Self)
     }
 
     pub fn open_child(&self, name: &OsStr) -> Result<Self, PublicationReadError> {

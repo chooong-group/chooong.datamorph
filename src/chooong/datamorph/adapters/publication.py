@@ -15,7 +15,7 @@ if sys.platform == "win32":
     from ctypes import WinDLL, WinError
     from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPVOID
 else:
-    from fcntl import LOCK_EX, flock
+    from chooong.datamorph.rust import PublicationLock
 
 
 if sys.platform == "linux":
@@ -92,12 +92,11 @@ def publication_lock(directory: Path) -> Iterator[None]:
         finally:
             kernel.CloseHandle(mutex)
     else:
-        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        lock = PublicationLock(directory)
         try:
-            flock(fd, LOCK_EX)
             yield
         finally:
-            os.close(fd)
+            lock.close()
 
 
 def entry_exists(path: Path) -> bool:

@@ -617,6 +617,40 @@ fn prepare_generation_artifact(py: Python<'_>, path: PathBuf) -> PyResult<(u64, 
     Ok((id.size, id.sha256))
 }
 
+#[cfg(unix)]
+#[pyclass(module = "chooong.datamorph.rust", name = "PublicationLock")]
+struct PyPublicationLock(Option<publication::PublicationLock>);
+
+#[cfg(unix)]
+#[pymethods]
+impl PyPublicationLock {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        loop {
+            match py.detach(|| publication::PublicationLock::acquire(&path)) {
+                Ok(lock) => return Ok(Self(Some(lock))),
+                Err(PublicationReadError::Io(error))
+                    if error.kind() == io::ErrorKind::Interrupted =>
+                {
+                    py.check_signals()?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn sync_publication_directory(py: Python<'_>, path: PathBuf) -> PyResult<()> {
+    py.detach(|| publication::sync_directory(&path))
+        .map_err(Into::into)
+}
+
 create_exception!(rust, InvalidConfigurationFile, PyValueError);
 create_exception!(rust, ConfigurationFileLimit, PyValueError);
 
@@ -958,11 +992,13 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(unix)]
     {
         module.add_class::<PyRecoveryDirectory>()?;
+        module.add_class::<PyPublicationLock>()?;
         module.add(
             "InvalidPublicationFile",
             module.py().get_type::<InvalidPublicationFile>(),
         )?;
         module.add_function(wrap_pyfunction!(prepare_generation_artifact, module)?)?;
+        module.add_function(wrap_pyfunction!(sync_publication_directory, module)?)?;
     }
     module.add_function(wrap_pyfunction!(parse_distribution_pins, module)?)?;
     module.add(

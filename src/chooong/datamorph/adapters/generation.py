@@ -23,6 +23,7 @@ if os.name == "posix":
         InvalidPublicationFile,
         RecoveryDirectory,
         prepare_generation_artifact,
+        sync_publication_directory,
     )
 
 Count = Annotated[int, Field(ge=0)]
@@ -85,11 +86,7 @@ class PublicationManifest(BaseModel):
 
 
 def sync_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    sync_publication_directory(path)
 
 
 def write_artifact(staged: Path, folder: Path, name: str) -> PublicationArtifact:
