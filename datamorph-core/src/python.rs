@@ -30,6 +30,7 @@ use crate::numeric_text::{
 };
 use crate::parquet::{self, ParquetPartError};
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
+use crate::projection::{self, Projection, ProjectionError};
 use crate::reference;
 use crate::registry::{self, EntryPointRejection, PinError};
 use crate::temporal::{self, OffsetPolicy, TemporalError};
@@ -114,6 +115,47 @@ fn validate_expression_roles(
         )));
     }
     Ok(())
+}
+
+fn projection_error(py: Python<'_>, error: ProjectionError) -> PyResult<PyErr> {
+    let (message, names) = match error {
+        ProjectionError::MissingColumns(names) => ("missing column(s)", names),
+        ProjectionError::UntouchedCollisions(names) => {
+            ("rename targets collide with untouched columns", names)
+        }
+        error => return Ok(PyValueError::new_err(error.to_string())),
+    };
+    let quoted = PyList::new(py, names)?.repr()?;
+    Ok(PyValueError::new_err(format!(
+        "{message} {}",
+        quoted.to_str()?
+    )))
+}
+
+#[pyfunction]
+fn bind_column_select(
+    py: Python<'_>,
+    schema: Vec<String>,
+    names: Vec<String>,
+) -> PyResult<Vec<(String, String)>> {
+    let fields = schema.iter().map(String::as_str).collect::<Vec<_>>();
+    match Projection::select(&fields, &names) {
+        Ok(projection) => Ok(projection.into_columns().collect()),
+        Err(error) => Err(projection_error(py, error)?),
+    }
+}
+
+#[pyfunction]
+fn bind_column_rename(
+    py: Python<'_>,
+    schema: Vec<String>,
+    mapping: Vec<(String, String)>,
+) -> PyResult<Vec<(String, String)>> {
+    let fields = schema.iter().map(String::as_str).collect::<Vec<_>>();
+    match Projection::rename(&fields, &mapping) {
+        Ok(projection) => Ok(projection.into_columns().collect()),
+        Err(error) => Err(projection_error(py, error)?),
+    }
 }
 
 impl From<DiagnosticConfigError> for PyErr {
@@ -723,6 +765,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_TEXT_RECORD_BYTES", MAX_TEXT_RECORD_BYTES)?;
     module.add("MAX_TEXT_BATCH_BYTES", MAX_TEXT_BATCH_BYTES)?;
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
+    module.add("COLUMN_SELECT_ID", projection::SELECT_ID)?;
+    module.add("COLUMN_RENAME_ID", projection::RENAME_ID)?;
     module.add("INCREMENT_ID", reference::INCREMENT_ID)?;
     module.add("INCREMENT_VALUE_ROLE", reference::INCREMENT_VALUE_ROLE)?;
     module.add(
@@ -751,6 +795,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(first_duplicate_step_id, module)?)?;
     module.add_function(wrap_pyfunction!(validate_plugin_roles, module)?)?;
     module.add_function(wrap_pyfunction!(validate_expression_roles, module)?)?;
+    module.add_function(wrap_pyfunction!(bind_column_select, module)?)?;
+    module.add_function(wrap_pyfunction!(bind_column_rename, module)?)?;
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;
