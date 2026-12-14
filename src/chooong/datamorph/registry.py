@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel
 
+from chooong.datamorph.core.errors import ErrorContext, ErrorOperation
 from chooong.datamorph.core.plugin_api import (
     ExpressionPluginBase,
     PipelinePluginBase,
@@ -140,5 +141,13 @@ class PluginRegistry:
         step = Step.model_validate(step)
         plugin = self.registered_plugins.get(step.plugin)
         if plugin is None:
-            raise StepValidationError(f"{step_label(step.id, step.plugin)}: unknown plugin")
+            raise StepValidationError(
+                f"{step_label(step.id, step.plugin)}: unknown plugin",
+                context=ErrorContext(
+                    ErrorOperation.COMPILE,
+                    step_id=step.id,
+                    plugin_id=step.plugin,
+                    config_path=("plugin",),
+                ),
+            )
         return plugin.resolve_plugin(step)

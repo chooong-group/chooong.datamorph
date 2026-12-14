@@ -96,6 +96,7 @@ from chooong.datamorph.core.plugin_api import (
     ResolvedStep,
     Step,
     StepValidationError,
+    step_error_location,
 )
 from chooong.datamorph.core.reject import (
     BoundIssue,
@@ -637,7 +638,7 @@ class Pipeline:
             raise SchemaError("source must have at least one column")
         for name, dtype in schema.items():
             check_parquet_type(name, dtype)
-        resolved_steps = tuple(self.resolve_plugin(step) for step in self.config.steps)
+        resolved_steps = self.resolve_steps()
         if any(isinstance(step, ResolvedRecords) for step in resolved_steps):
             self.check_stateful_source(frame, budgets)
         names = reserve_names(schema, resolved_steps)
@@ -801,6 +802,13 @@ class Pipeline:
                 raise ValueError("generation sink and manifest filenames must be distinct")
             names.add(name.casefold())
         return Destination(path, config.overwrite)
+
+    def resolve_steps(self) -> tuple[EngineStep, ...]:
+        resolved: list[EngineStep] = []
+        for index, step in enumerate(self.config.steps):
+            with step_error_location(index, step.id, step.plugin):
+                resolved.append(self.resolve_plugin(step))
+        return tuple(resolved)
 
     def resolve_plugin(self, step: Step) -> EngineStep:
         resolved = self.registry.resolve(step)

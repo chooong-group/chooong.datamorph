@@ -69,7 +69,9 @@ of a column read from a Parquet file.
 Catch `DataMorphError` to handle pipeline failures. Its `code` is suitable
 for machine-readable output. `record_index` is zero-based when available,
 and `field` identifies the implicated column. `context` can carry the
-operation, path and plugin identifiers. The primary error message omits
+operation, path and plugin identifiers. `context.config_path` can locate
+an invalid configuration key with a tuple of keys and zero-based indexes.
+The primary error message omits
 record values. Inspect chained causes only in a trusted debugging environment.
 
 | Exception | When it occurs |

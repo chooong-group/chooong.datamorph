@@ -9,6 +9,13 @@ from enum import StrEnum
 from pathlib import Path
 
 from polars.exceptions import ComputeError
+from pydantic import ValidationError
+
+type ConfigPath = tuple[str | int, ...]
+
+
+def first_validation_path(exc: ValidationError) -> ConfigPath:
+    return exc.errors(include_url=False, include_context=False, include_input=False)[0]["loc"]
 
 
 class ErrorOperation(StrEnum):
@@ -31,6 +38,7 @@ class ErrorContext:
     path: Path | None = None
     step_id: str | None = None
     plugin_id: str | None = None
+    config_path: ConfigPath | None = None
 
 
 class DataMorphError(Exception):

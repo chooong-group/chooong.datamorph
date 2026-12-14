@@ -7,8 +7,8 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
 from chooong.datamorph.core.diagnostics import DiagnosticRule
-from chooong.datamorph.core.errors import ConfigurationError
-from chooong.datamorph.core.plugin_api import Step
+from chooong.datamorph.core.errors import ConfigurationError, ErrorContext, ErrorOperation
+from chooong.datamorph.core.plugin_api import Step, StepValidationError
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES, ResourceBudget, limit
 from chooong.datamorph.core.spreadsheet import escape_label
 
@@ -248,13 +248,42 @@ class PipelineConfig(Config):
         try:
             return cls.model_validate_json(data)
         except ValidationError as cause:
-            raise ConfigurationError("invalid pipeline configuration") from cause
+            error = cause.errors(include_url=False, include_input=False)[0]
+            path = error["loc"]
+            nested = error.get("ctx", {}).get("error")
+            failure = ConfigurationError("invalid pipeline configuration")
+            if isinstance(nested, StepValidationError) and nested.context is not None:
+                context = nested.context
+                failure.context = ErrorContext(
+                    ErrorOperation.CONFIGURE,
+                    step_id=context.step_id,
+                    plugin_id=context.plugin_id,
+                    config_path=(*path, *(context.config_path or ())),
+                )
+            else:
+                # The discriminator's branch name is part of Pydantic's location, not the JSON.
+                if path in (("source",), ("sink",)) and error["type"].startswith("union_tag_"):
+                    path = (*path, "format")
+                elif path[:1] in (("source",), ("sink",)) and any(
+                    path[1:2] == (format_,) for format_ in Format
+                ):
+                    path = (path[0], *path[2:])
+                failure.context = ErrorContext(ErrorOperation.CONFIGURE, config_path=path)
+            raise failure from cause
 
     @model_validator(mode="after")
     def unique_steps(self) -> Self:
         seen: set[str] = set()
-        for step in self.steps:
+        for index, step in enumerate(self.steps):
             if step.id in seen:
-                raise ValueError(f"duplicate step ID {step.id!r}")
+                raise StepValidationError(
+                    f"duplicate step ID {step.id!r}",
+                    context=ErrorContext(
+                        ErrorOperation.CONFIGURE,
+                        step_id=step.id,
+                        plugin_id=step.plugin,
+                        config_path=("steps", index, "id"),
+                    ),
+                )
             seen.add(step.id)
         return self

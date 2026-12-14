@@ -20,7 +20,9 @@ The [VIN quickstart](docs/quickstart.md) checks two sample records with the
 US check-digit profile, writes an NDJSON result and explains the rejection.
 All bundled integrations are available through the standard registry.
 Run `datamorph validate pipeline.json` before `datamorph run pipeline.json`
-to check the configured source and output schemas.
+to check the configured source and output schemas. On Linux, the
+[CLI's host options](docs/cli.md#host-options) can restrict pipeline file paths.
+Run only [trusted configurations](SECURITY.md#trust-model).
 Plugins with the Python batch backend require
 [`execution.allow_python_batch`](docs/using-plugins.md#enable-python-batch-execution).
 

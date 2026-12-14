@@ -17,8 +17,11 @@ from typing import Final, Never
 from chooong.datamorph import (
     ConfigurationError,
     DataMorphError,
+    ErrorContext,
     ErrorOperation,
+    FileSystemPolicy,
     PartialPublicationError,
+    PathPolicyError,
     Pipeline,
     PipelineAbort,
     PipelineConfig,
@@ -29,7 +32,7 @@ from chooong.datamorph import (
     cleanup_workspaces,
     recover_publication,
 )
-from chooong.datamorph.core.errors import file_errors
+from chooong.datamorph.core.errors import ConfigPath, file_errors
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES
 from chooong.datamorph.plugins import PluginDistribution, PluginRegistry
 from chooong.datamorph_specialized.edifact_directory import DirectoryError, load_directory
@@ -60,6 +63,7 @@ class Failure:
     plugin_id: str | None = None
     path: Path | None = None
     published_output: Path | None = None
+    config_path: ConfigPath | None = None
 
 
 class UsageError(ValueError):
@@ -81,6 +85,9 @@ class Arguments(argparse.Namespace):
     edifact_version: str
     allow_plugin: list[str]
     trust_distribution: list[str]
+    source_root: list[Path]
+    output_root: list[Path]
+    scratch_root: list[Path]
     plugin_id: str
     parent: Path
     min_age_seconds: int
@@ -135,8 +142,23 @@ def _registry(args: Arguments) -> PluginRegistry:
 
 
 def _pipeline(args: Arguments) -> Pipeline:
+    filesystem = None
+    if args.source_root or args.output_root or args.scratch_root:
+        with file_errors(ErrorOperation.CONFIGURE):
+            try:
+                filesystem = FileSystemPolicy(
+                    tuple(args.source_root), tuple(args.output_root), tuple(args.scratch_root)
+                )
+            except PathPolicyError as exc:
+                exc.context = ErrorContext(ErrorOperation.CONFIGURE)
+                raise
     config = PipelineConfig.from_json(_read_file(args.config, MAX_CONFIG_BYTES))
-    return Pipeline(config, _registry(args), diagnostic_key=_read_key(args.diagnostic_key_file))
+    return Pipeline(
+        config,
+        _registry(args),
+        filesystem=filesystem,
+        diagnostic_key=_read_key(args.diagnostic_key_file),
+    )
 
 
 def _run(args: Arguments) -> object:
@@ -229,6 +251,9 @@ def _parser() -> Parser:
         command = commands.add_parser(name)
         command.add_argument("config", type=Path)
         command.add_argument("--diagnostic-key-file", type=Path)
+        command.add_argument("--source-root", type=Path, action="append", default=[])
+        command.add_argument("--output-root", type=Path, action="append", default=[])
+        command.add_argument("--scratch-root", type=Path, action="append", default=[])
         _plugin_options(command)
         command.set_defaults(handler=handler)
     plugins = commands.add_parser("plugins").add_subparsers(required=True)
@@ -276,6 +301,7 @@ def _failure(exc: DataMorphError, status: Exit) -> Failure:
         context.plugin_id if context is not None else None,
         context.path if context is not None else None,
         exc.output_file if isinstance(exc, PartialPublicationError) else None,
+        context.config_path if context is not None else None,
     )
 
 

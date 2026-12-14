@@ -39,7 +39,9 @@ def test_json_config_preserves_validation_cause_without_reflecting_input() -> No
         PipelineConfig.from_json('{"schema_version":"private text"}')
     failure = error.value
     assert failure.code == "CONFIGURATION_ERROR"
-    assert failure.context == ErrorContext(ErrorOperation.CONFIGURE)
+    assert failure.context == ErrorContext(
+        ErrorOperation.CONFIGURE, config_path=("schema_version",)
+    )
     assert "private text" not in str(failure)
     assert isinstance(failure.__cause__, ValidationError)
 

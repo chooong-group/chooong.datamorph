@@ -29,6 +29,15 @@ as Python.
 
 ## Host options
 
+- On Linux, restrict pipeline paths with `--source-root DIR`,
+  `--output-root DIR` and `--scratch-root DIR` on `run`, `validate` or
+  `explain`. Supply all three options to enable the policy. Repeat an option
+  to allow several roots for that category. Roots must be existing absolute
+  directories controlled by the service account or root. The output roots
+  also cover diagnostic sinks and publication manifests. Without an explicit
+  `execution.scratch_directory`, intermediate work stays beside the output.
+  See the [filesystem policy](pipelines.md#restricted-paths-and-scratch-files)
+  and the [trust model](https://github.com/chooong-group/chooong.datamorph/blob/main/SECURITY.md#trust-model).
 - Use `--diagnostic-key-file PATH` on pipeline commands for diagnostic HMAC.
   Use `--pseudonymization-key-file PATH` for the `privacy.pseudonymize` plugin.
   The files contain 32–4,096 raw bytes, with no newline stripping. Restrict
@@ -56,6 +65,12 @@ hosting environment. [Publication and resource budgets](pipelines.md#target-publ
 Successful commands write one JSON object to stdout. Failed commands
 write `{"error": {...}}` to stderr. The error object has a stable `code`
 and includes available operation, record, field, step and artifact context.
+For configuration errors, `config_path` can identify the first failing
+location as an array of keys and zero-based indexes, for example
+`["steps", 0, "params", "dtype"]`. An empty array refers to the document
+root and `null` means no location is available. `step_id` and `plugin_id`
+identify the affected step where available. The error omits record and
+parameter values.
 `--help` prints command syntax.
 
 | Status | Meaning |
