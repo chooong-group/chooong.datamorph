@@ -2,6 +2,7 @@
 
 pub mod calendar;
 pub mod config;
+pub mod diagnostics;
 pub mod parquet;
 pub mod text;
 

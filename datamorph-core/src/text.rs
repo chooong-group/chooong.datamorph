@@ -15,7 +15,7 @@ use polars_arrow::array::{
 };
 use polars_arrow::datatypes::{ArrowDataType, Field};
 
-use crate::config::CsvDialect;
+use crate::config::{CsvDialect, TextSchema};
 
 #[derive(Clone, Copy)]
 pub enum ColumnType {
@@ -235,14 +235,15 @@ impl FlatTextReader {
     /// Open a trusted source path. Column names and dialect come from the compiled source schema.
     pub fn open(
         path: &Path,
-        schema: Vec<(String, ColumnType)>,
+        schema: TextSchema<ColumnType>,
         limit: usize,
         format: Format,
     ) -> Result<Self, FlatTextError> {
-        if schema.is_empty() || limit == 0 || limit > 8 * 1024 * 1024 {
+        if limit == 0 || limit > 8 * 1024 * 1024 {
             return Err(FlatTextError::InvalidSchemaOrRecordLimit);
         }
         let columns = schema
+            .into_columns()
             .into_iter()
             .map(|(name, kind)| {
                 let key = format!("\"{name}\"");

@@ -1,6 +1,64 @@
 //! Configuration values shared by native readers and the Python API.
 
+use std::collections::HashSet;
 use std::fmt;
+
+pub(crate) fn first_duplicate<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<usize> {
+    let mut seen = HashSet::new();
+    names.position(|name| !seen.insert(name))
+}
+
+/// Ordered, nonempty named columns for a text source.
+pub struct TextSchema<Dtype>(Vec<(String, Dtype)>);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextSchemaError {
+    Empty,
+    EmptyName,
+    DuplicateName,
+}
+
+impl fmt::Display for TextSchemaError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Empty => "the text schema must contain at least one column",
+            Self::EmptyName => "the text schema contains an empty column name",
+            Self::DuplicateName => "the text schema contains duplicate column names",
+        })
+    }
+}
+
+impl std::error::Error for TextSchemaError {}
+
+impl<Dtype> TextSchema<Dtype> {
+    pub fn new(columns: Vec<(String, Dtype)>) -> Result<Self, TextSchemaError> {
+        validate_text_columns(columns.iter().map(|(name, _)| name.as_str()))?;
+        Ok(Self(columns))
+    }
+
+    pub fn into_columns(self) -> Vec<(String, Dtype)> {
+        self.0
+    }
+}
+
+pub fn validate_text_columns<'a>(
+    names: impl Iterator<Item = &'a str>,
+) -> Result<(), TextSchemaError> {
+    let mut names = names.peekable();
+    if names.peek().is_none() {
+        return Err(TextSchemaError::Empty);
+    }
+    let mut seen = HashSet::new();
+    for name in names {
+        if name.is_empty() {
+            return Err(TextSchemaError::EmptyName);
+        }
+        if !seen.insert(name) {
+            return Err(TextSchemaError::DuplicateName);
+        }
+    }
+    Ok(())
+}
 
 /// The delimiter and null marker for a CSV source or sink.
 pub struct CsvDialect {
@@ -68,6 +126,19 @@ impl CsvDialect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_schema_preserves_column_order_and_rejects_duplicate_names() {
+        let columns = vec![("β".into(), 1), ("A".into(), 2), ("a".into(), 3)];
+        assert_eq!(
+            TextSchema::new(columns.clone()).unwrap().into_columns(),
+            columns
+        );
+        assert_eq!(
+            TextSchema::new(vec![("β".into(), 1), ("β".into(), 2)]).err(),
+            Some(TextSchemaError::DuplicateName)
+        );
+    }
 
     #[test]
     fn csv_dialect_preserves_unicode_markers_and_rejects_reserved_characters() {

@@ -11,7 +11,11 @@ from chooong.datamorph.core.errors import ConfigurationError, ErrorContext, Erro
 from chooong.datamorph.core.plugin_api import Step, StepValidationError
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES, ResourceBudget, limit
 from chooong.datamorph.core.spreadsheet import escape_label
-from chooong.datamorph.rust import validate_csv_dialect
+from chooong.datamorph.rust import (
+    validate_csv_dialect,
+    validate_error_handling,
+    validate_text_columns,
+)
 
 
 def local_path(value: object) -> str:
@@ -97,8 +101,7 @@ class TextSource(SourceChecks):
 
     @model_validator(mode="after")
     def unique_columns(self) -> Self:
-        if len({column.name for column in self.columns}) != len(self.columns):
-            raise ValueError("the text schema contains duplicate column names")
+        validate_text_columns([column.name for column in self.columns])
         return self
 
 
@@ -191,12 +194,12 @@ class ErrorHandling(Config):
 
     @model_validator(mode="after")
     def reject_options(self) -> Self:
-        if self.action is Action.ABORT and (self.include_raw_value or self.sink is not None):
-            raise ValueError("the error sink and raw values require action 'reject_row'")
-        if self.raw_value_rules and self.sink is None:
-            raise ValueError("diagnostic value policies require an error sink")
-        if len({rule.field for rule in self.raw_value_rules}) != len(self.raw_value_rules):
-            raise ValueError("diagnostic value policies must have distinct fields")
+        validate_error_handling(
+            self.action,
+            self.include_raw_value,
+            self.sink is not None,
+            [rule.field for rule in self.raw_value_rules],
+        )
         return self
 
 

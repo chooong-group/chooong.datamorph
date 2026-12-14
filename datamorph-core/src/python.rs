@@ -12,7 +12,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
 use crate::calendar::{self, PersianYearError};
-use crate::config::{CsvDialect, CsvDialectError};
+use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
+use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::parquet::{self, ParquetPartError};
 use crate::text::{self, ColumnType, FlatTextError, Format};
 
@@ -33,6 +34,49 @@ impl From<CsvDialectError> for PyErr {
 #[pyfunction]
 fn validate_csv_dialect(delimiter: char, null_marker: &str) -> PyResult<()> {
     CsvDialect::validate(delimiter, null_marker).map_err(Into::into)
+}
+
+impl From<TextSchemaError> for PyErr {
+    fn from(error: TextSchemaError) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn validate_text_columns(names: Vec<String>) -> PyResult<()> {
+    config::validate_text_columns(names.iter().map(String::as_str)).map_err(Into::into)
+}
+
+impl From<DiagnosticConfigError> for PyErr {
+    fn from(error: DiagnosticConfigError) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (action, domain))]
+fn validate_diagnostic_domain(action: &str, domain: Option<&str>) -> PyResult<()> {
+    action
+        .parse::<DiagnosticAction>()?
+        .validate_domain(domain)
+        .map_err(Into::into)
+}
+
+#[pyfunction]
+fn validate_error_handling(
+    action: &str,
+    include_raw_value: bool,
+    has_sink: bool,
+    fields: Vec<String>,
+) -> PyResult<()> {
+    action
+        .parse::<ErrorAction>()?
+        .validate_diagnostics(
+            include_raw_value,
+            has_sink,
+            fields.iter().map(String::as_str),
+        )
+        .map_err(Into::into)
 }
 
 #[pyclass(module = "chooong.datamorph.rust")]
@@ -127,7 +171,10 @@ impl FlatTextReader {
             None => Format::Ndjson,
         };
         Ok(Self(text::FlatTextReader::open(
-            &path, schema, limit, format,
+            &path,
+            TextSchema::new(schema)?,
+            limit,
+            format,
         )?))
     }
 
@@ -147,6 +194,9 @@ impl FlatTextReader {
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<FlatTextReader>()
 }
