@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Final
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from chooong.datamorph.core.errors import ResourceLimitError
 from chooong.datamorph.rust import MAX_CONFIG_BYTES as MAX_CONFIG_BYTES
+from chooong.datamorph.rust import MAX_JSON_DEPTH as MAX_JSON_DEPTH
+from chooong.datamorph.rust import MAX_JSON_NODES as MAX_JSON_NODES
 from chooong.datamorph.rust import MAX_TEXT_BATCH_BYTES as MAX_TEXT_BATCH_BYTES
 from chooong.datamorph.rust import MAX_TEXT_RECORD_BYTES as MAX_TEXT_RECORD_BYTES
-
-MAX_JSON_DEPTH: Final = 64
-MAX_JSON_NODES: Final = 1_000_000
 
 type Positive = Annotated[int, Field(gt=0)]
 

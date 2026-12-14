@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
+from sys import maxsize
 from types import MappingProxyType
 from typing import Final
 
@@ -24,6 +25,7 @@ from chooong.datamorph.rust import LAST_SECOND as LAST_SECOND
 from chooong.datamorph.rust import (
     TIME_UNITS,
     integer_bounds,
+    json_structure_fits,
     normalize_fixed_point,
     parse_base64,
     parse_csv_boolean,
@@ -257,21 +259,12 @@ class Column:
 
 
 def check_json_structure(value: object, max_depth: int, max_nodes: int) -> None:
-    stack = [iter((value,))]
-    nodes = 0
-    while stack:
-        for item in stack[-1]:
-            nodes += 1
-            if nodes > max_nodes or len(stack) > max_depth + 1:
-                raise ResourceLimitError("JSON structure exceeds its depth or node budget")
-            if isinstance(item, dict):
-                stack.append(iter(item.values()))
-                break
-            if isinstance(item, list):
-                stack.append(iter(item))
-                break
-        else:
-            stack.pop()
+    if (
+        max_depth < 0
+        or max_nodes < 1
+        or not json_structure_fits(value, min(max_depth, maxsize), min(max_nodes, maxsize))
+    ):
+        raise ResourceLimitError("JSON structure exceeds its depth or node budget")
 
 
 def valid_name(name: str) -> None:

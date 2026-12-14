@@ -1084,9 +1084,16 @@ def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) ->
     assert [(event["record_index"], event["field"]) for event in read_json(error)] == [(64, "id")]
 
 
-def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("unused", "budget", "limit"), [("0", "max_json_nodes", 3), ("[]", "max_json_depth", 1)]
+)
+def test_ndjson_structure_budget_applies_before_ignoring_unknown_fields(
+    tmp_path: Path, unused: str, budget: str, limit: int
+) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "output.ndjson"
-    source.write_text('{"value":"ok","unused":0}\n{"value":"ok","unused":[0]}\n', encoding="utf-8")
+    source.write_text(
+        '{"value":"ok","unused":' + unused + '}\n{"value":"ok","unused":[0]}\n', encoding="utf-8"
+    )
     config = PipelineConfig.model_validate(
         {
             "schema_version": 1,
@@ -1098,7 +1105,7 @@ def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Pat
             },
             "sink": {"format": "ndjson", "path": output},
             "steps": [],
-            "execution": {"budgets": {"max_json_nodes": 3}},
+            "execution": {"budgets": {budget: limit}},
         }
     )
     with pytest.raises(SourceRecordError, match="depth or node budget") as error:
@@ -1106,6 +1113,29 @@ def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Pat
     assert error.value.code is SourceErrorCode.RESOURCE_LIMIT
     assert error.value.record_index == 1
     assert not output.exists()
+
+
+def test_plugin_parameter_budget_counts_root_and_parameter_values(tmp_path: Path) -> None:
+    source, output = tmp_path / "input", tmp_path / "output"
+    source.write_text('{"value":"7"}\n', encoding="utf-8")
+    raw: dict[str, object] = {
+        "schema_version": 1,
+        "source": {
+            "format": "ndjson",
+            "path": source,
+            "schema": output_schema(("value",), ("String",)),
+        },
+        "sink": {"format": "ndjson", "path": output},
+        "steps": [CAST],
+        "execution": {"budgets": {"max_parameter_items": 2}},
+    }
+    with pytest.raises(ResourceLimitError, match="plugin parameters exceed"):
+        Pipeline(PipelineConfig.model_validate(raw)).compile()
+    assert not output.exists()
+
+    raw["execution"] = {"budgets": {"max_parameter_items": 3, "max_json_depth": 10**30}}
+    Pipeline(PipelineConfig.model_validate(raw)).compile().run()
+    assert read_json(output) == [{"value": 7}]
 
 
 @pytest.mark.parametrize(

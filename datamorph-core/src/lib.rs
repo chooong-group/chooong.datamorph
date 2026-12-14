@@ -9,6 +9,7 @@ pub mod diagnostics;
 pub mod dtypes;
 pub mod file_digest;
 pub mod filesystem;
+pub mod json_structure;
 pub mod ndjson;
 pub mod numeric_text;
 pub mod parquet;

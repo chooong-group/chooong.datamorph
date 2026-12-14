@@ -14,7 +14,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyNotImplementedError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyCapsule, PyInt, PyList, PyString};
+use pyo3::types::{PyBytes, PyCapsule, PyDict, PyInt, PyIterator, PyList, PyString};
 
 use crate::calendar::{self, PersianYearError};
 use crate::cgroup::{self, CgroupError, Controller};
@@ -27,6 +27,7 @@ use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
 use crate::filesystem::{self, CommitMode};
+use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES};
 use crate::ndjson::{NdjsonError, NdjsonLines};
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
@@ -80,6 +81,47 @@ impl From<TextSchemaError> for PyErr {
 #[pyfunction]
 fn validate_text_columns(names: Vec<String>) -> PyResult<()> {
     config::validate_text_columns(names.iter().map(String::as_str)).map_err(Into::into)
+}
+
+fn json_children<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyIterator>>> {
+    let py = value.py();
+    if value.is_instance(&py.get_type::<PyDict>())? {
+        return value
+            .call_method0(pyo3::intern!(py, "values"))?
+            .try_iter()
+            .map(Some);
+    }
+    if value.is_instance(&py.get_type::<PyList>())? {
+        return value.try_iter().map(Some);
+    }
+    Ok(None)
+}
+
+#[pyfunction]
+fn json_structure_fits(
+    value: &Bound<'_, PyAny>,
+    max_depth: usize,
+    max_nodes: usize,
+) -> PyResult<bool> {
+    let mut budget = JsonStructureBudget::new(max_depth, max_nodes);
+    if !budget.visit(0) {
+        return Ok(false);
+    }
+    let mut stack: Vec<_> = json_children(value)?.into_iter().collect();
+    while let Some(children) = stack.last_mut() {
+        let Some(child) = children.next() else {
+            stack.pop();
+            continue;
+        };
+        let child = child?;
+        if !budget.visit(stack.len()) {
+            return Ok(false);
+        }
+        if let Some(children) = json_children(&child)? {
+            stack.push(children);
+        }
+    }
+    Ok(true)
 }
 
 #[pyfunction]
@@ -1148,6 +1190,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
     module.add("PIPELINE_SCHEMA_VERSION", PIPELINE_SCHEMA_VERSION)?;
     module.add("MAX_CONFIG_BYTES", MAX_CONFIG_BYTES)?;
+    module.add("MAX_JSON_DEPTH", MAX_JSON_DEPTH)?;
+    module.add("MAX_JSON_NODES", MAX_JSON_NODES)?;
     module.add("MAX_TEXT_RECORD_BYTES", MAX_TEXT_RECORD_BYTES)?;
     module.add("MAX_TEXT_BATCH_BYTES", MAX_TEXT_BATCH_BYTES)?;
     module.add("FLAT_TEXT_DTYPES", ColumnType::ALL.map(ColumnType::as_str))?;
@@ -1181,6 +1225,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(json_structure_fits, module)?)?;
     module.add_function(wrap_pyfunction!(validate_local_path, module)?)?;
     module.add_function(wrap_pyfunction!(validate_artifact_name, module)?)?;
     module.add_function(wrap_pyfunction!(first_duplicate_step_id, module)?)?;
