@@ -24,6 +24,7 @@ if os.name == "posix":
         RecoveryDirectory,
         prepare_generation_artifact,
         sync_publication_directory,
+        write_publication_manifest,
     )
 
 Count = Annotated[int, Field(ge=0)]
@@ -97,11 +98,7 @@ def write_artifact(staged: Path, folder: Path, name: str) -> PublicationArtifact
 
 
 def write_manifest(path: Path, manifest: PublicationManifest) -> None:
-    with path.open("x", encoding="utf-8", newline="\n") as file:
-        os.fchmod(file.fileno(), 0o600)
-        file.write(manifest.model_dump_json() + "\n")
-        file.flush()
-        os.fsync(file.fileno())
+    write_publication_manifest(path, manifest.model_dump_json().encode("utf-8"))
 
 
 def verify_artifact(parent: RecoveryDirectory, artifact: PublicationArtifact) -> None:

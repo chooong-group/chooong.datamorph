@@ -20,6 +20,7 @@ from chooong.datamorph.core.errors import (
     SourceError,
     file_errors,
 )
+from chooong.datamorph.rust import commit_staged_file
 
 
 class PathPolicyError(SecurityError):
@@ -192,11 +193,8 @@ class Destination:
                 os.fsync(file.fileno())
         else:
             set_publication_permissions(staged, current, self.path)
-        if not self.overwrite or expected is None:
-            # A free name always uses no-clobber, even if overwrite was enabled.
-            os.link(staged, self.path)
-        else:
-            staged.replace(self.path)
+        # A free name always uses no-clobber, even if overwrite was enabled.
+        commit_staged_file(staged, self.path, replace=self.overwrite and expected is not None)
 
 
 @dataclass(frozen=True, slots=True)

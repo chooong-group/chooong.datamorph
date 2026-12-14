@@ -25,6 +25,7 @@ use crate::csv::{CsvEncoding, CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
+use crate::filesystem::{self, CommitMode};
 use crate::ndjson::{NdjsonError, NdjsonLines};
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
@@ -549,6 +550,47 @@ fn file_sha256(py: Python<'_>, path: PathBuf) -> PyResult<String> {
     })
 }
 
+#[pyfunction]
+fn commit_staged_file(
+    py: Python<'_>,
+    staged: PathBuf,
+    destination: PathBuf,
+    replace: bool,
+) -> PyResult<()> {
+    let mode = if replace {
+        CommitMode::Replace
+    } else {
+        CommitMode::NoClobber
+    };
+    match py.detach(|| filesystem::commit_file(&staged, &destination, mode)) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let Some(number) = error.raw_os_error() else {
+                return Err(error.into());
+            };
+            let staged = staged.into_os_string();
+            let destination = destination.into_os_string();
+            let description = error.to_string();
+            #[cfg(windows)]
+            return Err(PyOSError::new_err((
+                0,
+                description,
+                staged,
+                number,
+                destination,
+            )));
+            #[cfg(not(windows))]
+            Err(PyOSError::new_err((
+                number,
+                description,
+                staged,
+                None::<i32>,
+                destination,
+            )))
+        }
+    }
+}
+
 #[cfg(unix)]
 create_exception!(rust, InvalidPublicationFile, PyValueError);
 
@@ -648,6 +690,13 @@ impl PyPublicationLock {
 #[pyfunction]
 fn sync_publication_directory(py: Python<'_>, path: PathBuf) -> PyResult<()> {
     py.detach(|| publication::sync_directory(&path))
+        .map_err(Into::into)
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn write_publication_manifest(py: Python<'_>, path: PathBuf, json: &[u8]) -> PyResult<()> {
+    py.detach(|| publication::write_manifest(&path, json))
         .map_err(Into::into)
 }
 
@@ -989,6 +1038,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(read_configuration_file, module)?)?;
     module.add_function(wrap_pyfunction!(file_sha256, module)?)?;
+    module.add_function(wrap_pyfunction!(commit_staged_file, module)?)?;
     #[cfg(unix)]
     {
         module.add_class::<PyRecoveryDirectory>()?;
@@ -999,6 +1049,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
         )?;
         module.add_function(wrap_pyfunction!(prepare_generation_artifact, module)?)?;
         module.add_function(wrap_pyfunction!(sync_publication_directory, module)?)?;
+        module.add_function(wrap_pyfunction!(write_publication_manifest, module)?)?;
     }
     module.add_function(wrap_pyfunction!(parse_distribution_pins, module)?)?;
     module.add(

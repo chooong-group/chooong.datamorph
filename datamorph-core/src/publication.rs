@@ -3,7 +3,7 @@
 use std::ffi::{CString, OsStr};
 use std::fmt;
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -79,6 +79,23 @@ fn open_directory(path: &Path) -> Result<File, PublicationReadError> {
 
 pub fn sync_directory(path: &Path) -> Result<(), PublicationReadError> {
     Ok(open_directory(path)?.sync_all()?)
+}
+
+/// Create a private manifest in the staging directory and flush its complete contents.
+pub fn write_manifest(path: &Path, json: &[u8]) -> Result<(), PublicationReadError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|error| PublicationReadError::Open {
+            path: path.to_path_buf(),
+            error,
+        })?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.write_all(json)?;
+    file.write_all(b"\n")?;
+    Ok(file.sync_all()?)
 }
 
 /// Hold an exclusive lock on the directory identity until the descriptor is dropped.

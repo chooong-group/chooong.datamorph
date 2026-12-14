@@ -40,6 +40,7 @@ from chooong.datamorph.plugins import (
     PluginRegistry,
     StepValidationError,
 )
+from chooong.datamorph.rust import commit_staged_file
 
 if sys.platform == "win32":
     from multiprocessing.connection import PipeConnection as Pipe
@@ -414,17 +415,17 @@ def test_second_publication_race_keeps_both_actual_artifacts(
     )
     input(source, [0, 1])
     plan = build_pipeline(source, output, error).compile()
-    link = os.link
 
-    def commit(staged: Path, target: Path) -> None:
+    def commit(staged: Path, target: Path, replace: bool) -> None:
         if target == output:
             # Both private writers have closed when the first link starts.
             events = next(tmp_path.glob(".datamorph-*/errors.parquet"))
             assert len(keys(read_events(events))) == 2
             error.write_bytes(b"racing writer")
-        link(staged, target)
+        assert not replace
+        commit_staged_file(staged, target, replace)
 
-    monkeypatch.setattr(os, "link", commit)
+    monkeypatch.setattr(filesystem, "commit_staged_file", commit)
     with pytest.raises(PartialPublicationError) as exc:
         plan.run()
     assert exc.value.output_file == output
@@ -544,15 +545,13 @@ def test_free_case_variant_targets_follow_directory_semantics(
 
 
 def publish_child(source: Path, output: Path, channel: Pipe, *, hold: bool) -> None:
-    # These hooks fire around the real platform lock. Path.replace is only
-    # entered after the lock and version check have succeeded.
-    replace = Path.replace
-
-    def pause_replace(staged: Path, target: Path) -> Path:
+    # The atomic commit is reached after the real lock and version check.
+    def pause_replace(staged: Path, target: Path, replace: bool) -> None:
+        assert replace
         channel.send("acquired")
         if not channel.poll(20) or channel.recv() != "publish":
             raise RuntimeError("parent did not permit publication")
-        return replace(staged, target)
+        commit_staged_file(staged, target, replace)
 
     @contextmanager
     def competing_lock(directory: Path) -> Iterator[None]:
@@ -561,7 +560,7 @@ def publish_child(source: Path, output: Path, channel: Pipe, *, hold: bool) -> N
             yield
 
     hook = (
-        patch.object(Path, "replace", pause_replace)
+        patch.object(filesystem, "commit_staged_file", pause_replace)
         if hold
         else patch.object(filesystem, "publication_lock", competing_lock)
     )
