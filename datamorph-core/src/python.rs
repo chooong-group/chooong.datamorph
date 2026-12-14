@@ -533,6 +533,24 @@ impl NdjsonRecordReader {
     }
 }
 
+#[pyclass(module = "chooong.datamorph.rust")]
+struct NdjsonOutputBudget(crate::ndjson::NdjsonOutputBudget);
+
+#[pymethods]
+impl NdjsonOutputBudget {
+    #[new]
+    fn new(limit: usize) -> Self {
+        Self(crate::ndjson::NdjsonOutputBudget::new(limit))
+    }
+
+    fn validate(&mut self, data: &[u8]) -> Option<(u64, String)> {
+        self.0
+            .validate(data)
+            .err()
+            .map(|error| (error.record_index, error.to_string()))
+    }
+}
+
 impl From<FlatTextError> for PyErr {
     fn from(error: FlatTextError) -> Self {
         match error {
@@ -635,6 +653,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ParquetParts>()?;
     module.add_class::<CsvRecordReader>()?;
     module.add_class::<NdjsonRecordReader>()?;
+    module.add_class::<NdjsonOutputBudget>()?;
     module.add(
         "TextInvalidEncoding",
         module.py().get_type::<TextInvalidEncoding>(),

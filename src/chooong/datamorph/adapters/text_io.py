@@ -65,6 +65,7 @@ from chooong.datamorph.core.spreadsheet import escape_label, escape_text
 from chooong.datamorph.rust import (
     CsvRecordReader,
     FlatTextReader,
+    NdjsonOutputBudget,
     NdjsonRecordReader,
     TextInvalidEncoding,
     TextRecordLimit,
@@ -649,9 +650,7 @@ class NdjsonOutput(BufferedIOBase):
 
     def __init__(self, file: BinaryIO, limit: int) -> None:
         self.file = file
-        self.limit = limit
-        self.size = 0
-        self.record = 1
+        self.budget = NdjsonOutputBudget(limit)
         self.failure: OutputLimitError | None = None
 
     def writable(self) -> bool:
@@ -659,30 +658,12 @@ class NdjsonOutput(BufferedIOBase):
 
     def write(self, b: Buffer, /) -> int:
         data = bytes(b)
-        if self.size + len(data) <= self.limit:
-            # Every complete record fits when the entire chunk and carried bytes fit.
-            end = data.rfind(b"\n")
-            self.record += data.count(b"\n")
-            self.size = len(data) - end - 1 if end >= 0 else self.size + len(data)
-            return self.file.write(data)
-        start = 0
-        while (end := data.find(b"\n", start)) != -1:
-            self.add(end + 1 - start)
-            self.record += 1
-            self.size = 0
-            start = end + 1
-        self.add(len(data) - start)
-        return self.file.write(data)
-
-    def add(self, size: int) -> None:
-        self.size += size
-        if self.size > self.limit:
-            self.failure = OutputLimitError(
-                f"NDJSON output record {self.record}: serialized size exceeds the limit of "
-                f"{self.limit} bytes",
-                self.record - 1,
-            )
+        failure = self.budget.validate(data)
+        if failure is not None:
+            record_index, message = failure
+            self.failure = OutputLimitError(message, record_index)
             raise self.failure
+        return self.file.write(data)
 
     def write_batch(self, values: pl.DataFrame) -> None:
         try:

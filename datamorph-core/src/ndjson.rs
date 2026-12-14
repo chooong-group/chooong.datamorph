@@ -86,6 +86,63 @@ pub(crate) fn read_bounded_line(
     std::io::Read::take(input, (limit as u64).saturating_add(1)).read_until(b'\n', buffer)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct NdjsonOutputLimit {
+    pub record_index: u64,
+    pub limit: usize,
+}
+
+impl fmt::Display for NdjsonOutputLimit {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "NDJSON output record {}: serialized size exceeds the limit of {} bytes",
+            self.record_index + 1,
+            self.limit,
+        )
+    }
+}
+
+impl std::error::Error for NdjsonOutputLimit {}
+
+/// Check the encoder's actual bytes before writing a chunk to the staged sink.
+pub struct NdjsonOutputBudget {
+    limit: usize,
+    bytes: usize,
+    record_index: u64,
+}
+
+impl NdjsonOutputBudget {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            bytes: 0,
+            record_index: 0,
+        }
+    }
+
+    pub fn validate(&mut self, data: &[u8]) -> Result<(), NdjsonOutputLimit> {
+        let mut bytes = self.bytes;
+        let mut record_index = self.record_index;
+        for line in data.split_inclusive(|byte| *byte == b'\n') {
+            if line.len() > self.limit - bytes {
+                return Err(NdjsonOutputLimit {
+                    record_index,
+                    limit: self.limit,
+                });
+            }
+            bytes += line.len();
+            if line.ends_with(b"\n") {
+                record_index += 1;
+                bytes = 0;
+            }
+        }
+        self.bytes = bytes;
+        self.record_index = record_index;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,5 +161,18 @@ mod tests {
         assert!(matches!(reader.read(), Err(NdjsonError::InvalidUtf8)));
         let mut reader = NdjsonLines::new(source.as_slice(), true, 6);
         assert!(matches!(reader.read(), Err(NdjsonError::RecordLimit(6))));
+    }
+
+    #[test]
+    fn output_budget_counts_the_terminator_across_chunks() {
+        let mut budget = NdjsonOutputBudget::new(4);
+        budget.validate(b"{}\n[").unwrap();
+        let failure = NdjsonOutputLimit {
+            record_index: 1,
+            limit: 4,
+        };
+        assert_eq!(budget.validate(b"12]\n"), Err(failure));
+        budget.validate(b"1]\n").unwrap();
+        budget.validate(b"null").unwrap();
     }
 }
