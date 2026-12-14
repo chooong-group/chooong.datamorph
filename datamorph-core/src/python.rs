@@ -1,5 +1,6 @@
 //! CPython bindings for the native DataMorph components.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
@@ -9,12 +10,13 @@ use polars_arrow::datatypes::Field;
 use polars_arrow::ffi::export_iterator;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyCapsule;
+use pyo3::types::{PyCapsule, PyString};
 
 use crate::calendar::{self, PersianYearError};
 use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::parquet::{self, ParquetPartError};
+use crate::registry::{self, EntryPointRejection, PinError};
 use crate::text::{self, ColumnType, FlatTextError, Format};
 
 #[pyfunction]
@@ -77,6 +79,54 @@ fn validate_error_handling(
             fields.iter().map(String::as_str),
         )
         .map_err(Into::into)
+}
+
+#[pyclass(module = "chooong.datamorph.rust")]
+struct EntryPointAdmission(registry::EntryPointAdmission);
+
+impl From<PinError> for PyErr {
+    fn from(error: PinError) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pymethods]
+impl EntryPointAdmission {
+    #[new]
+    fn new(occupied: HashSet<String>, pins: Vec<(String, Option<String>)>) -> PyResult<Self> {
+        Ok(Self(registry::EntryPointAdmission::new(occupied, pins)?))
+    }
+
+    fn trusted_name(&self, name: &Bound<'_, PyString>) -> PyResult<Option<String>> {
+        let name = name
+            .to_str()
+            .map_err(|_| PinError::InvalidDistributionName)?;
+        self.0.trusted_name(name).map_err(Into::into)
+    }
+
+    #[pyo3(signature = (id, normalized_name, version))]
+    fn approve(
+        &mut self,
+        id: &Bound<'_, PyString>,
+        normalized_name: &Bound<'_, PyString>,
+        version: Option<&str>,
+    ) -> PyResult<String> {
+        match self
+            .0
+            .approve(id.to_str()?, normalized_name.to_str()?, version)
+        {
+            Ok(version) => Ok(version.to_owned()),
+            Err(EntryPointRejection::UnapprovedVersion) => Err(PyValueError::new_err(format!(
+                "plugin {}: installed version of {} is not approved",
+                id.repr()?.to_str()?,
+                normalized_name.repr()?.to_str()?,
+            ))),
+            Err(EntryPointRejection::DuplicateId) => Err(PyValueError::new_err(format!(
+                "plugin {}: duplicate registered ID",
+                id.repr()?.to_str()?,
+            ))),
+        }
+    }
 }
 
 #[pyclass(module = "chooong.datamorph.rust")]
@@ -197,6 +247,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
+    module.add_class::<EntryPointAdmission>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<FlatTextReader>()
 }
