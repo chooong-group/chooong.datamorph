@@ -31,6 +31,8 @@ use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
 use crate::parquet::{self, ParquetPartError};
+#[cfg(unix)]
+use crate::path_policy::{self, PathPolicyError};
 use crate::planning::{self, InvalidValidationKey, ValidationIssue, ValidationKeys};
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
 use crate::projection::{self, Projection, ProjectionError};
@@ -733,6 +735,57 @@ fn lease_workspace_for_cleanup(
         .map(|file| PyWorkspaceCleanupLease(Some(file))))
 }
 
+#[cfg(unix)]
+create_exception!(rust, RestrictedPathViolation, PyValueError);
+
+#[cfg(unix)]
+impl From<PathPolicyError> for PyErr {
+    fn from(error: PathPolicyError) -> Self {
+        match error {
+            PathPolicyError::Io { path, error } => source_io_error(error, Some(&path)),
+            _ => RestrictedPathViolation::new_err(error.to_string()),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn check_directory_chain(py: Python<'_>, path: PathBuf) -> PyResult<()> {
+    py.detach(|| path_policy::directory_chain(&path))
+        .map_err(Into::into)
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn check_filesystem_roots(
+    py: Python<'_>,
+    sources: Vec<PathBuf>,
+    outputs: Vec<PathBuf>,
+    scratch: Vec<PathBuf>,
+) -> PyResult<()> {
+    py.detach(|| path_policy::validate_roots([&sources, &outputs, &scratch]))
+        .map_err(Into::into)
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn check_restricted_file(
+    py: Python<'_>,
+    path: PathBuf,
+    roots: Vec<PathBuf>,
+    output: bool,
+) -> PyResult<()> {
+    py.detach(|| path_policy::check_file(&path, &roots, output))
+        .map_err(Into::into)
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn check_restricted_scratch(py: Python<'_>, path: PathBuf, roots: Vec<PathBuf>) -> PyResult<()> {
+    py.detach(|| path_policy::check_scratch(&path, &roots))
+        .map_err(Into::into)
+}
+
 create_exception!(rust, InvalidConfigurationFile, PyValueError);
 create_exception!(rust, ConfigurationFileLimit, PyValueError);
 
@@ -1086,6 +1139,14 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(mark_workspace, module)?)?;
         module.add_function(wrap_pyfunction!(lease_workspace_for_cleanup, module)?)?;
         module.add_class::<PyWorkspaceCleanupLease>()?;
+        module.add(
+            "RestrictedPathViolation",
+            module.py().get_type::<RestrictedPathViolation>(),
+        )?;
+        module.add_function(wrap_pyfunction!(check_directory_chain, module)?)?;
+        module.add_function(wrap_pyfunction!(check_filesystem_roots, module)?)?;
+        module.add_function(wrap_pyfunction!(check_restricted_file, module)?)?;
+        module.add_function(wrap_pyfunction!(check_restricted_scratch, module)?)?;
     }
     module.add_function(wrap_pyfunction!(parse_distribution_pins, module)?)?;
     module.add(

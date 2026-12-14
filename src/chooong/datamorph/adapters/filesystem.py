@@ -22,6 +22,15 @@ from chooong.datamorph.core.errors import (
 )
 from chooong.datamorph.rust import commit_staged_file
 
+if os.name == "posix":
+    from chooong.datamorph.rust import (
+        RestrictedPathViolation,
+        check_directory_chain,
+        check_filesystem_roots,
+        check_restricted_file,
+        check_restricted_scratch,
+    )
+
 
 class PathPolicyError(SecurityError):
     """A local path violates the host's filesystem policy."""
@@ -30,41 +39,10 @@ class PathPolicyError(SecurityError):
 
 
 def directory_chain(path: Path) -> None:
-    if ".." in path.parts:
-        raise PathPolicyError("restricted paths cannot contain parent traversal")
-    for parent in (*reversed(path.parents), path):
-        info = parent.lstat()
-        if not stat.S_ISDIR(info.st_mode):
-            raise PathPolicyError("restricted paths require directories without symlinks")
-        # A sticky ancestor such as /tmp still protects entries owned by the
-        # service or root. The root and working directories must be private
-        # against writes by other uids.
-        trusted = info.st_uid in (0, os.geteuid())
-        writable = bool(info.st_mode & (stat.S_IWGRP | stat.S_IWOTH))
-        sticky_ancestor = parent != path and bool(info.st_mode & stat.S_ISVTX)
-        if not trusted or (writable and not sticky_ancestor):
-            raise PathPolicyError("restricted parent directories must have trusted writers")
-
-
-def inside(path: Path, roots: tuple[Path, ...]) -> None:
-    if not any(path.is_relative_to(root) for root in roots):
-        raise PathPolicyError("pipeline path is outside the configured roots")
-
-
-def check_file(path: Path, roots: tuple[Path, ...], *, output: bool = False) -> None:
-    path = path.absolute()
-    inside(path, roots)
-    directory_chain(path.parent)
     try:
-        info = path.lstat()
-    except FileNotFoundError:
-        if output:
-            return
-        raise
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise PathPolicyError("restricted paths require regular files without links")
-    if info.st_uid not in (0, os.geteuid()) or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-        raise PathPolicyError("restricted files must have trusted writers")
+        check_directory_chain(path)
+    except RestrictedPathViolation as cause:
+        raise PathPolicyError(str(cause)) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,26 +56,23 @@ class FileSystemPolicy:
     def __post_init__(self) -> None:
         if system() != "Linux":
             raise PathPolicyError("restricted filesystem mode requires Linux")
-        for roots in (self.source_roots, self.output_roots, self.scratch_roots):
-            if not roots:
-                raise PathPolicyError("each filesystem allowlist requires at least one root")
-            for root in roots:
-                if not root.is_absolute():
-                    raise PathPolicyError("filesystem roots must be absolute")
-                directory_chain(root)
+        try:
+            check_filesystem_roots(self.source_roots, self.output_roots, self.scratch_roots)
+        except RestrictedPathViolation as cause:
+            raise PathPolicyError(str(cause)) from None
 
     def validate_contract(
         self, source: Path, sinks: tuple[Path, ...], scratch: Path | None
     ) -> None:
-        check_file(source, self.source_roots)
-        for sink in sinks:
-            check_file(sink, self.output_roots, output=True)
-        # Final output still stages on the destination filesystem. Only
-        # intermediate checkpoints can use a separate scratch directory.
-        if scratch is not None:
-            scratch = scratch.absolute()
-            inside(scratch, self.scratch_roots)
-            directory_chain(scratch)
+        try:
+            check_restricted_file(source.absolute(), self.source_roots, False)
+            for sink in sinks:
+                check_restricted_file(sink.absolute(), self.output_roots, True)
+            # Only intermediate checkpoints can use a separate scratch directory.
+            if scratch is not None:
+                check_restricted_scratch(scratch.absolute(), self.scratch_roots)
+        except RestrictedPathViolation as cause:
+            raise PathPolicyError(str(cause)) from None
 
 
 @dataclass(frozen=True, slots=True)

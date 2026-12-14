@@ -12,6 +12,8 @@ pub mod filesystem;
 pub mod ndjson;
 pub mod numeric_text;
 pub mod parquet;
+#[cfg(unix)]
+pub mod path_policy;
 pub mod planning;
 pub mod plugin_contract;
 pub mod projection;
