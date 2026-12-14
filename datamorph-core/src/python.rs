@@ -10,12 +10,13 @@ use polars_arrow::datatypes::Field;
 use polars_arrow::ffi::export_iterator;
 use pyo3::PyTraverseError;
 use pyo3::create_exception;
-use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyNotImplementedError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyCapsule, PyInt, PyList, PyString};
 
 use crate::calendar::{self, PersianYearError};
+use crate::cgroup::{self, CgroupError, Controller};
 use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
 use crate::csv::{CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
@@ -427,6 +428,45 @@ fn source_io_error(error: io::Error, path: Option<&Path>) -> PyErr {
     PyOSError::new_err((code, message, filename))
 }
 
+impl From<CgroupError> for PyErr {
+    fn from(error: CgroupError) -> Self {
+        match error {
+            CgroupError::Unsupported => PyNotImplementedError::new_err(error.to_string()),
+            CgroupError::Io(error) => source_io_error(error, None),
+            _ => PyValueError::new_err(error.to_string()),
+        }
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "CgroupV2")]
+struct PyCgroupV2(cgroup::CgroupV2);
+
+#[pymethods]
+impl PyCgroupV2 {
+    #[new]
+    fn new() -> PyResult<Self> {
+        Ok(Self(cgroup::CgroupV2::current()?))
+    }
+
+    fn memory_bytes(&self) -> PyResult<(&'static str, Option<u128>)> {
+        self.limit(Controller::Memory)
+    }
+
+    fn cpu_millicores(&self) -> PyResult<(&'static str, Option<u128>)> {
+        self.limit(Controller::Cpu)
+    }
+
+    fn max_tasks(&self) -> PyResult<(&'static str, Option<u128>)> {
+        self.limit(Controller::Tasks)
+    }
+}
+
+impl PyCgroupV2 {
+    fn limit(&self, controller: Controller) -> PyResult<(&'static str, Option<u128>)> {
+        Ok((controller.file(), self.0.effective_limit(controller)?))
+    }
+}
+
 fn open_source(path: &Path, offset: u64) -> PyResult<BufReader<File>> {
     let mut file = File::open(path).map_err(|error| source_io_error(error, Some(path)))?;
     file.seek(SeekFrom::Start(offset))
@@ -650,6 +690,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_class::<EntryPointAdmission>()?;
     module.add_class::<PluginCatalog>()?;
+    module.add_class::<PyCgroupV2>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<CsvRecordReader>()?;
     module.add_class::<NdjsonRecordReader>()?;
