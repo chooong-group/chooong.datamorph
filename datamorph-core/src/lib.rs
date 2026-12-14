@@ -21,6 +21,8 @@ pub mod reference;
 pub mod registry;
 pub mod temporal;
 pub mod text;
+#[cfg(unix)]
+pub mod workspace;
 
 #[cfg(feature = "python")]
 mod expression;

@@ -124,7 +124,7 @@ impl RecoveryDirectory {
     }
 
     pub fn open_child(&self, name: &OsStr) -> Result<Self, PublicationReadError> {
-        self.open_relative(name, libc::O_DIRECTORY).map(Self)
+        open_relative(&self.0, name, libc::O_DIRECTORY).map(Self)
     }
 
     pub fn read_manifest(&self, name: &OsStr) -> Result<Vec<u8>, PublicationReadError> {
@@ -138,36 +138,36 @@ impl RecoveryDirectory {
     }
 
     fn open_regular(&self, name: &OsStr) -> Result<File, PublicationReadError> {
-        let file = self.open_relative(name, libc::O_NONBLOCK)?;
+        let file = open_relative(&self.0, name, libc::O_NONBLOCK)?;
         if !file.metadata()?.is_file() {
             return Err(PublicationReadError::NotRegular);
         }
         Ok(file)
     }
+}
 
-    fn open_relative(
-        &self,
-        name: &OsStr,
-        flags: libc::c_int,
-    ) -> Result<File, PublicationReadError> {
-        let bytes = name.as_bytes();
-        if bytes == b".." {
-            return Err(PublicationReadError::NotRegular);
-        }
-        if bytes.contains(&b'/') {
-            return Err(PublicationReadError::InvalidName);
-        }
-        let c_name = CString::new(bytes).map_err(|_| PublicationReadError::InvalidName)?;
-        let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: the live directory descriptor and NUL-terminated name are valid during openat.
-        let descriptor = unsafe { libc::openat(self.0.as_raw_fd(), c_name.as_ptr(), flags) };
-        if descriptor < 0 {
-            return Err(PublicationReadError::Open {
-                path: PathBuf::from(name),
-                error: io::Error::last_os_error(),
-            });
-        }
-        // SAFETY: successful openat returns a new descriptor owned by this call.
-        Ok(unsafe { File::from_raw_fd(descriptor) })
+pub(crate) fn open_relative(
+    directory: &File,
+    name: &OsStr,
+    flags: libc::c_int,
+) -> Result<File, PublicationReadError> {
+    let bytes = name.as_bytes();
+    if bytes == b".." {
+        return Err(PublicationReadError::NotRegular);
     }
+    if bytes.contains(&b'/') {
+        return Err(PublicationReadError::InvalidName);
+    }
+    let c_name = CString::new(bytes).map_err(|_| PublicationReadError::InvalidName)?;
+    let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the live directory descriptor and NUL-terminated name are valid during openat.
+    let descriptor = unsafe { libc::openat(directory.as_raw_fd(), c_name.as_ptr(), flags) };
+    if descriptor < 0 {
+        return Err(PublicationReadError::Open {
+            path: PathBuf::from(name),
+            error: io::Error::last_os_error(),
+        });
+    }
+    // SAFETY: successful openat returns a new descriptor owned by this call.
+    Ok(unsafe { File::from_raw_fd(descriptor) })
 }

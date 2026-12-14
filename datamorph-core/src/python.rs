@@ -43,6 +43,8 @@ use crate::text::{
     self, ColumnType, FlatTextError, Format, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES,
     TEXT_BUFFER_BYTES,
 };
+#[cfg(unix)]
+use crate::workspace;
 
 #[pyfunction]
 fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
@@ -700,6 +702,37 @@ fn write_publication_manifest(py: Python<'_>, path: PathBuf, json: &[u8]) -> PyR
         .map_err(Into::into)
 }
 
+#[cfg(unix)]
+#[pyfunction]
+fn mark_workspace(py: Python<'_>, path: PathBuf) -> PyResult<()> {
+    py.detach(|| workspace::mark_workspace(&path))
+        .map_err(Into::into)
+}
+
+#[cfg(unix)]
+#[pyclass(module = "chooong.datamorph.rust", name = "WorkspaceCleanupLease")]
+struct PyWorkspaceCleanupLease(Option<File>);
+
+#[cfg(unix)]
+#[pymethods]
+impl PyWorkspaceCleanupLease {
+    fn close(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn lease_workspace_for_cleanup(
+    py: Python<'_>,
+    path: PathBuf,
+    cutoff_ns: i128,
+) -> PyResult<Option<PyWorkspaceCleanupLease>> {
+    Ok(py
+        .detach(|| workspace::lease_for_cleanup(&path, cutoff_ns))?
+        .map(|file| PyWorkspaceCleanupLease(Some(file))))
+}
+
 create_exception!(rust, InvalidConfigurationFile, PyValueError);
 create_exception!(rust, ConfigurationFileLimit, PyValueError);
 
@@ -1050,6 +1083,9 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add_function(wrap_pyfunction!(prepare_generation_artifact, module)?)?;
         module.add_function(wrap_pyfunction!(sync_publication_directory, module)?)?;
         module.add_function(wrap_pyfunction!(write_publication_manifest, module)?)?;
+        module.add_function(wrap_pyfunction!(mark_workspace, module)?)?;
+        module.add_function(wrap_pyfunction!(lease_workspace_for_cleanup, module)?)?;
+        module.add_class::<PyWorkspaceCleanupLease>()?;
     }
     module.add_function(wrap_pyfunction!(parse_distribution_pins, module)?)?;
     module.add(
