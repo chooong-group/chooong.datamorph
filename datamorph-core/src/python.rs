@@ -17,7 +17,10 @@ use pyo3::types::{PyBytes, PyCapsule, PyInt, PyList, PyString};
 
 use crate::calendar::{self, PersianYearError};
 use crate::cgroup::{self, CgroupError, Controller};
-use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
+use crate::config::{
+    self, CsvDialect, CsvDialectError, PIPELINE_SCHEMA_VERSION, TextSchema, TextSchemaError,
+};
+use crate::config_file::{ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
 use crate::csv::{CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
@@ -428,6 +431,31 @@ fn source_io_error(error: io::Error, path: Option<&Path>) -> PyErr {
     PyOSError::new_err((code, message, filename))
 }
 
+create_exception!(rust, InvalidConfigurationFile, PyValueError);
+create_exception!(rust, ConfigurationFileLimit, PyValueError);
+
+#[pyfunction]
+fn read_configuration_file<'py>(
+    py: Python<'py>,
+    path: PathBuf,
+    key: bool,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let input = if key {
+        ConfigurationFile::Key
+    } else {
+        ConfigurationFile::Pipeline
+    };
+    match py.detach(|| input.load(&path)) {
+        Ok(data) => Ok(PyBytes::new(py, &data)),
+        Err(error) => Err(match error {
+            ConfigFileError::Open(error) => source_io_error(error, Some(&path)),
+            ConfigFileError::Read(error) => source_io_error(error, None),
+            ConfigFileError::Limit => ConfigurationFileLimit::new_err(error.to_string()),
+            _ => InvalidConfigurationFile::new_err(error.to_string()),
+        }),
+    }
+}
+
 impl From<CgroupError> for PyErr {
     fn from(error: CgroupError) -> Self {
         match error {
@@ -649,6 +677,8 @@ impl FlatTextReader {
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
+    module.add("PIPELINE_SCHEMA_VERSION", PIPELINE_SCHEMA_VERSION)?;
+    module.add("MAX_CONFIG_BYTES", MAX_CONFIG_BYTES)?;
     module.add("MAX_TEXT_RECORD_BYTES", MAX_TEXT_RECORD_BYTES)?;
     module.add("MAX_TEXT_BATCH_BYTES", MAX_TEXT_BATCH_BYTES)?;
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
@@ -688,6 +718,15 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_fixed_point, module)?)?;
     module.add_function(wrap_pyfunction!(parse_time_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
+    module.add_function(wrap_pyfunction!(read_configuration_file, module)?)?;
+    module.add(
+        "InvalidConfigurationFile",
+        module.py().get_type::<InvalidConfigurationFile>(),
+    )?;
+    module.add(
+        "ConfigurationFileLimit",
+        module.py().get_type::<ConfigurationFileLimit>(),
+    )?;
     module.add_class::<EntryPointAdmission>()?;
     module.add_class::<PluginCatalog>()?;
     module.add_class::<PyCgroupV2>()?;

@@ -12,6 +12,7 @@ from chooong.datamorph.core.plugin_api import Step, StepValidationError
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES, ResourceBudget, limit
 from chooong.datamorph.core.spreadsheet import escape_label
 from chooong.datamorph.rust import (
+    PIPELINE_SCHEMA_VERSION,
     first_duplicate_step_id,
     validate_csv_dialect,
     validate_error_handling,
@@ -223,9 +224,11 @@ class PublicationConfig(Config):
 class PipelineConfig(Config):
     """Version 1 of the JSON pipeline configuration."""
 
-    model_config = ConfigDict(json_schema_extra={"$id": "urn:chooong:datamorph:pipeline:1"})
+    model_config = ConfigDict(
+        json_schema_extra={"$id": f"urn:chooong:datamorph:pipeline:{PIPELINE_SCHEMA_VERSION}"}
+    )
 
-    schema_version: Annotated[int, Field(ge=1, le=1)]
+    schema_version: Annotated[int, Field(ge=PIPELINE_SCHEMA_VERSION, le=PIPELINE_SCHEMA_VERSION)]
     source: Annotated[SourceConfig, Field(discriminator="format")]
     steps: Annotated[tuple[Step, ...], Field(strict=False)]
     sink: Annotated[SinkConfig, Field(discriminator="format")]

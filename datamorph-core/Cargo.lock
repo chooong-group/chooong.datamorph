@@ -246,6 +246,7 @@ version = "0.1.0"
 dependencies = [
  "icu_calendar",
  "indexmap",
+ "libc",
  "polars-arrow",
  "polars-core",
  "polars-ffi",

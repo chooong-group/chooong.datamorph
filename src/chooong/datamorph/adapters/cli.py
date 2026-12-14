@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import stat
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
@@ -33,12 +32,14 @@ from chooong.datamorph import (
     recover_publication,
 )
 from chooong.datamorph.core.errors import ConfigPath, file_errors
-from chooong.datamorph.core.resources import MAX_CONFIG_BYTES
 from chooong.datamorph.plugins import PluginDistribution, PluginRegistry
+from chooong.datamorph.rust import (
+    ConfigurationFileLimit,
+    InvalidConfigurationFile,
+    read_configuration_file,
+)
 from chooong.datamorph_specialized.edifact_directory import DirectoryError, load_directory
 
-_MIN_KEY_BYTES: Final = 32
-_MAX_KEY_BYTES: Final = 4096
 _DAY_SECONDS: Final = 86400
 
 
@@ -94,27 +95,20 @@ class Arguments(argparse.Namespace):
     manifest: Path
 
 
-def _read_file(path: Path, maximum: int) -> bytes:
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    with (
-        file_errors(ErrorOperation.CONFIGURE, path),
-        os.fdopen(os.open(path, flags), "rb") as stream,
-    ):
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise ConfigurationError("expected a regular configuration or key file")
-        data = stream.read(maximum + 1)
-    if len(data) > maximum:
-        raise ResourceLimitError("configuration or key file exceeds its byte limit")
-    return data
+def _read_file(path: Path, *, key: bool = False) -> bytes:
+    with file_errors(ErrorOperation.CONFIGURE, path):
+        try:
+            return read_configuration_file(path, key)
+        except ConfigurationFileLimit as exc:
+            raise ResourceLimitError(str(exc)) from None
+        except InvalidConfigurationFile as exc:
+            raise ConfigurationError(str(exc)) from None
 
 
 def _read_key(path: Path | None) -> bytes | None:
     if path is None:
         return None
-    key = _read_file(path, _MAX_KEY_BYTES)
-    if len(key) < _MIN_KEY_BYTES:
-        raise ConfigurationError("a key file must contain at least 32 bytes")
-    return key
+    return _read_file(path, key=True)
 
 
 def _trusted_distributions(specifications: Sequence[str]) -> dict[str, str]:
@@ -152,7 +146,7 @@ def _pipeline(args: Arguments) -> Pipeline:
             except PathPolicyError as exc:
                 exc.context = ErrorContext(ErrorOperation.CONFIGURE)
                 raise
-    config = PipelineConfig.from_json(_read_file(args.config, MAX_CONFIG_BYTES))
+    config = PipelineConfig.from_json(_read_file(args.config))
     return Pipeline(
         config,
         _registry(args),

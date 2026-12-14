@@ -3,6 +3,7 @@
 pub mod calendar;
 pub mod cgroup;
 pub mod config;
+pub mod config_file;
 pub mod csv;
 pub mod diagnostics;
 pub mod dtypes;

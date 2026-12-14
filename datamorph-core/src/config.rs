@@ -4,6 +4,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::hash::Hash;
 
+pub const PIPELINE_SCHEMA_VERSION: u32 = 1;
+
 /// Whitespace accepted by the version 1 Python configuration contract.
 pub(crate) fn is_config_whitespace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}')

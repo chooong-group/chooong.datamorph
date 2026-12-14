@@ -7,10 +7,10 @@ from typing import Annotated, Final
 from pydantic import BaseModel, ConfigDict, Field
 
 from chooong.datamorph.core.errors import ResourceLimitError
+from chooong.datamorph.rust import MAX_CONFIG_BYTES as MAX_CONFIG_BYTES
 from chooong.datamorph.rust import MAX_TEXT_BATCH_BYTES as MAX_TEXT_BATCH_BYTES
 from chooong.datamorph.rust import MAX_TEXT_RECORD_BYTES as MAX_TEXT_RECORD_BYTES
 
-MAX_CONFIG_BYTES: Final = 8 * 1024 * 1024
 MAX_JSON_DEPTH: Final = 64
 MAX_JSON_NODES: Final = 1_000_000
 
