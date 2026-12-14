@@ -1,5 +1,6 @@
 """Exercise runnable plugin examples in fresh interpreters."""
 
+import json
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +31,17 @@ def example_output(script: Path, working_directory: Path, *arguments: str) -> st
     )
     assert result.returncode == 0, f"{script.name}: {result.stderr}"
     return result.stdout
+
+
+def test_invoice_format_example_round_trips_wide_identifier(tmp_path: Path) -> None:
+    output = example_output(EXAMPLES / "formats" / "run.py", tmp_path)
+    _, ndjson = output.split("3 invoices → roundtrip.ndjson\n", 1)
+    rows = [json.loads(line) for line in ndjson.splitlines()]
+    assert [row["invoice_id"] for row in rows] == [170141183460469231731687303715884105770, 2, 3]
+    assert rows[0]["amount"] == "9999999999999999999999999999999999.1234"
+    assert rows[0]["received_at"] == "2024-07-01T10:00:00.123456789Z"
+    assert rows[1]["note"] == ""
+    assert rows[2]["note"] is None
 
 
 @pytest.mark.parametrize(

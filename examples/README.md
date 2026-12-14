@@ -193,8 +193,10 @@ configurations.
 
 [formats/run.py](formats/run.py) converts three [invoices](formats/invoices.ndjson)
 from NDJSON to Parquet, then to semicolon-delimited CSV and back to NDJSON.
-The script prints the Parquet schema and the intermediate CSV. The explicit
-text schema preserves a `UInt128` identifier, a `Decimal(38,4)` amount and the
+The script prints the Parquet schema and the intermediate CSV. The Parquet sink
+stores the wide invoice identifier as decimal text with `wide_integers: "string"`.
+The CSV source's explicit schema restores the identifier to `UInt128` and
+preserves the `Decimal(38,4)` amount and the
 nanosecond instant. The text writer renders the instant in UTC. The CSV's
 `MISSING` marker keeps null distinct from the empty note on invoice `2`.
 

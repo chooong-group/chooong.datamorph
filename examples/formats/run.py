@@ -36,7 +36,7 @@ def main() -> None:
 
         convert(
             {"format": "ndjson", "path": source, "schema": SCHEMA},
-            {"format": "parquet", "path": parquet_path},
+            {"format": "parquet", "path": parquet_path, "wide_integers": "string"},
         )
         print(pl.read_parquet_schema(parquet_path))
         convert(
