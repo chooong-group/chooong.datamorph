@@ -24,6 +24,7 @@ use crate::config_file::{self, ConfigFileError, ConfigurationFile, MAX_CONFIG_BY
 use crate::csv::{CsvEncoding, CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
+use crate::file_digest::sha256_hex;
 use crate::ndjson::{NdjsonError, NdjsonLines};
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
@@ -32,6 +33,8 @@ use crate::parquet::{self, ParquetPartError};
 use crate::planning::{self, InvalidValidationKey, ValidationIssue, ValidationKeys};
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
 use crate::projection::{self, Projection, ProjectionError};
+#[cfg(unix)]
+use crate::publication::{self, PublicationReadError};
 use crate::reference;
 use crate::registry::{self, EntryPointRejection, PinError};
 use crate::temporal::{self, OffsetPolicy, TemporalError};
@@ -538,6 +541,82 @@ fn source_io_error(error: io::Error, path: Option<&Path>) -> PyErr {
     PyOSError::new_err((code, message, filename))
 }
 
+#[pyfunction]
+fn file_sha256(py: Python<'_>, path: PathBuf) -> PyResult<String> {
+    py.detach(|| {
+        let file = File::open(&path).map_err(|error| source_io_error(error, Some(&path)))?;
+        sha256_hex(file).map_err(|error| source_io_error(error, None))
+    })
+}
+
+#[cfg(unix)]
+create_exception!(rust, InvalidPublicationFile, PyValueError);
+
+#[cfg(unix)]
+impl From<PublicationReadError> for PyErr {
+    fn from(error: PublicationReadError) -> Self {
+        match error {
+            PublicationReadError::Open { path, error } => source_io_error(error, Some(&path)),
+            PublicationReadError::Io(error) => source_io_error(error, None),
+            _ => InvalidPublicationFile::new_err(error.to_string()),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[pyclass(module = "chooong.datamorph.rust", name = "RecoveryDirectory")]
+struct PyRecoveryDirectory(Option<publication::RecoveryDirectory>);
+
+#[cfg(unix)]
+#[pymethods]
+impl PyRecoveryDirectory {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        Ok(Self(Some(
+            py.detach(|| publication::RecoveryDirectory::open(&path))?,
+        )))
+    }
+
+    fn open_child(&self, py: Python<'_>, name: PathBuf) -> PyResult<Self> {
+        let directory = self.directory()?;
+        Ok(Self(Some(
+            py.detach(|| directory.open_child(name.as_os_str()))?,
+        )))
+    }
+
+    fn read_manifest<'py>(&self, py: Python<'py>, name: PathBuf) -> PyResult<Bound<'py, PyBytes>> {
+        let directory = self.directory()?;
+        let data = py.detach(|| directory.read_manifest(name.as_os_str()))?;
+        Ok(PyBytes::new(py, &data))
+    }
+
+    fn fingerprint(&self, py: Python<'_>, name: PathBuf) -> PyResult<(u64, String)> {
+        let directory = self.directory()?;
+        let id = py.detach(|| directory.fingerprint(name.as_os_str()))?;
+        Ok((id.size, id.sha256))
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[cfg(unix)]
+impl PyRecoveryDirectory {
+    fn directory(&self) -> PyResult<&publication::RecoveryDirectory> {
+        self.0
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("recovery directory is closed"))
+    }
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn prepare_generation_artifact(py: Python<'_>, path: PathBuf) -> PyResult<(u64, String)> {
+    let id = py.detach(|| publication::prepare_artifact(&path))?;
+    Ok((id.size, id.sha256))
+}
+
 create_exception!(rust, InvalidConfigurationFile, PyValueError);
 create_exception!(rust, ConfigurationFileLimit, PyValueError);
 
@@ -875,6 +954,16 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_time_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(read_configuration_file, module)?)?;
+    module.add_function(wrap_pyfunction!(file_sha256, module)?)?;
+    #[cfg(unix)]
+    {
+        module.add_class::<PyRecoveryDirectory>()?;
+        module.add(
+            "InvalidPublicationFile",
+            module.py().get_type::<InvalidPublicationFile>(),
+        )?;
+        module.add_function(wrap_pyfunction!(prepare_generation_artifact, module)?)?;
+    }
     module.add_function(wrap_pyfunction!(parse_distribution_pins, module)?)?;
     module.add(
         "InvalidConfigurationFile",

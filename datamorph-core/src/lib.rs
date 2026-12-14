@@ -7,12 +7,15 @@ pub mod config_file;
 pub mod csv;
 pub mod diagnostics;
 pub mod dtypes;
+pub mod file_digest;
 pub mod ndjson;
 pub mod numeric_text;
 pub mod parquet;
 pub mod planning;
 pub mod plugin_contract;
 pub mod projection;
+#[cfg(unix)]
+pub mod publication;
 pub mod reference;
 pub mod registry;
 pub mod temporal;

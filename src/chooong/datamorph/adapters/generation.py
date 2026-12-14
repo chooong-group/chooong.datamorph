@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
-import stat
-from collections.abc import Iterator
-from contextlib import contextmanager
-from io import BufferedReader
 from pathlib import Path
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -22,6 +17,13 @@ from chooong.datamorph.core.errors import (
     file_errors,
 )
 from chooong.datamorph.rust import validate_artifact_name as validate_artifact_name
+
+if os.name == "posix":
+    from chooong.datamorph.rust import (
+        InvalidPublicationFile,
+        RecoveryDirectory,
+        prepare_generation_artifact,
+    )
 
 Count = Annotated[int, Field(ge=0)]
 
@@ -90,19 +92,9 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def read_artifact_metadata(file: BufferedReader, name: str) -> PublicationArtifact:
-    return PublicationArtifact(
-        name=name,
-        size=os.fstat(file.fileno()).st_size,
-        sha256=hashlib.file_digest(file, "sha256").hexdigest(),
-    )
-
-
 def write_artifact(staged: Path, folder: Path, name: str) -> PublicationArtifact:
-    with staged.open("rb") as file:
-        os.fchmod(file.fileno(), 0o600)
-        os.fsync(file.fileno())
-        artifact = read_artifact_metadata(file, name)
+    size, sha256 = prepare_generation_artifact(staged)
+    artifact = PublicationArtifact(name=name, size=size, sha256=sha256)
     staged.rename(folder / name)
     return artifact
 
@@ -115,25 +107,12 @@ def write_manifest(path: Path, manifest: PublicationManifest) -> None:
         os.fsync(file.fileno())
 
 
-@contextmanager
-def read_regular(parent: int, name: str) -> Iterator[BufferedReader]:
-    # O_NONBLOCK prevents waiting on a FIFO before descriptor validation.
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise PublicationIntegrityError("publication files must be regular files")
-        with os.fdopen(fd, "rb", closefd=False) as file:
-            yield file
-    finally:
-        os.close(fd)
-
-
-def verify_artifact(parent: int, artifact: PublicationArtifact) -> None:
-    with read_regular(parent, artifact.name) as file:
-        if read_artifact_metadata(file, artifact.name) != artifact:
-            raise PublicationIntegrityError(
-                f"committed artifact {artifact.name!r} failed integrity verification"
-            )
+def verify_artifact(parent: RecoveryDirectory, artifact: PublicationArtifact) -> None:
+    size, sha256 = parent.fingerprint(artifact.name)
+    if size != artifact.size or sha256 != artifact.sha256:
+        raise PublicationIntegrityError(
+            f"committed artifact {artifact.name!r} failed integrity verification"
+        )
 
 
 def recover_publication(manifest: Path) -> PublicationManifest:
@@ -145,22 +124,21 @@ def recover_publication(manifest: Path) -> PublicationManifest:
 def recover_published_generation(manifest: Path) -> PublicationManifest:
     if os.name != "posix":
         raise ValueError("generation recovery requires POSIX file descriptors")
-    parent = os.open(manifest.parent, os.O_RDONLY | os.O_DIRECTORY)
+    parent = RecoveryDirectory(manifest.parent)
     try:
-        with read_regular(parent, manifest.name) as file:
-            try:
-                record = PublicationManifest.model_validate_json(file.read())
-            except ValidationError as cause:
-                raise PublicationIntegrityError("invalid publication manifest") from cause
-        generation = os.open(
-            record.generation, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent
-        )
+        try:
+            record = PublicationManifest.model_validate_json(parent.read_manifest(manifest.name))
+        except ValidationError as cause:
+            raise PublicationIntegrityError("invalid publication manifest") from cause
+        generation = parent.open_child(record.generation)
         try:
             verify_artifact(generation, record.output)
             if record.errors is not None:
                 verify_artifact(generation, record.errors)
         finally:
-            os.close(generation)
+            generation.close()
+    except InvalidPublicationFile as cause:
+        raise PublicationIntegrityError(str(cause)) from None
     finally:
-        os.close(parent)
+        parent.close()
     return record
