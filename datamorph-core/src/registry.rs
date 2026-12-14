@@ -1,9 +1,52 @@
 //! Admission policy for installed plugin distributions.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::hash::Hash;
+
+use indexmap::IndexMap;
+use indexmap::map::Entry;
 
 use crate::config::is_config_whitespace;
+
+/// Registry of plugin implementations in their original registration order.
+pub struct PluginRegistry<Id, Plugin>(IndexMap<Id, Plugin>);
+
+impl<Id, Plugin> Default for PluginRegistry<Id, Plugin> {
+    fn default() -> Self {
+        Self(IndexMap::new())
+    }
+}
+
+impl<Id: Eq + Hash, Plugin> PluginRegistry<Id, Plugin> {
+    /// Return whether the ID was free, keeping the initial registration on collision.
+    pub fn register(&mut self, id: Id, plugin: Plugin) -> bool {
+        match self.0.entry(id) {
+            Entry::Vacant(slot) => {
+                slot.insert(plugin);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
+
+    pub fn get<Key>(&self, id: &Key) -> Option<&Plugin>
+    where
+        Id: Borrow<Key>,
+        Key: Eq + Hash + ?Sized,
+    {
+        self.0.get(id)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &Id> {
+        self.0.keys()
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = (&Id, &Plugin)> {
+        self.0.iter()
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PinError {

@@ -1,5 +1,6 @@
 """Public contract tests using real Polars plans and entry point loading."""
 
+import gc
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -10,6 +11,7 @@ from pathlib import Path
 from sys import modules
 from types import ModuleType
 from typing import cast
+from weakref import ReferenceType, ref
 
 import polars as pl
 import pytest
@@ -292,6 +294,36 @@ def test_missing_apply_and_duplicate_internal_id() -> None:
         )
     with pytest.raises(PluginRegistrationError, match="example.quantity.*duplicate"):
         PluginRegistry([QUANTITY, QUANTITY])
+
+
+def test_registry_resolves_unicode_id_and_preserves_registration_order() -> None:
+    plugin_id = "example.数量"
+    plugin = replace(QUANTITY, manifest=replace(QUANTITY.manifest, name=plugin_id))
+    registry = PluginRegistry([plugin, PROJECTION])
+    assert tuple(registry.registered_plugins) == (plugin_id, PROJECTION.manifest.name)
+    assert registry.registered_plugins[plugin_id] is plugin
+    assert registry.manifest(plugin_id) is plugin.manifest
+    step = Step.model_validate_json(STEP_JSON.replace(QUANTITY_ID, plugin_id))
+    assert registry.resolve(step).manifest is plugin.manifest
+
+
+def test_registry_releases_python_plugin_reference_cycles() -> None:
+    class Callback:
+        registry: PluginRegistry
+
+        def __call__(
+            self, inputs: Mapping[str, pl.Expr], params: QuantityParams
+        ) -> ExpressionResult:
+            return build_quantity(inputs, params)
+
+    def create_cycle() -> ReferenceType[Callback]:
+        callback = Callback()
+        callback.registry = PluginRegistry([replace(QUANTITY, build=callback)])
+        return ref(callback)
+
+    reference = create_cycle()
+    gc.collect()
+    assert reference() is None
 
 
 def test_technical_error_preserves_cause() -> None:

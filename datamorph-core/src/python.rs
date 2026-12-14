@@ -8,9 +8,11 @@ use std::path::PathBuf;
 use polars_arrow::array::{Array, StructArray};
 use polars_arrow::datatypes::Field;
 use polars_arrow::ffi::export_iterator;
+use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyCapsule, PyList, PyString};
+use pyo3::types::{PyBytes, PyCapsule, PyList, PyString};
 
 use crate::calendar::{self, PersianYearError};
 use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
@@ -120,6 +122,61 @@ struct EntryPointAdmission(registry::EntryPointAdmission);
 impl From<PinError> for PyErr {
     fn from(error: PinError) -> Self {
         PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust")]
+struct PluginCatalog {
+    registry: registry::PluginRegistry<Vec<u8>, Py<PyAny>>,
+    sealed: bool,
+}
+
+#[pymethods]
+impl PluginCatalog {
+    #[new]
+    fn new() -> Self {
+        Self {
+            registry: registry::PluginRegistry::default(),
+            sealed: false,
+        }
+    }
+
+    fn register(&mut self, id: Vec<u8>, plugin: Py<PyAny>) -> PyResult<bool> {
+        if self.sealed {
+            return Err(PyRuntimeError::new_err("plugin registry is sealed"));
+        }
+        Ok(self.registry.register(id, plugin))
+    }
+
+    fn ids(&self, py: Python<'_>) -> Vec<Py<PyBytes>> {
+        self.registry
+            .ids()
+            .map(|id| PyBytes::new(py, id).unbind())
+            .collect()
+    }
+
+    fn get(&self, py: Python<'_>, id: &[u8]) -> Option<Py<PyAny>> {
+        self.registry.get(id).map(|plugin| plugin.clone_ref(py))
+    }
+
+    fn seal(&mut self, py: Python<'_>) -> Vec<(Py<PyBytes>, Py<PyAny>)> {
+        self.sealed = true;
+        self.registry
+            .entries()
+            .map(|(id, plugin)| (PyBytes::new(py, id).unbind(), plugin.clone_ref(py)))
+            .collect()
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        for (_, plugin) in self.registry.entries() {
+            visit.call(plugin)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.registry = registry::PluginRegistry::default();
+        self.sealed = true;
     }
 }
 
@@ -283,6 +340,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;
     module.add_class::<EntryPointAdmission>()?;
+    module.add_class::<PluginCatalog>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<FlatTextReader>()
 }

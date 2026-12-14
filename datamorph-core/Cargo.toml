@@ -17,6 +17,7 @@ python = ["dep:pyo3", "dep:polars-core", "dep:polars-ffi"]
 
 [dependencies]
 icu_calendar = { version = "=2.4.0", default-features = false }
+indexmap = "=2.14.2"
 polars-arrow = { version = "=0.55.1", default-features = false }
 polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"], optional = true }
 polars-ffi = { version = "=0.55.1", default-features = false, optional = true }
