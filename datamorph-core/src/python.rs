@@ -19,6 +19,7 @@ use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaErr
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::parquet::{self, ParquetPartError};
+use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
 use crate::registry::{self, EntryPointRejection, PinError};
 use crate::temporal::{self, OffsetPolicy, TemporalError};
 use crate::text::{self, ColumnType, FlatTextError, Format};
@@ -51,6 +52,54 @@ impl From<TextSchemaError> for PyErr {
 #[pyfunction]
 fn validate_text_columns(names: Vec<String>) -> PyResult<()> {
     config::validate_text_columns(names.iter().map(String::as_str)).map_err(Into::into)
+}
+
+#[pyfunction]
+fn first_duplicate_step_id(ids: Vec<Vec<u8>>) -> Option<usize> {
+    config::first_duplicate(ids.iter())
+}
+
+impl From<InputRoleError> for PyErr {
+    fn from(error: InputRoleError) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn validate_plugin_roles(roles: Vec<Vec<u8>>, pipeline: bool) -> PyResult<()> {
+    let kind = if pipeline {
+        PluginKind::Pipeline
+    } else {
+        PluginKind::Expression
+    };
+    plugin_contract::validate_manifest_roles(kind, &roles).map_err(Into::into)
+}
+
+#[pyfunction]
+fn validate_expression_roles(
+    py: Python<'_>,
+    expected: Vec<Vec<u8>>,
+    supplied: Vec<Vec<u8>>,
+) -> PyResult<()> {
+    if let Err(mismatch) = plugin_contract::check_expression_roles(&expected, &supplied) {
+        let repr = |roles: Vec<&Vec<u8>>| {
+            let values = PyList::empty(py);
+            for name in roles {
+                values.append(
+                    PyBytes::new(py, name).call_method1("decode", ("utf-8", "surrogatepass"))?,
+                )?;
+            }
+            values.repr()
+        };
+        let missing = repr(mismatch.missing)?;
+        let extra = repr(mismatch.extra)?;
+        return Err(PyValueError::new_err(format!(
+            "inputs: missing roles {}; extra roles {}",
+            missing.to_str()?,
+            extra.to_str()?,
+        )));
+    }
+    Ok(())
 }
 
 impl From<DiagnosticConfigError> for PyErr {
@@ -366,6 +415,7 @@ impl FlatTextReader {
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
+    module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
     module.add("FIRST_SECOND", temporal::FIRST_SECOND)?;
     module.add("LAST_SECOND", temporal::LAST_SECOND)?;
     module.add(
@@ -381,6 +431,9 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(first_duplicate_step_id, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_plugin_roles, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_expression_roles, module)?)?;
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;

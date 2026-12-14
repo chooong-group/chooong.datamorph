@@ -12,6 +12,7 @@ from chooong.datamorph.core.plugin_api import Step, StepValidationError
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES, ResourceBudget, limit
 from chooong.datamorph.core.spreadsheet import escape_label
 from chooong.datamorph.rust import (
+    first_duplicate_step_id,
     validate_csv_dialect,
     validate_error_handling,
     validate_text_columns,
@@ -271,17 +272,18 @@ class PipelineConfig(Config):
 
     @model_validator(mode="after")
     def unique_steps(self) -> Self:
-        seen: set[str] = set()
-        for index, step in enumerate(self.steps):
-            if step.id in seen:
-                raise StepValidationError(
-                    f"duplicate step ID {step.id!r}",
-                    context=ErrorContext(
-                        ErrorOperation.CONFIGURE,
-                        step_id=step.id,
-                        plugin_id=step.plugin,
-                        config_path=("steps", index, "id"),
-                    ),
-                )
-            seen.add(step.id)
+        index = first_duplicate_step_id(
+            [step.id.encode("utf-8", "surrogatepass") for step in self.steps]
+        )
+        if index is not None:
+            step = self.steps[index]
+            raise StepValidationError(
+                f"duplicate step ID {step.id!r}",
+                context=ErrorContext(
+                    ErrorOperation.CONFIGURE,
+                    step_id=step.id,
+                    plugin_id=step.plugin,
+                    config_path=("steps", index, "id"),
+                ),
+            )
         return self

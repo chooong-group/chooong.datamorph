@@ -2,13 +2,14 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::hash::Hash;
 
 /// Whitespace accepted by the version 1 Python configuration contract.
 pub(crate) fn is_config_whitespace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}')
 }
 
-pub(crate) fn first_duplicate<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<usize> {
+pub(crate) fn first_duplicate<T: Eq + Hash>(mut names: impl Iterator<Item = T>) -> Option<usize> {
     let mut seen = HashSet::new();
     names.position(|name| !seen.insert(name))
 }
