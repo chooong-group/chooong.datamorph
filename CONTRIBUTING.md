@@ -34,6 +34,15 @@ compatibility checks, select the desired interpreter with `uv sync --frozen
 --python 3.12` (or `3.13`), reinstall the external batch fixture, then run
 `uv run --frozen --no-sync pytest`.
 
+To run the same CLI contract tests against an alternative executable, set
+`DATAMORPH_TEST_CLI` to its absolute path and run `pytest tests/test_cli.py`.
+Use an executable built from the same package version and provision the
+external batch fixture if the executable supports the Python plugin adapter.
+
+The [provider contract crate](crates/datamorph-ai-contract/README.md) has its
+own Cargo manifest and lockfile. Run its checks independently of the Python
+build.
+
 ## Build and validate distributions
 
 These commands build the single distribution as a wheel and an sdist, then
