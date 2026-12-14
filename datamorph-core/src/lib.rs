@@ -2,6 +2,7 @@
 
 pub mod calendar;
 pub mod config;
+pub mod csv;
 pub mod diagnostics;
 pub mod dtypes;
 pub mod numeric_text;

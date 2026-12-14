@@ -2,20 +2,22 @@
 
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::BufWriter;
-use std::path::PathBuf;
+use std::io::{self, BufReader, BufWriter, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
 use polars_arrow::array::{Array, StructArray};
 use polars_arrow::datatypes::Field;
 use polars_arrow::ffi::export_iterator;
 use pyo3::PyTraverseError;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::create_exception;
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyCapsule, PyInt, PyList, PyString};
 
 use crate::calendar::{self, PersianYearError};
 use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
+use crate::csv::{CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::numeric_text::{
@@ -406,6 +408,84 @@ impl TextBatch {
 #[pyclass(module = "chooong.datamorph.rust")]
 struct FlatTextReader(text::FlatTextReader);
 
+create_exception!(rust, CsvInvalidEncoding, PyValueError);
+create_exception!(rust, CsvRecordLimit, PyValueError);
+
+fn source_io_error(error: io::Error, path: Option<&Path>) -> PyErr {
+    let Some(code) = error.raw_os_error() else {
+        return error.into();
+    };
+    let message = error.to_string();
+    let filename = path.map(|path| path.as_os_str().to_os_string());
+    #[cfg(windows)]
+    return PyOSError::new_err((0, message, filename, code));
+    #[cfg(not(windows))]
+    PyOSError::new_err((code, message, filename))
+}
+
+impl From<CsvError> for PyErr {
+    fn from(error: CsvError) -> Self {
+        match error {
+            CsvError::Io(error) => source_io_error(error, None),
+            CsvError::InvalidEncoding => CsvInvalidEncoding::new_err(error.to_string()),
+            CsvError::RecordLimit(_) => CsvRecordLimit::new_err(error.to_string()),
+            _ => PyValueError::new_err(error.to_string()),
+        }
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust")]
+struct CsvRecordReader(Option<CsvReader<BufReader<File>>>);
+
+#[pymethods]
+impl CsvRecordReader {
+    #[new]
+    fn new(
+        path: PathBuf,
+        names: Vec<String>,
+        dialect: (char, String),
+        encoding: &str,
+        limit: usize,
+        offset: u64,
+    ) -> PyResult<Self> {
+        let dialect = CsvDialect::new(dialect.0, dialect.1)?;
+        let mut file = File::open(&path).map_err(|error| source_io_error(error, Some(&path)))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| source_io_error(error, None))?;
+        Ok(Self(Some(CsvReader::new(
+            BufReader::with_capacity(64 * 1024, file),
+            dialect,
+            encoding.parse().map_err(PyErr::from)?,
+            names,
+            limit,
+        ))))
+    }
+
+    fn read_header(&mut self, py: Python<'_>) -> PyResult<bool> {
+        let reader = self.reader()?;
+        py.detach(|| reader.read_header()).map_err(Into::into)
+    }
+
+    fn read(&mut self, py: Python<'_>) -> PyResult<Option<(Vec<Option<String>>, usize)>> {
+        let reader = self.reader()?;
+        Ok(py
+            .detach(|| reader.read_record())?
+            .map(|record| (record.values, record.bytes)))
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl CsvRecordReader {
+    fn reader(&mut self) -> PyResult<&mut CsvReader<BufReader<File>>> {
+        self.0
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("CSV reader is closed"))
+    }
+}
+
 impl From<FlatTextError> for PyErr {
     fn from(error: FlatTextError) -> Self {
         match error {
@@ -504,5 +584,11 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<EntryPointAdmission>()?;
     module.add_class::<PluginCatalog>()?;
     module.add_class::<ParquetParts>()?;
+    module.add_class::<CsvRecordReader>()?;
+    module.add(
+        "CsvInvalidEncoding",
+        module.py().get_type::<CsvInvalidEncoding>(),
+    )?;
+    module.add("CsvRecordLimit", module.py().get_type::<CsvRecordLimit>())?;
     module.add_class::<FlatTextReader>()
 }

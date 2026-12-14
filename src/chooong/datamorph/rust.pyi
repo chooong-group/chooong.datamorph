@@ -57,6 +57,23 @@ class ParquetParts:
 class TextBatch(Protocol):
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
 
+class CsvInvalidEncoding(ValueError): ...
+class CsvRecordLimit(ValueError): ...
+
+class CsvRecordReader:
+    def __init__(
+        self,
+        path: Path,
+        names: list[str],
+        dialect: tuple[str, str],
+        encoding: str,
+        limit: int,
+        offset: int,
+    ) -> None: ...
+    def read_header(self) -> bool: ...
+    def read(self) -> tuple[list[str | None], int] | None: ...
+    def close(self) -> None: ...
+
 class FlatTextReader:
     def __init__(
         self, path: Path, schema: list[tuple[str, str]], limit: int, csv: tuple[str, str] | None

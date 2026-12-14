@@ -5,10 +5,10 @@ from __future__ import annotations
 import codecs
 import json
 import re
-from collections.abc import Buffer, Callable, Iterator
+from collections.abc import Buffer, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from io import BufferedIOBase, StringIO
+from io import BufferedIOBase
 from itertools import count
 from pathlib import Path
 from typing import BinaryIO, Final, NoReturn, cast
@@ -62,10 +62,13 @@ from chooong.datamorph.core.schema import (
     valid_name,
 )
 from chooong.datamorph.core.spreadsheet import escape_label, escape_text
-from chooong.datamorph.rust import FlatTextReader
+from chooong.datamorph.rust import (
+    CsvInvalidEncoding,
+    CsvRecordLimit,
+    CsvRecordReader,
+    FlatTextReader,
+)
 
-QUOTED_CONTENT: Final = re.compile(r'(?:[^"]++|"")*+')
-CSV_READ_BYTES: Final = 64 * 1024
 MISSING = object()
 MAX_U32_ROWS: Final = 2**32 - 1
 FLAT_NATIVE_TYPES: Final = frozenset((pl.String(), pl.Int64(), pl.UInt64()))
@@ -78,135 +81,34 @@ def remaining_bytes(size: int, remaining: int, limit: int) -> int:
     return remaining - size
 
 
-def csv_segments(file: BinaryIO) -> Iterator[bytes]:
-    cr = b""
-    while chunk := file.read(CSV_READ_BYTES):
-        chunk = cr + chunk
-        # Keep CRLF together when its two bytes straddle adjacent buffers.
-        cr = b"\r" if chunk.endswith(b"\r") else b""
-        yield from (chunk[:-1] if cr else chunk).splitlines(keepends=True)
-    if cr:
-        yield cr
-
-
-class CsvInput:
-    """Read physical lines with a byte budget shared by the logical record."""
-
-    def __init__(self, file: BinaryIO, encoding: CsvEncoding, limit: int) -> None:
-        self.encoding = encoding
-        self.limit = limit
-        self.read_segments = csv_segments(file)
-        self.remaining = 0
-
-    @property
-    def record_bytes(self) -> int:
-        return self.limit - self.remaining
-
-    def start_record(self) -> str:
-        self.remaining = self.limit
-        return self.readline()
-
-    def readline(self) -> str:
-        first = next(self.read_segments, b"")
-        self.remaining = remaining_bytes(len(first), self.remaining, self.limit)
-        if not first or first.endswith((b"\r", b"\n")):
-            return first.decode(self.encoding)
-        chunks = [first]
-        for segment in self.read_segments:
-            self.remaining = remaining_bytes(len(segment), self.remaining, self.limit)
-            chunks.append(segment)
-            if segment.endswith((b"\r", b"\n")):
-                break
-        return b"".join(chunks).decode(self.encoding)
-
-
-@dataclass(frozen=True, slots=True)
-class QuotedField:
-    value: str
-    line: str
-    end: int
-
-
 @dataclass(frozen=True, slots=True)
 class TextRecord:
-    values: list[object]
+    values: Sequence[object]
     size: int
-
-
-def csv_quoted(line: str, offset: int, lines: CsvInput) -> QuotedField:
-    content: StringIO | None = None
-    while True:
-        match = QUOTED_CONTENT.match(line, offset)
-        assert match is not None
-        end = match.end()
-        if end < len(line):
-            tail = line[offset:end]
-            if content is not None:
-                content.write(tail)
-                tail = content.getvalue()
-            return QuotedField(tail.replace('""', '"'), line, end + 1)
-        if content is None:
-            content = StringIO()
-        content.write(line[offset:])
-        line = lines.readline()
-        if not line:
-            raise ValueError("unterminated quoted field")
-        offset = 0
-
-
-def csv_record(line: str, lines: CsvInput, delimiter: str, bare: re.Pattern[str]) -> list[str]:
-    if '"' not in line:
-        return line.removesuffix("\n").removesuffix("\r").split(delimiter)
-    fields: list[str] = []
-    offset = 0
-    while True:
-        if line.startswith('"', offset):
-            field = csv_quoted(line, offset + 1, lines)
-            fields.append(field.value)
-            line, end = field.line, field.end
-        else:
-            match = bare.match(line, offset)
-            assert match is not None
-            fields.append(match[0])
-            end = match.end()
-        boundary = line[end : end + 1]
-        if boundary in ("", "\r", "\n"):
-            return fields
-        if boundary != delimiter:
-            raise ValueError("unexpected quote or text next to a quoted field")
-        offset = end + 1
 
 
 def read_csv(
     path: Path, source: CsvSource, limit: int, *, offset: int = 0, index: int = 0
 ) -> Iterator[TextRecord]:
-    bare = re.compile(rf'[^"\r\n{re.escape(source.delimiter)}]*')
+    reader = CsvRecordReader(
+        path,
+        [column.name for column in source.columns],
+        (source.delimiter, source.null_marker),
+        source.encoding,
+        limit,
+        offset,
+    )
     record = 0
     try:
-        with path.open("rb") as file:
-            file.seek(offset)
-            lines = CsvInput(file, source.encoding, limit)
-            names = [column.name for column in source.columns]
-            if not offset:
-                header = lines.start_record()
-                if source.encoding is CsvEncoding.UTF8:
-                    header = header.removeprefix("\ufeff")
-                if not header:
-                    return
-                if csv_record(header, lines, source.delimiter, bare) != names:
-                    raise ValueError("header must match the declared column names and order")
-            for record in count(index + 1):
-                line = lines.start_record()
-                if not line:
-                    return
-                fields = csv_record(line, lines, source.delimiter, bare)
-                if len(fields) != len(names):
-                    raise ValueError(f"expected {len(names)} fields, found {len(fields)}")
-                yield TextRecord(
-                    [None if value == source.null_marker else value for value in fields],
-                    lines.record_bytes,
-                )
-    except UnicodeDecodeError:
+        if not offset and not reader.read_header():
+            return
+        for record in count(index + 1):
+            batch = reader.read()
+            if batch is None:
+                return
+            values, size = batch
+            yield TextRecord(values, size)
+    except CsvInvalidEncoding:
         raise SourceRecordError(
             SourceErrorCode.STRUCTURE_INVALID,
             f"CSV source {path}: invalid {source.encoding.upper()}",
@@ -214,9 +116,13 @@ def read_csv(
         ) from None
     except ValueError as exc:
         location = f"record {record}" if record else "header"
-        raise structural_error(
-            f"CSV {location}: {exc}", record - 1 if record else None, exc
-        ) from None
+        message = f"CSV {location}: {exc}"
+        record_index = record - 1 if record else None
+        if isinstance(exc, CsvRecordLimit):
+            raise SourceLimitError(SourceErrorCode.RESOURCE_LIMIT, message, record_index) from None
+        raise SourceRecordError(SourceErrorCode.STRUCTURE_INVALID, message, record_index) from None
+    finally:
+        reader.close()
 
 
 def structural_error(message: str, record_index: int | None, cause: Exception) -> SourceRecordError:

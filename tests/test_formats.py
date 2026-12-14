@@ -590,14 +590,16 @@ def test_csv_multiline_record_byte_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_byte: int
 ) -> None:
     source, output = tmp_path / "input.csv", tmp_path / "output.parquet"
-    value = 'München\r\n"quoted"\n雪\rlast'
+    header = "\ufeffvalue\r\n".encode()
+    prefix = "München"
+    # Put the first CRLF inside a quoted field across the source's 64 KiB read boundary.
+    padding = "x" * (64 * 1024 - len(header) - len(f'"{prefix}\r'.encode()))
+    value = f'{prefix}{padding}\r\n"quoted"\n雪\rlast'
     escaped = value.replace('"', '""')
     row = f'"{escaped}"\r\n'.encode()
     limit = len(row) - extra_byte
     monkeypatch.setattr(text_io, "MAX_TEXT_RECORD_BYTES", limit)
-    # The header CRLF straddles the buffer boundary.
-    monkeypatch.setattr(text_io, "CSV_READ_BYTES", len(b"value\r"))
-    source.write_bytes(b"value\r\n" + row + b"next\r")
+    source.write_bytes(header + row + b"next\r")
     config = make_config(
         {"format": "csv", "path": source, "schema": output_schema(("value",), ("String",))},
         {"format": "parquet", "path": output},
