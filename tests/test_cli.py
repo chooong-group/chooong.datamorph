@@ -111,12 +111,16 @@ def test_schema_version_and_plugin_discovery_report_public_contracts(tmp_path: P
     assert "dtype" in manifest["parameters_schema"]["required"]
 
 
-def test_configuration_errors_do_not_echo_keys_or_input_values(orders: Path) -> None:
-    orders.write_text('{"source":"private-config-value"}', encoding="utf-8")
+def test_configuration_errors_do_not_echo_input_values(orders: Path) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["source"]["schema"][0]["dtype"] = ["private-config-value"]
+    orders.write_text(json.dumps(config), encoding="utf-8")
     result = cli(orders.parent, "validate", orders.name)
     assert result.returncode == 2
     assert "private-config-value" not in result.stderr
-    assert json.loads(result.stderr)["error"]["code"] == "CONFIGURATION_ERROR"
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "CONFIGURATION_ERROR"
+    assert error["config_path"] == ["source", "schema", 0, "dtype"]
     result = cli(orders.parent, "run", orders.name, "--private-cli-value")
     assert result.returncode == 2
     assert "private-cli-value" not in result.stderr
@@ -133,6 +137,82 @@ def test_configuration_errors_do_not_echo_keys_or_input_values(orders: Path) -> 
     missing = cli(orders.parent, "run", "missing.json")
     assert missing.returncode == 2
     assert json.loads(missing.stderr)["error"]["code"] == "FILE_NOT_FOUND"
+
+
+@pytest.mark.parametrize(
+    ("override", "code", "location", "plugin"),
+    [
+        ({"plugin": "core.cats"}, "STEP_VALIDATION_ERROR", ["plugin"], "core.cats"),
+        (
+            {"params": {"dtype": "private-dtype"}},
+            "STEP_VALIDATION_ERROR",
+            ["params", "dtype"],
+            "core.cast",
+        ),
+        (
+            {"inputs": {"value": ["private-column"]}},
+            "CONFIGURATION_ERROR",
+            ["inputs", "value"],
+            "core.cast",
+        ),
+        ({"inputs": {"value": "private-missing-column"}}, "STEP_VALIDATION_ERROR", [], "core.cast"),
+    ],
+)
+def test_cli_locates_invalid_step_without_echoing_its_values(
+    orders: Path, override: dict[str, object], code: str, location: list[str], plugin: str
+) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["steps"].append({**config["steps"][0], "id": "second", **override})
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    result = cli(orders.parent, "validate", orders.name)
+    assert result.returncode == 2
+    assert "private-" not in result.stderr
+    error = json.loads(result.stderr)["error"]
+    assert (error["code"], error["step_id"], error["plugin_id"]) == (code, "second", plugin)
+    assert error["config_path"] == ["steps", 1, *location]
+
+
+def test_cli_filesystem_options_require_a_linux_policy_with_all_roots(orders: Path) -> None:
+    root = orders.parent.resolve()
+    incomplete = cli(root, "run", orders.name, "--source-root", str(root))
+    assert incomplete.returncode == 2
+    assert json.loads(incomplete.stderr)["error"]["code"] == "PATH_POLICY_ERROR"
+    assert not (root / "output.ndjson").exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux filesystem policy")
+def test_cli_applies_host_roots_to_plan_and_run(orders: Path) -> None:
+    root = orders.parent
+    source, output, scratch = (root / name for name in ("source", "output", "scratch"))
+    for path in (source, output, scratch):
+        path.mkdir()
+    (root / "input.ndjson").rename(source / "input.ndjson")
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["source"]["path"] = "source/input.ndjson"
+    config["error_handling"] = {"action": "reject_row"}
+    config["execution"] = {"scratch_directory": "scratch"}
+    options = (
+        "--source-root",
+        str(scratch),
+        "--source-root",
+        str(source),
+        "--output-root",
+        str(output),
+        "--scratch-root",
+        str(scratch),
+    )
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    for command in ("validate", "explain", "run"):
+        blocked = cli(root, command, orders.name, *options)
+        assert blocked.returncode != 0
+        assert json.loads(blocked.stderr)["error"]["code"] == "PATH_POLICY_ERROR"
+    assert not (root / "output.ndjson").exists()
+
+    config["sink"]["path"] = "output/result.ndjson"
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    result = cli(root, "run", orders.name, *options)
+    assert result.returncode == 0, result.stderr
+    assert (output / "result.ndjson").read_text(encoding="utf-8") == '{"amount":12}\n'
 
 
 def test_cli_runs_only_an_explicitly_approved_external_distribution(tmp_path: Path) -> None:

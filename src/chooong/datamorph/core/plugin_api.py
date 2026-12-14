@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import partial
 from types import MappingProxyType
@@ -31,6 +32,7 @@ from chooong.datamorph.core.errors import (
     ErrorOperation,
     PluginError,
     ResourceLimitError,
+    first_validation_path,
 )
 
 PLUGIN_API_VERSION: Final = 1
@@ -55,6 +57,25 @@ class StepValidationError(PluginError, ValueError):
     """The step's plugin, fields or parameters are invalid."""
 
     code = "STEP_VALIDATION_ERROR"
+
+    def __init__(self, message: str, *, context: ErrorContext | None = None) -> None:
+        self.context = context
+        super().__init__(message)
+
+
+@contextmanager
+def step_error_location(index: int, step_id: str, plugin_id: str) -> Iterator[None]:
+    try:
+        yield
+    except StepValidationError as exc:
+        context = exc.context or ErrorContext(ErrorOperation.COMPILE)
+        exc.context = replace(
+            context,
+            step_id=step_id,
+            plugin_id=plugin_id,
+            config_path=("steps", index, *(context.config_path or ())),
+        )
+        raise
 
 
 class PluginRegistrationError(PluginError, ValueError):
@@ -131,7 +152,15 @@ class Step(BaseModel):
                 step_id, plugin = data.get("id"), data.get("plugin")
             else:
                 step_id = plugin = None
-            raise ValueError(f"{step_label(step_id, plugin)}: {validation_details(exc)}") from exc
+            raise StepValidationError(
+                f"{step_label(step_id, plugin)}: {validation_details(exc)}",
+                context=ErrorContext(
+                    ErrorOperation.CONFIGURE,
+                    step_id=step_id if isinstance(step_id, str) and step_id.strip() else None,
+                    plugin_id=plugin if isinstance(plugin, str) and plugin.strip() else None,
+                    config_path=first_validation_path(exc),
+                ),
+            ) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,7 +379,13 @@ def bind_params[Model: BaseModel](model: type[Model], step: Step) -> Model:
         return model.model_validate(step.params, extra="forbid")
     except ValidationError as exc:
         raise StepValidationError(
-            f"{step_label(step.id, step.plugin)}: params: {validation_details(exc)}"
+            f"{step_label(step.id, step.plugin)}: params: {validation_details(exc)}",
+            context=ErrorContext(
+                ErrorOperation.COMPILE,
+                step_id=step.id,
+                plugin_id=step.plugin,
+                config_path=("params", *first_validation_path(exc)),
+            ),
         ) from exc
     except Exception as exc:
         raise PluginExecutionError(
@@ -379,10 +414,24 @@ def bind_expression_fields(step: Step, roles: tuple[str, ...]) -> tuple[Mapping[
     extra = sorted(step.inputs.keys() - set(roles))
     if missing or extra:
         raise StepValidationError(
-            f"{context}: inputs: missing roles {missing}; extra roles {extra}"
+            f"{context}: inputs: missing roles {missing}; extra roles {extra}",
+            context=ErrorContext(
+                ErrorOperation.COMPILE,
+                step_id=step.id,
+                plugin_id=step.plugin,
+                config_path=("inputs",),
+            ),
         )
     if step.output is None:
-        raise StepValidationError(f"{context}: output is required for expression plugins")
+        raise StepValidationError(
+            f"{context}: output is required for expression plugins",
+            context=ErrorContext(
+                ErrorOperation.COMPILE,
+                step_id=step.id,
+                plugin_id=step.plugin,
+                config_path=("output",),
+            ),
+        )
     return MappingProxyType({role: step.inputs[role] for role in roles}), step.output
 
 

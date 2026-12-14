@@ -15,6 +15,11 @@ repository `chooong-group/chooong.datamorph`, workflow `release.yml` and environ
 `pypi`. Publication configuration is not verified by local package builds.
 A separate explicit release decision is required before tagging or publishing.
 
+For the first release, set up a [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+for the normalized project name `chooong-datamorph` with those repository,
+workflow and environment values. PyPI assigns the name at the first successful upload.
+The first release uses the `0.1.0` changelog section and tag `v0.1.0`.
+
 When preparing an authorized release, keep versions in `pyproject.toml`,
 `datamorph-core/Cargo.toml`, `uv.lock` and `datamorph-core/Cargo.lock` consistent
 and add versioned changelog notes. Review `LICENSE`, `THIRD_PARTY_NOTICES.txt`

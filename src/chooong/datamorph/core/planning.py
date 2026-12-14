@@ -15,6 +15,7 @@ from chooong.datamorph.core.plugin_api import (
     ResolvedExpression,
     ResolvedPythonBatch,
     StepValidationError,
+    step_error_location,
 )
 from chooong.datamorph.core.reject import (
     BoundIssue,
@@ -163,20 +164,21 @@ def compile_steps(
     execution: Execution,
 ) -> tuple[tuple[CompiledStep, ...], pl.LazyFrame, pl.Schema]:
     compiled_steps: list[CompiledStep] = []
-    for step in steps:
-        if isinstance(step, ResolvedColumns):
-            projection, frame, schema = compile_columns(frame, step, schema)
-            compiled_steps.append(projection)
-        elif isinstance(step, ResolvedRecords):
-            schema = step.schema(schema)
-            records = CompiledRecords(step.id, step.operation.apply)
-            frame = records.apply(frame)
-            compiled_steps.append(records)
-        else:
-            expression, frame, schema = compile_expression(
-                frame, step, schema, names, diagnostics=diagnostics, execution=execution
-            )
-            if reject_rows and expression.issues:
-                frame = Checkpoint(frame, expression.issues).valid()
-            compiled_steps.append(expression)
+    for index, step in enumerate(steps):
+        with step_error_location(index, step.id, step.plugin):
+            if isinstance(step, ResolvedColumns):
+                projection, frame, schema = compile_columns(frame, step, schema)
+                compiled_steps.append(projection)
+            elif isinstance(step, ResolvedRecords):
+                schema = step.schema(schema)
+                records = CompiledRecords(step.id, step.operation.apply)
+                frame = records.apply(frame)
+                compiled_steps.append(records)
+            else:
+                expression, frame, schema = compile_expression(
+                    frame, step, schema, names, diagnostics=diagnostics, execution=execution
+                )
+                if reject_rows and expression.issues:
+                    frame = Checkpoint(frame, expression.issues).valid()
+                compiled_steps.append(expression)
     return tuple(compiled_steps), frame, schema
