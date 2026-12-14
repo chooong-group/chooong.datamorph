@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import math
 import re
 import struct
@@ -26,7 +25,10 @@ from chooong.datamorph.rust import (
     TIME_UNITS,
     integer_bounds,
     normalize_fixed_point,
+    parse_base64,
+    parse_csv_boolean,
     parse_csv_integer,
+    parse_date_components,
     parse_time_ticks,
     parse_timestamp_ticks,
 )
@@ -73,8 +75,8 @@ class IntegerBounds:
 def boolean(value: object, *, csv: bool) -> bool:
     if isinstance(value, bool):
         return value
-    if csv and value in ("true", "false"):
-        return value == "true"
+    if csv and isinstance(value, str):
+        return parse_csv_boolean(value)
     raise ValueError("expected true or false")
 
 
@@ -93,7 +95,6 @@ type Scalar = str | int | bool | float | bytes | date | Decimal | None
 type Cell = Scalar | list[Cell] | dict[str, Cell]
 
 FLOAT_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?")
-DATE_VALUE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
 def parse_float(value: object, *, csv: bool, narrow: bool) -> float:
@@ -118,14 +119,7 @@ def time(value: object) -> int:
 
 
 def binary(value: object) -> bytes:
-    text = string(value)
-    try:
-        data = base64.b64decode(text, validate=True)
-    except ValueError:
-        raise ValueError("expected canonical base64") from None
-    if base64.b64encode(data).decode("ascii") != text:
-        raise ValueError("expected canonical base64")
-    return data
+    return parse_base64(string(value))
 
 
 def storage(dtype: pl.DataType | DataTypeClass) -> pl.DataType | DataTypeClass:
@@ -143,8 +137,8 @@ def storage(dtype: pl.DataType | DataTypeClass) -> pl.DataType | DataTypeClass:
 
 
 def parse_date(value: object) -> date:
-    if isinstance(value, str) and DATE_VALUE.fullmatch(value):
-        return date.fromisoformat(value)
+    if isinstance(value, str):
+        return date(*parse_date_components(value))
     raise ValueError("expected a date in YYYY-MM-DD format")
 
 

@@ -43,6 +43,7 @@ use crate::projection::{self, Projection, ProjectionError};
 use crate::publication::{self, PublicationReadError};
 use crate::reference;
 use crate::registry::{self, EntryPointRejection, PinError};
+use crate::scalar_text::{self, InvalidScalarText};
 use crate::temporal::{self, OffsetPolicy, TemporalError};
 use crate::text::{
     self, ColumnType, FlatTextError, Format, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES,
@@ -349,6 +350,32 @@ impl From<TemporalError> for PyErr {
 fn parse_time_ticks(value: &Bound<'_, PyString>) -> PyResult<i64> {
     let value = value.to_str().map_err(|_| TemporalError::InvalidTime)?;
     temporal::parse_time(value).map_err(Into::into)
+}
+
+#[pyfunction]
+fn parse_date_components(value: &Bound<'_, PyString>) -> PyResult<(i32, u8, u8)> {
+    let text = value.to_str().map_err(|_| TemporalError::InvalidDate)?;
+    let date = temporal::date_components(text)?;
+    Ok((date.year, date.month, date.day))
+}
+
+impl From<InvalidScalarText> for PyErr {
+    fn from(error: InvalidScalarText) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn parse_csv_boolean(value: &Bound<'_, PyString>) -> PyResult<bool> {
+    let text = value.to_str().map_err(|_| InvalidScalarText::Boolean)?;
+    scalar_text::parse_boolean(text).map_err(Into::into)
+}
+
+#[pyfunction]
+fn parse_base64<'py>(value: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyBytes>> {
+    let text = value.to_str().map_err(|_| InvalidScalarText::Binary)?;
+    let bytes = scalar_text::decode_binary(text)?;
+    Ok(PyBytes::new(value.py(), &bytes))
 }
 
 #[pyfunction]
@@ -1174,6 +1201,9 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_csv_integer, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_fixed_point, module)?)?;
     module.add_function(wrap_pyfunction!(parse_time_ticks, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_date_components, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_csv_boolean, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_base64, module)?)?;
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(read_configuration_file, module)?)?;
     module.add_function(wrap_pyfunction!(file_sha256, module)?)?;

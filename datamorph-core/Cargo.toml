@@ -16,6 +16,7 @@ default = ["python"]
 python = ["dep:pyo3", "dep:polars-core", "dep:polars-ffi"]
 
 [dependencies]
+base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
 icu_calendar = { version = "=2.4.0", default-features = false }
 indexmap = "=2.14.2"
 polars-arrow = { version = "=0.55.1", default-features = false }

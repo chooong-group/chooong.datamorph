@@ -19,6 +19,7 @@ pub enum OffsetPolicy {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TemporalError {
+    InvalidDate,
     InvalidTime,
     InvalidTimestamp,
     InvalidDateTime,
@@ -28,6 +29,7 @@ pub enum TemporalError {
 impl fmt::Display for TemporalError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InvalidDate => "expected a date in YYYY-MM-DD format",
             Self::InvalidTime => "expected a time in HH:MM:SS with optional nanoseconds",
             Self::InvalidTimestamp => "expected a representable ISO 8601 timestamp",
             Self::InvalidDateTime => "invalid ISO 8601 date or time",
@@ -37,6 +39,45 @@ impl fmt::Display for TemporalError {
 }
 
 impl std::error::Error for TemporalError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GregorianParts {
+    pub year: i32,
+    pub month: u8,
+    pub day: u8,
+}
+
+impl GregorianParts {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let [y1, y2, y3, y4, b'-', m1, m2, b'-', d1, d2] = *bytes else {
+            return None;
+        };
+        Some(Self {
+            year: i32::from(two_digits(y1, y2)?) * 100 + i32::from(two_digits(y3, y4)?),
+            month: two_digits(m1, m2)?,
+            day: two_digits(d1, d2)?,
+        })
+    }
+
+    fn days(self) -> Result<i64, TemporalError> {
+        if self.year == 0 {
+            return Err(TemporalError::InvalidDateTime);
+        }
+        let date = Date::try_new_gregorian(self.year, self.month, self.day)
+            .map_err(|_| TemporalError::InvalidDateTime)?;
+        Ok(date.to_rata_die() - *UNIX_EPOCH)
+    }
+}
+
+/// Parse Gregorian fields for date adapters that construct their own date object.
+pub fn date_components(value: &str) -> Result<GregorianParts, TemporalError> {
+    GregorianParts::parse(value.as_bytes()).ok_or(TemporalError::InvalidDate)
+}
+
+/// Return whole Gregorian days since the Unix epoch.
+pub fn parse_date(value: &str) -> Result<i64, TemporalError> {
+    date_components(value)?.days()
+}
 
 struct Clock {
     hour: u8,
@@ -140,29 +181,12 @@ pub fn parse_timestamp(
         .as_bytes()
         .split_at_checked(19)
         .ok_or(TemporalError::InvalidTimestamp)?;
-    let [
-        y1,
-        y2,
-        y3,
-        y4,
-        b'-',
-        m1,
-        m2,
-        b'-',
-        d1,
-        d2,
-        b'T',
-        ref clock @ ..,
-    ] = *prefix
-    else {
-        return Err(TemporalError::InvalidTimestamp);
-    };
-    let century = two_digits(y1, y2).ok_or(TemporalError::InvalidTimestamp)?;
-    let year = i32::from(century) * 100
-        + i32::from(two_digits(y3, y4).ok_or(TemporalError::InvalidTimestamp)?);
-    let month = two_digits(m1, m2).ok_or(TemporalError::InvalidTimestamp)?;
-    let day = two_digits(d1, d2).ok_or(TemporalError::InvalidTimestamp)?;
-    let clock = Clock::parse(clock).ok_or(TemporalError::InvalidTimestamp)?;
+    let (date, time) = prefix.split_at(10);
+    let date = GregorianParts::parse(date).ok_or(TemporalError::InvalidTimestamp)?;
+    let clock = time
+        .strip_prefix(b"T")
+        .and_then(Clock::parse)
+        .ok_or(TemporalError::InvalidTimestamp)?;
     let (fraction, offset_text) = strip_fraction(tail).ok_or(TemporalError::InvalidTimestamp)?;
     let offset = offset_seconds(offset_text).ok_or(TemporalError::InvalidTimestamp)?;
     if offset.is_some() != (policy == OffsetPolicy::Required) {
@@ -172,12 +196,7 @@ pub fn parse_timestamp(
         return Err(TemporalError::InvalidTimestamp);
     }
     let fraction = fraction_ticks(fraction, unit).ok_or(TemporalError::InvalidTimestamp)?;
-    if year == 0 {
-        return Err(TemporalError::InvalidDateTime);
-    }
-    let date =
-        Date::try_new_gregorian(year, month, day).map_err(|_| TemporalError::InvalidDateTime)?;
-    let seconds = (date.to_rata_die() - *UNIX_EPOCH) * SECONDS_PER_DAY
+    let seconds = date.days()? * SECONDS_PER_DAY
         + clock.seconds().ok_or(TemporalError::InvalidDateTime)?
         - offset.unwrap_or_default();
     if !(FIRST_SECOND..=LAST_SECOND).contains(&seconds) {
@@ -190,6 +209,26 @@ pub fn parse_timestamp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn date_and_timestamp_share_the_gregorian_leap_and_epoch_rules() {
+        assert_eq!(parse_date("1970-01-01"), Ok(0));
+        assert_eq!(parse_date("1969-12-31"), Ok(-1));
+        assert_eq!(
+            parse_date("1900-02-29"),
+            Err(TemporalError::InvalidDateTime)
+        );
+        assert_eq!(parse_date("1970-01-01\n"), Err(TemporalError::InvalidDate));
+        assert_eq!(
+            parse_date("2000-02-29").unwrap() * SECONDS_PER_DAY * 1_000,
+            parse_timestamp(
+                "2000-02-29T00:00:00Z",
+                TimeUnit::Milliseconds,
+                OffsetPolicy::Required
+            )
+            .unwrap()
+        );
+    }
 
     #[test]
     fn timestamp_preserves_i64_bounds_and_applies_offsets_before_precision_checks() {

@@ -21,6 +21,7 @@ pub mod projection;
 pub mod publication;
 pub mod reference;
 pub mod registry;
+pub mod scalar_text;
 pub mod temporal;
 pub mod text;
 #[cfg(unix)]
