@@ -10,15 +10,18 @@ use std::path::Path;
 use std::str;
 
 use polars_arrow::array::{
-    Array, MutableBinaryViewArray, MutablePrimitiveArray, PrimitiveArray, StructArray,
-    Utf8ViewArray,
+    Array, BinaryViewArray, BooleanArray, MutableBinaryViewArray, MutableBooleanArray,
+    MutablePrimitiveArray, PrimitiveArray, StructArray, Utf8ViewArray,
 };
 use polars_arrow::datatypes::{ArrowDataType, Field};
 
 use crate::config::{CsvDialect, TextSchema};
+use crate::dtypes::Scalar;
 use crate::ndjson::read_bounded_line;
 use crate::numeric_text::{IntegerSyntax, integer_form};
 use crate::parquet::ROW_GROUP_ROWS;
+use crate::scalar_text::{decode_binary, parse_boolean};
+use crate::temporal::parse_date;
 
 pub const MAX_TEXT_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_TEXT_BATCH_BYTES: usize = 2 * MAX_TEXT_RECORD_BYTES;
@@ -29,33 +32,65 @@ pub enum ColumnType {
     String,
     Int64,
     UInt64,
+    Boolean,
+    Date,
+    Binary,
 }
 
 impl ColumnType {
+    pub const ALL: [Self; 6] = [
+        Self::String,
+        Self::Int64,
+        Self::UInt64,
+        Self::Boolean,
+        Self::Date,
+        Self::Binary,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        let scalar = match self {
+            Self::String => Scalar::String,
+            Self::Int64 => Scalar::Int64,
+            Self::UInt64 => Scalar::UInt64,
+            Self::Boolean => Scalar::Boolean,
+            Self::Date => Scalar::Date,
+            Self::Binary => Scalar::Binary,
+        };
+        scalar.as_str()
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+
     fn dtype(self) -> ArrowDataType {
         match self {
             Self::String => ArrowDataType::Utf8View,
             Self::Int64 => ArrowDataType::Int64,
             Self::UInt64 => ArrowDataType::UInt64,
+            Self::Boolean => ArrowDataType::Boolean,
+            Self::Date => ArrowDataType::Date32,
+            Self::Binary => ArrowDataType::BinaryView,
         }
     }
 
     fn parse(self, field: &str, csv: bool) -> Option<Value<'_>> {
-        if matches!(self, Self::String) {
-            return Some(Value::String(field));
-        }
         let syntax = if csv {
             IntegerSyntax::Csv
         } else {
             IntegerSyntax::Json
         };
-        if !integer_form(field, syntax) {
-            return None;
-        }
         match self {
-            Self::Int64 => field.parse().ok().map(Value::Int64),
-            Self::UInt64 => field.parse().ok().map(Value::UInt64),
-            Self::String => unreachable!(),
+            Self::Int64 if integer_form(field, syntax) => field.parse().ok().map(Value::Int64),
+            Self::UInt64 if integer_form(field, syntax) => field.parse().ok().map(Value::UInt64),
+            Self::Int64 | Self::UInt64 => None,
+            Self::String => Some(Value::String(field)),
+            Self::Boolean => parse_boolean(field).ok().map(Value::Boolean),
+            Self::Date => {
+                let days = i32::try_from(parse_date(field).ok()?).ok()?;
+                Some(Value::Date(days))
+            }
+            Self::Binary => decode_binary(field).ok().map(Value::Binary),
         }
     }
 }
@@ -71,12 +106,18 @@ enum Value<'a> {
     String(&'a str),
     Int64(i64),
     UInt64(u64),
+    Boolean(bool),
+    Date(i32),
+    Binary(Vec<u8>),
 }
 
 enum Values {
     String(MutableBinaryViewArray<str>),
     Int64(MutablePrimitiveArray<i64>),
     UInt64(MutablePrimitiveArray<u64>),
+    Boolean(MutableBooleanArray),
+    Date(MutablePrimitiveArray<i32>),
+    Binary(MutableBinaryViewArray<[u8]>),
 }
 
 impl Values {
@@ -85,6 +126,9 @@ impl Values {
             ColumnType::String => Self::String(MutableBinaryViewArray::new()),
             ColumnType::Int64 => Self::Int64(MutablePrimitiveArray::new()),
             ColumnType::UInt64 => Self::UInt64(MutablePrimitiveArray::new()),
+            ColumnType::Boolean => Self::Boolean(MutableBooleanArray::new()),
+            ColumnType::Date => Self::Date(MutablePrimitiveArray::new()),
+            ColumnType::Binary => Self::Binary(MutableBinaryViewArray::new()),
         }
     }
 
@@ -96,6 +140,12 @@ impl Values {
             (Self::Int64(values), Value::Null) => values.push(None),
             (Self::UInt64(values), Value::UInt64(value)) => values.push(Some(value)),
             (Self::UInt64(values), Value::Null) => values.push(None),
+            (Self::Boolean(values), Value::Boolean(value)) => values.push(Some(value)),
+            (Self::Boolean(values), Value::Null) => values.push(None),
+            (Self::Date(values), Value::Date(value)) => values.push(Some(value)),
+            (Self::Date(values), Value::Null) => values.push(None),
+            (Self::Binary(values), Value::Binary(value)) => values.push_value(&value),
+            (Self::Binary(values), Value::Null) => values.push_null(),
             _ => unreachable!("value and builder are selected by the same column"),
         }
     }
@@ -105,6 +155,9 @@ impl Values {
             Self::String(values) => Box::new(Utf8ViewArray::from(values)),
             Self::Int64(values) => Box::new(PrimitiveArray::from(values)),
             Self::UInt64(values) => Box::new(PrimitiveArray::from(values)),
+            Self::Boolean(values) => Box::new(BooleanArray::from(values)),
+            Self::Date(values) => Box::new(PrimitiveArray::from(values).to(ArrowDataType::Date32)),
+            Self::Binary(values) => Box::new(BinaryViewArray::from(values)),
         }
     }
 }
@@ -172,14 +225,25 @@ fn json_value(data: &str, kind: ColumnType) -> Option<(Value<'_>, &str)> {
     if let Some(tail) = data.strip_prefix("null") {
         return Some((Value::Null, tail));
     }
-    if matches!(kind, ColumnType::String) {
+    if matches!(
+        kind,
+        ColumnType::String | ColumnType::Date | ColumnType::Binary
+    ) {
         let body = data.strip_prefix('"')?;
         let end = body.find(['"', '\\'])?;
         let (value, tail) = body.split_at(end);
         if !value.bytes().any(|b| b < 0x20) {
-            return Some((Value::String(value), tail.strip_prefix('"')?));
+            let tail = tail.strip_prefix('"')?;
+            return Some((kind.parse(value, false)?, tail));
         }
         return None;
+    }
+    if matches!(kind, ColumnType::Boolean) {
+        let end = data
+            .find(|character: char| !character.is_ascii_lowercase())
+            .unwrap_or(data.len());
+        let (value, tail) = data.split_at(end);
+        return Some((kind.parse(value, false)?, tail));
     }
     let end = data
         .find(|c: char| !c.is_ascii_digit() && c != '-')

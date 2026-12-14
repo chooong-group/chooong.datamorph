@@ -63,6 +63,7 @@ from chooong.datamorph.core.schema import (
 )
 from chooong.datamorph.core.spreadsheet import escape_label, escape_text
 from chooong.datamorph.rust import (
+    FLAT_TEXT_DTYPES,
     CsvOutputEncoding,
     CsvRecordReader,
     FlatTextReader,
@@ -74,7 +75,7 @@ from chooong.datamorph.rust import (
 
 MISSING = object()
 MAX_U32_ROWS: Final = 2**32 - 1
-FLAT_NATIVE_TYPES: Final = frozenset((pl.String(), pl.Int64(), pl.UInt64()))
+FLAT_NATIVE_TYPES: Final = frozenset(FLAT_TEXT_DTYPES)
 PLAIN_JSON_KEY: Final = re.compile(r'[^"\\\x00-\x1f]+')
 
 
@@ -342,7 +343,8 @@ class TextReader:
         return row
 
     def native_reader(self, limit: int, decoder: JsonRecords) -> FlatTextReader | None:
-        if any(column.dtype not in FLAT_NATIVE_TYPES for column in self.columns):
+        schema = [(column.name, str(column.dtype)) for column in self.columns]
+        if any(dtype not in FLAT_NATIVE_TYPES for _, dtype in schema):
             return None
         if isinstance(self.source, CsvSource):
             if self.source.encoding is not CsvEncoding.UTF8:
@@ -354,9 +356,7 @@ class TextReader:
             ):
                 return None
             dialect = None
-        return FlatTextReader(
-            self.path, [(column.name, str(column.dtype)) for column in self.columns], limit, dialect
-        )
+        return FlatTextReader(self.path, schema, limit, dialect)
 
     def batches(
         self,

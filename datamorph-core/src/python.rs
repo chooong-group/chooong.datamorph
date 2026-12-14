@@ -1114,12 +1114,8 @@ impl FlatTextReader {
         let schema = schema
             .into_iter()
             .map(|(name, dtype)| {
-                let kind = match Scalar::parse(&dtype) {
-                    Some(Scalar::String) => ColumnType::String,
-                    Some(Scalar::Int64) => ColumnType::Int64,
-                    Some(Scalar::UInt64) => ColumnType::UInt64,
-                    _ => return Err(PyValueError::new_err("unsupported flat text type")),
-                };
+                let kind = ColumnType::from_name(&dtype)
+                    .ok_or_else(|| PyValueError::new_err("unsupported flat text type"))?;
                 Ok((name, kind))
             })
             .collect::<PyResult<_>>()?;
@@ -1154,6 +1150,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_CONFIG_BYTES", MAX_CONFIG_BYTES)?;
     module.add("MAX_TEXT_RECORD_BYTES", MAX_TEXT_RECORD_BYTES)?;
     module.add("MAX_TEXT_BATCH_BYTES", MAX_TEXT_BATCH_BYTES)?;
+    module.add("FLAT_TEXT_DTYPES", ColumnType::ALL.map(ColumnType::as_str))?;
     module.add("PARQUET_ROW_GROUP_ROWS", ROW_GROUP_ROWS)?;
     module.add("PARQUET_ROW_GROUP_BYTES", ROW_GROUP_BYTES)?;
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;

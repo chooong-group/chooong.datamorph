@@ -431,6 +431,45 @@ def test_source_rejects_bad_fields_before_pipeline_steps(
     )
 
 
+@pytest.mark.parametrize("source_format", TEXT)
+def test_typed_text_prefix_and_bad_record_keep_the_same_row_order(
+    tmp_path: Path, source_format: str
+) -> None:
+    source = tmp_path / "input"
+    output = tmp_path / "output.parquet"
+    error = tmp_path / "errors.ndjson"
+    if source_format == "csv":
+        source.write_bytes(
+            b"active,day,blob\r\ntrue,1969-12-31,YQ==\r\n"
+            b"false,1900-02-29,YR==\r\nfalse,2000-02-29,\r\n"
+        )
+    else:
+        source.write_bytes(
+            b'{"active":true,"day":"1969-12-31","blob":"YQ=="}\n'
+            b'{"active":false,"day":"1900-02-29","blob":"YR=="}\n'
+            b'{"blob":"","day":"2000-02-29","active":false}\n'
+        )
+    config = make_config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": output_schema(("active", "day", "blob"), ("Boolean", "Date", "Binary")),
+        },
+        {"format": "parquet", "path": output},
+        error=error,
+    )
+    report = Pipeline(config).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows) == (3, 2, 1)
+    rows = pl.read_parquet(output)
+    assert tuple(rows.schema.dtypes()) == (pl.Boolean(), pl.Date(), pl.Binary())
+    assert rows.rows() == [(True, date(1969, 12, 31), b"a"), (False, date(2000, 2, 29), b"")]
+    events = read_json(error)
+    assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
+        (1, "day", "SOURCE_VALUE_INVALID"),
+        (1, "blob", "SOURCE_VALUE_INVALID"),
+    ]
+
+
 def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Path) -> None:
     source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
     source.write_bytes(
