@@ -12,12 +12,15 @@ use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyCapsule, PyList, PyString};
+use pyo3::types::{PyBytes, PyCapsule, PyInt, PyList, PyString};
 
 use crate::calendar::{self, PersianYearError};
 use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
+use crate::numeric_text::{
+    FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
+};
 use crate::parquet::{self, ParquetPartError};
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
 use crate::registry::{self, EntryPointRejection, PinError};
@@ -140,6 +143,51 @@ fn parse_polars_dtype<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, P
         .parse::<Dtype>()
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     polars_dtype(&py.import("polars")?, dtype)
+}
+
+impl From<InvalidInteger> for PyErr {
+    fn from(error: InvalidInteger) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn integer_bounds(name: &str) -> PyResult<(i128, u128)> {
+    let bounds = Scalar::parse(name)
+        .and_then(IntegerBounds::from_scalar)
+        .ok_or(InvalidInteger)?;
+    Ok((bounds.minimum, bounds.maximum))
+}
+
+#[pyfunction]
+fn parse_csv_integer<'py>(
+    py: Python<'py>,
+    value: &Bound<'_, PyString>,
+    minimum: i128,
+    maximum: u128,
+) -> PyResult<Bound<'py, PyInt>> {
+    let value = value.to_str().map_err(|_| InvalidInteger)?;
+    match (IntegerBounds { minimum, maximum }).parse_csv(value)? {
+        IntegerValue::Negative(value) => value.into_pyobject(py).map_err(Into::into),
+        IntegerValue::Nonnegative(value) => value.into_pyobject(py).map_err(Into::into),
+    }
+}
+
+impl From<InvalidFixedPoint> for PyErr {
+    fn from(error: InvalidFixedPoint) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn normalize_fixed_point(
+    value: &Bound<'_, PyString>,
+    precision: usize,
+    scale: usize,
+    trim_trailing_zeros: bool,
+) -> PyResult<String> {
+    let value = value.to_str().map_err(|_| InvalidFixedPoint)?;
+    Ok(FixedPoint::parse(value, precision, scale, trim_trailing_zeros)?.to_string())
 }
 
 impl From<TemporalError> for PyErr {
@@ -437,6 +485,9 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;
+    module.add_function(wrap_pyfunction!(integer_bounds, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_csv_integer, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize_fixed_point, module)?)?;
     module.add_function(wrap_pyfunction!(parse_time_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_class::<EntryPointAdmission>()?;

@@ -4,6 +4,7 @@ pub mod calendar;
 pub mod config;
 pub mod diagnostics;
 pub mod dtypes;
+pub mod numeric_text;
 pub mod parquet;
 pub mod plugin_contract;
 pub mod registry;

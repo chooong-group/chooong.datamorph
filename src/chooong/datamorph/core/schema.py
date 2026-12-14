@@ -22,26 +22,24 @@ from chooong.datamorph.core.dtypes import MAX_DECIMAL_PRECISION, parse_dtype
 from chooong.datamorph.core.errors import ResourceLimitError, SchemaError
 from chooong.datamorph.rust import FIRST_SECOND as FIRST_SECOND
 from chooong.datamorph.rust import LAST_SECOND as LAST_SECOND
-from chooong.datamorph.rust import TIME_UNITS, parse_time_ticks, parse_timestamp_ticks
+from chooong.datamorph.rust import (
+    TIME_UNITS,
+    integer_bounds,
+    normalize_fixed_point,
+    parse_csv_integer,
+    parse_time_ticks,
+    parse_timestamp_ticks,
+)
 
 MAX_PRECISION: Final = MAX_DECIMAL_PRECISION
-INTEGER_VALUE = re.compile(r"[+-]?[0-9]{1,39}")
-DECIMAL_VALUE = re.compile(r"[+-]?([0-9]+)(?:\.([0-9]+))?")
 UNIT_DIGITS: Final = MappingProxyType({unit: digits for unit, digits, _ in TIME_UNITS})
 TICKS_PER_SECOND: Final = MappingProxyType({unit: ticks for unit, _, ticks in TIME_UNITS})
 
 
 def decimal(value: object, dtype: pl.Decimal, *, trim_trailing_zeros: bool = False) -> Decimal:
-    if isinstance(value, str) and (match := DECIMAL_VALUE.fullmatch(value)):
-        whole = match[1].lstrip("0")
-        fraction = match[2] or ""
-        if trim_trailing_zeros:
-            fraction = fraction.rstrip("0")
+    if isinstance(value, str):
         precision = dtype.precision if dtype.precision is not None else MAX_PRECISION
-        if len(whole) <= precision - dtype.scale and len(fraction) <= dtype.scale:
-            # Remove leading zeros before constructing large coefficients.
-            unsigned = (whole or "0") + ("." + fraction if fraction else "")
-            return Decimal(("-" if value.startswith("-") else "") + unsigned)
+        return Decimal(normalize_fixed_point(value, precision, dtype.scale, trim_trailing_zeros))
     raise ValueError("expected a fixed-point string within the declared precision and scale")
 
 
@@ -58,14 +56,11 @@ class IntegerBounds:
 
     @classmethod
     def for_type(cls, name: str) -> IntegerBounds:
-        if name.startswith("UInt"):
-            return cls(0, 2 ** int(name[4:]) - 1)
-        limit = 2 ** (int(name[3:]) - 1)
-        return cls(-limit, limit - 1)
+        return cls(*integer_bounds(name))
 
     def parse(self, value: object, *, csv: bool) -> int:
-        if csv and isinstance(value, str) and INTEGER_VALUE.fullmatch(value):
-            value = int(value)
+        if csv and isinstance(value, str):
+            return parse_csv_integer(value, self.minimum, self.maximum)
         if (
             isinstance(value, int)
             and not isinstance(value, bool)

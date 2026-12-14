@@ -16,6 +16,7 @@ use polars_arrow::array::{
 use polars_arrow::datatypes::{ArrowDataType, Field};
 
 use crate::config::{CsvDialect, TextSchema};
+use crate::numeric_text::{IntegerSyntax, integer_form};
 
 #[derive(Clone, Copy)]
 pub enum ColumnType {
@@ -37,15 +38,12 @@ impl ColumnType {
         if matches!(self, Self::String) {
             return Some(Value::String(field));
         }
-        let digits = field
-            .strip_prefix('-')
-            .or_else(|| if csv { field.strip_prefix('+') } else { None })
-            .unwrap_or(field);
-        if digits.is_empty()
-            || digits.len() > 39
-            || (!csv && digits.len() > 1 && digits.starts_with('0'))
-            || !digits.bytes().all(|b| b.is_ascii_digit())
-        {
+        let syntax = if csv {
+            IntegerSyntax::Csv
+        } else {
+            IntegerSyntax::Json
+        };
+        if !integer_form(field, syntax) {
             return None;
         }
         match self {
