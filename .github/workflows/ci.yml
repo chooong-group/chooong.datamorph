@@ -144,6 +144,7 @@ jobs:
             echo "::endgroup::"
           done
       - run: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
+      - run: cargo test --manifest-path datamorph-core/Cargo.toml --locked --no-default-features
       - run: >-
           cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets --
           -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc

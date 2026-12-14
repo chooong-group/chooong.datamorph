@@ -1,44 +1,71 @@
 //! Assemble a Parquet result from bounded, independently encoded Polars row groups.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::fmt;
+use std::io::{self, Write};
 
 use polars_parquet_format::thrift::protocol::{TCompactInputProtocol, TCompactOutputProtocol};
 use polars_parquet_format::{ColumnChunk, FileMetaData, OffsetIndex};
-use pyo3::exceptions::PyValueError;
-use pyo3::prelude::*;
 
 const MAGIC: &[u8; 4] = b"PAR1";
 
-fn invalid(message: &str) -> PyErr {
-    PyValueError::new_err(format!("invalid Parquet fragment: {message}"))
+#[derive(Debug)]
+pub enum ParquetPartError {
+    Io(io::Error),
+    InvalidFragment(String),
 }
 
-fn shift(offset: i64, base: i64) -> PyResult<i64> {
+impl fmt::Display for ParquetPartError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => fmt::Display::fmt(error, formatter),
+            Self::InvalidFragment(message) => {
+                write!(formatter, "invalid Parquet fragment: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ParquetPartError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::InvalidFragment(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for ParquetPartError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ParquetPartError {
+    ParquetPartError::InvalidFragment(message.into())
+}
+
+fn shift(offset: i64, base: i64) -> Result<i64, ParquetPartError> {
     offset
         .checked_add(base)
         .filter(|_| offset >= 4)
         .ok_or_else(|| invalid("invalid file offset"))
 }
 
-fn shift_optional(offset: &mut Option<i64>, base: i64) -> PyResult<()> {
+fn shift_optional(offset: &mut Option<i64>, base: i64) -> Result<(), ParquetPartError> {
     *offset = offset.map(|value| shift(value, base)).transpose()?;
     Ok(())
 }
 
-#[pyclass(name = "ParquetParts", module = "chooong.datamorph.rust")]
-pub(crate) struct ParquetParts {
-    output: Option<BufWriter<File>>,
+/// Assemble a complete file in an empty staged writer at offset zero.
+/// Discard the staged output on error.
+pub struct ParquetParts<W: Write> {
+    output: Option<W>,
     position: i64,
     footer: Option<FileMetaData>,
 }
 
-#[pymethods]
-impl ParquetParts {
-    #[new]
-    fn new(path: PathBuf) -> PyResult<Self> {
-        let mut output = BufWriter::new(File::create(path)?);
+impl<W: Write> ParquetParts<W> {
+    pub fn new(mut output: W) -> Result<Self, ParquetPartError> {
         output.write_all(MAGIC)?;
         Ok(Self {
             output: Some(output),
@@ -47,7 +74,7 @@ impl ParquetParts {
         })
     }
 
-    fn append(&mut self, fragment: &[u8]) -> PyResult<()> {
+    pub fn append(&mut self, fragment: &[u8]) -> Result<(), ParquetPartError> {
         let (body, mut footer) = read_fragment(fragment)?;
         if let Some(current) = &self.footer
             && (current.schema != footer.schema
@@ -78,7 +105,7 @@ impl ParquetParts {
         Ok(())
     }
 
-    fn finish(&mut self) -> PyResult<i64> {
+    pub fn finish(&mut self) -> Result<i64, ParquetPartError> {
         let mut output = self
             .output
             .take()
@@ -89,7 +116,7 @@ impl ParquetParts {
             .ok_or_else(|| invalid("missing schema"))?;
         let len = footer
             .write_to_out_protocol(&mut TCompactOutputProtocol::new(&mut output))
-            .map_err(|error| invalid(&error.to_string()))?;
+            .map_err(|error| invalid(error.to_string()))?;
         let len = u32::try_from(len).map_err(|_| invalid("footer exceeds the Parquet limit"))?;
         output.write_all(&len.to_le_bytes())?;
         output.write_all(MAGIC)?;
@@ -97,13 +124,11 @@ impl ParquetParts {
         Ok(footer.num_rows)
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.output.take();
     }
-}
 
-impl ParquetParts {
-    fn write(&mut self, data: &[u8]) -> PyResult<()> {
+    fn write(&mut self, data: &[u8]) -> Result<(), ParquetPartError> {
         let output = self
             .output
             .as_mut()
@@ -117,7 +142,12 @@ impl ParquetParts {
         Ok(())
     }
 
-    fn rebase_column(&mut self, column: &mut ColumnChunk, body: &[u8], base: i64) -> PyResult<()> {
+    fn rebase_column(
+        &mut self,
+        column: &mut ColumnChunk,
+        body: &[u8],
+        base: i64,
+    ) -> Result<(), ParquetPartError> {
         if column.file_path.is_some()
             || column.crypto_metadata.is_some()
             || column.encrypted_column_metadata.is_some()
@@ -147,7 +177,7 @@ impl ParquetParts {
                 .and_then(|tail| tail.get(..len))
                 .ok_or_else(|| invalid("offset index outside fragment"))?;
             let mut index = OffsetIndex::read_from_in_protocol(&mut reader(raw))
-                .map_err(|error| invalid(&error.to_string()))?;
+                .map_err(|error| invalid(error.to_string()))?;
             for page in &mut index.page_locations {
                 page.offset = shift(page.offset, base)?;
             }
@@ -155,7 +185,7 @@ impl ParquetParts {
             let mut encoded = Vec::new();
             index
                 .write_to_out_protocol(&mut TCompactOutputProtocol::new(&mut encoded))
-                .map_err(|error| invalid(&error.to_string()))?;
+                .map_err(|error| invalid(error.to_string()))?;
             column.offset_index_offset = Some(self.position);
             column.offset_index_length =
                 Some(i32::try_from(encoded.len()).map_err(|_| invalid("offset index too large"))?);
@@ -169,7 +199,7 @@ fn reader(bytes: &[u8]) -> TCompactInputProtocol<&[u8]> {
     TCompactInputProtocol::new(bytes, bytes.len().saturating_mul(64))
 }
 
-fn read_fragment(fragment: &[u8]) -> PyResult<(&[u8], FileMetaData)> {
+fn read_fragment(fragment: &[u8]) -> Result<(&[u8], FileMetaData), ParquetPartError> {
     if fragment.len() < 12 || !fragment.starts_with(MAGIC) || !fragment.ends_with(MAGIC) {
         return Err(invalid("missing header or footer magic"));
     }
@@ -181,7 +211,7 @@ fn read_fragment(fragment: &[u8]) -> PyResult<(&[u8], FileMetaData)> {
         .ok_or_else(|| invalid("footer outside fragment"))?;
     let footer =
         FileMetaData::read_from_in_protocol(&mut reader(&fragment[footer_start..footer_end]))
-            .map_err(|error| invalid(&error.to_string()))?;
+            .map_err(|error| invalid(error.to_string()))?;
     if footer.encryption_algorithm.is_some() || footer.footer_signing_key_metadata.is_some() {
         return Err(invalid("expected unencrypted metadata"));
     }
@@ -242,20 +272,11 @@ mod tests {
             None,
         );
         let fragment = encode_fragment(b"row", &footer);
-        let path = std::env::temp_dir().join(format!(
-            "datamorph-parquet-{}-{:?}.parquet",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let mut writer = ParquetParts::new(path.clone()).unwrap();
+        let mut result = Vec::new();
+        let mut writer = ParquetParts::new(&mut result).unwrap();
         writer.append(&fragment).unwrap();
         writer.append(&fragment).unwrap();
         assert_eq!(writer.finish().unwrap(), 10);
-        let result = std::fs::read(&path).unwrap();
-        std::fs::remove_file(path).unwrap();
         let (body, merged) = read_fragment(&result).unwrap();
         assert_eq!(body, b"rowrow");
         assert_eq!(merged.num_rows, 10);

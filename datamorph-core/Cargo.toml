@@ -9,15 +9,19 @@ repository = "https://github.com/chooong-group/chooong.datamorph"
 
 [lib]
 name = "rust"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["python"]
+python = ["dep:pyo3", "dep:polars-arrow", "dep:polars-core", "dep:polars-ffi"]
 
 [dependencies]
 icu_calendar = { version = "=2.4.0", default-features = false }
-polars-arrow = { version = "=0.55.1", default-features = false }
-polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"] }
-polars-ffi = { version = "=0.55.1", default-features = false }
+polars-arrow = { version = "=0.55.1", default-features = false, optional = true }
+polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"], optional = true }
+polars-ffi = { version = "=0.55.1", default-features = false, optional = true }
 polars-parquet-format = "=0.1.0"
-pyo3 = { version = "=0.30.1", features = ["abi3-py312"] }
+pyo3 = { version = "=0.30.1", features = ["abi3-py312"], optional = true }
 
 [profile.release]
 # rustc's strip pass can misalign Mach-O string tables on macOS 27.
