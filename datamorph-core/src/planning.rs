@@ -78,9 +78,87 @@ impl ValidationKeys {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DiagnosticRoute {
+    Disabled,
+    Empty,
+    Direct,
+    Fragments,
+}
+
+impl DiagnosticRoute {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Empty => "empty",
+            Self::Direct => "direct",
+            Self::Fragments => "fragments",
+        }
+    }
+}
+
+pub struct CheckpointStage {
+    pub checkpoint: String,
+    pub fragment: String,
+    pub direct_result: bool,
+}
+
+pub struct CheckpointLayout {
+    pub diagnostics: DiagnosticRoute,
+    pub stages: Vec<Option<CheckpointStage>>,
+}
+
+impl CheckpointLayout {
+    pub fn plan(issues: &[bool], diagnostics_enabled: bool, stream_last: bool) -> Self {
+        let final_stage = issues.len().checked_sub(1);
+        let mut count = 0;
+        let stages = issues
+            .iter()
+            .enumerate()
+            .map(|(index, has_issues)| {
+                has_issues.then(|| {
+                    count += 1;
+                    CheckpointStage {
+                        checkpoint: format!("step-{index}.parquet"),
+                        fragment: format!("step-{index}-errors.parquet"),
+                        direct_result: stream_last && final_stage == Some(index),
+                    }
+                })
+            })
+            .collect();
+        let diagnostics = match (diagnostics_enabled, count) {
+            (false, _) => DiagnosticRoute::Disabled,
+            (true, 0) => DiagnosticRoute::Empty,
+            (true, 1) => DiagnosticRoute::Direct,
+            (true, _) => DiagnosticRoute::Fragments,
+        };
+        Self {
+            diagnostics,
+            stages,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_layout_keeps_step_indices_and_streams_only_the_final_checkpoint() {
+        let layout = CheckpointLayout::plan(&[false, true, false, true], true, true);
+        assert_eq!(layout.diagnostics, DiagnosticRoute::Fragments);
+        assert!(layout.stages[0].is_none());
+        assert!(!layout.stages[1].as_ref().unwrap().direct_result);
+        assert!(layout.stages[2].is_none());
+        let last = layout.stages[3].as_ref().unwrap();
+        assert_eq!(last.checkpoint, "step-3.parquet");
+        assert_eq!(last.fragment, "step-3-errors.parquet");
+        assert!(last.direct_result);
+        assert_eq!(
+            CheckpointLayout::plan(&[], true, true).diagnostics,
+            DiagnosticRoute::Empty
+        );
+    }
 
     #[test]
     fn internal_names_skip_reserved_columns_and_keys_round_trip() {

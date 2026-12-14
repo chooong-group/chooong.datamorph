@@ -33,7 +33,9 @@ use crate::numeric_text::{
 use crate::parquet::{self, ParquetPartError};
 #[cfg(unix)]
 use crate::path_policy::{self, PathPolicyError};
-use crate::planning::{self, InvalidValidationKey, ValidationIssue, ValidationKeys};
+use crate::planning::{
+    self, CheckpointLayout, InvalidValidationKey, ValidationIssue, ValidationKeys,
+};
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
 use crate::projection::{self, Projection, ProjectionError};
 #[cfg(unix)]
@@ -218,6 +220,37 @@ fn decode_validation_key(key: u64, issues: usize) -> PyResult<Option<(usize, boo
             ValidationIssue::Rejected(index) => (index, false),
             ValidationIssue::InvalidMask(index) => (index, true),
         }))
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "CheckpointStage", frozen)]
+struct PyCheckpointStage {
+    #[pyo3(get)]
+    checkpoint: String,
+    #[pyo3(get)]
+    fragment: String,
+    #[pyo3(get)]
+    direct_result: bool,
+}
+
+#[pyfunction]
+fn plan_checkpoints(
+    issues: Vec<bool>,
+    diagnostics_enabled: bool,
+    stream_last: bool,
+) -> (&'static str, Vec<Option<PyCheckpointStage>>) {
+    let plan = CheckpointLayout::plan(&issues, diagnostics_enabled, stream_last);
+    let stages = plan
+        .stages
+        .into_iter()
+        .map(|stage| {
+            stage.map(|stage| PyCheckpointStage {
+                checkpoint: stage.checkpoint,
+                fragment: stage.fragment,
+                direct_result: stage.direct_result,
+            })
+        })
+        .collect();
+    (plan.diagnostics.as_str(), stages)
 }
 
 impl From<DiagnosticConfigError> for PyErr {
@@ -1114,6 +1147,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(bind_column_rename, module)?)?;
     module.add_function(wrap_pyfunction!(validation_keys, module)?)?;
     module.add_function(wrap_pyfunction!(decode_validation_key, module)?)?;
+    module.add_function(wrap_pyfunction!(plan_checkpoints, module)?)?;
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;
@@ -1160,6 +1194,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<EntryPointAdmission>()?;
     module.add_class::<PluginCatalog>()?;
     module.add_class::<PyInternalNames>()?;
+    module.add_class::<PyCheckpointStage>()?;
     module.add_class::<PyCgroupV2>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<CsvRecordReader>()?;
