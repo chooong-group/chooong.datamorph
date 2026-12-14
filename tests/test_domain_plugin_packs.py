@@ -97,6 +97,19 @@ def test_policy_normalization_checks_reference_collisions(
     bad = make_step(plugin, {"policy_id": "policy"}, {"profile": conflicting})
     with pytest.raises(StepValidationError, match="distinct reference policy IDs"):
         build_pipeline(tmp_path, frame, [bad], registry).compile()
+    invalid_reference = {**profile, "reference_ids": ["ZZ-0042"]}
+    bad = make_step(plugin, {"policy_id": "policy"}, {"profile": invalid_reference})
+    with pytest.raises(StepValidationError, match="reference policy ID fails"):
+        build_pipeline(tmp_path, frame, [bad], registry).compile()
+
+    identity = make_step(
+        plugin,
+        {"policy_id": "policy"},
+        {"profile": {"insurer_id": "ACME", "version": "ids-2", "pattern": None}},
+    )
+    canonical = pl.DataFrame({"policy": ["ab-00-42", "AB-00-42", None]})
+    plain = build_pipeline(tmp_path, canonical, [identity], registry).compile().run()
+    assert pl.read_parquet(plain.output_file)["result"].to_list() == canonical["policy"].to_list()
 
 
 @pytest.mark.parametrize(
@@ -193,6 +206,12 @@ def test_policy_lookup_respects_effective_dates_and_rejects_overlaps(
     invalid = make_step(step.plugin, inputs, {"end_inclusive": True, "snapshot": snapshot})
     with pytest.raises(StepValidationError, match="overlapping policy intervals"):
         build_pipeline(tmp_path, frame, [invalid], registry).compile()
+    reversed_snapshot = {**snapshot, "entries": [{**first, "valid_until": "2024-12-31"}]}
+    reversed_period = make_step(
+        step.plugin, inputs, {"end_inclusive": False, "snapshot": reversed_snapshot}
+    )
+    with pytest.raises(StepValidationError, match="reversed or empty policy interval"):
+        build_pipeline(tmp_path, frame, [reversed_period], registry).compile()
     amended = {**first, "valid_from": "2024-12-01"}
     corrected = {**snapshot, "version": "rev-2", "entries": [amended, second, open_period, other]}
     update = make_step(step.plugin, inputs, {"end_inclusive": False, "snapshot": corrected})
@@ -279,6 +298,23 @@ def test_vin_normalization_and_regulatory_check_digit(
     assert pl.read_parquet(result.output_file)["result"].item() == leading["vin"].item()
 
 
+@pytest.mark.parametrize(
+    ("separator", "accepted", "rejected"),
+    [
+        ("none", VIN_WITH_X, "1M8 GDM9AXKP042788"),
+        ("space", "1M8 GDM9AXKP042788", "1M8-GDM9AXKP042788"),
+    ],
+)
+def test_vin_normalizes_only_the_configured_separator(
+    tmp_path: Path, registry: PluginRegistry, separator: str, accepted: str, rejected: str
+) -> None:
+    config = make_step("automotive.vin.normalize", {"vin": "vin"}, {"separator": separator})
+    frame = pl.DataFrame({"vin": [accepted, rejected]})
+    report = build_pipeline(tmp_path, frame, [config], registry).compile().run()
+    assert pl.read_parquet(report.output_file)["result"].to_list() == [VIN_WITH_X]
+    assert report.error_counts_by_code == {"VIN_FORMAT_INVALID": 1}
+
+
 def test_odometer_conversion_exact_and_bounded(tmp_path: Path, registry: PluginRegistry) -> None:
     maximum_whole_km = Decimal("9" * 26)
     readings = [
@@ -348,6 +384,13 @@ def test_odometer_pair_requires_order_and_comparable_types(
             [step],
             registry,
         ).compile()
+    with pytest.raises(StepValidationError, match="same Decimal"):
+        build_pipeline(
+            tmp_path,
+            frame.with_columns(pl.col("current_km").cast(pl.Decimal(15, 2))),
+            [step],
+            registry,
+        ).compile()
 
 
 def test_manufacturer_format_and_exact_bom_keys(tmp_path: Path, registry: PluginRegistry) -> None:
@@ -396,6 +439,13 @@ def test_manufacturer_format_and_exact_bom_keys(tmp_path: Path, registry: Plugin
     duplicate = make_step(lookup.plugin, roles, {**SNAPSHOT, "entries": [*catalog, catalog[0]]})
     with pytest.raises(StepValidationError, match="duplicate manufacturer and MPN"):
         build_pipeline(tmp_path, frame, [duplicate], registry).compile()
+    invalid_pattern = make_step(
+        normalize.plugin,
+        roles,
+        {**SNAPSHOT, "profiles": [{"manufacturer_id": "A", "pattern": "[A-Z"}]},
+    )
+    with pytest.raises(StepValidationError, match="invalid regex"):
+        build_pipeline(tmp_path, frame, [invalid_pattern], registry).compile()
 
 
 def test_package_alias_requires_measurement_system(
@@ -421,6 +471,16 @@ def test_package_alias_requires_measurement_system(
         "QFN-16",
         None,
     ]
+    alias = {"label": "0603", "package_code": "other-0603"}
+    for conflicting, message in (
+        ({**alias, "measurement_system": "metric"}, "duplicate aliases"),
+        (alias, "both unit-independent and unit-specific"),
+    ):
+        invalid = make_step(
+            step.plugin, roles, {**SNAPSHOT, "entries": [*params["entries"], conflicting]}
+        )
+        with pytest.raises(StepValidationError, match=message):
+            build_pipeline(tmp_path, frame, [invalid], registry).compile()
 
 
 @pytest.mark.parametrize(
@@ -428,8 +488,8 @@ def test_package_alias_requires_measurement_system(
     [
         (
             "resistance",
-            ["4k7", "1 mΩ", "1 MΩ", "4F", "broken", "9" * 21 + " Ω", "3", None],
-            [Decimal("4700"), Decimal("0.001"), Decimal("1000000")],
+            ["4k7", "4R7", "1 mΩ", "1 MΩ", "4F", "broken", "9" * 21 + " Ω", "3", None],
+            [Decimal("4700"), Decimal("4.7"), Decimal("0.001"), Decimal("1000000")],
             "Ω",
         ),
         (
@@ -458,7 +518,7 @@ def test_component_value_exact_si_and_syntax(
     )
     result = pl.read_parquet(report.output_file)["result"]
     assert result.struct.field("amount").to_list() == [*amounts, None]
-    assert result.struct.field("unit").to_list() == [unit, unit, unit, None]
+    assert result.struct.field("unit").to_list() == [unit] * len(amounts) + [None]
     assert result.struct.field("amount").dtype == pl.Decimal(38, 18)
     assert report.error_counts_by_code == {
         "COMPONENT_VALUE_INVALID": 1,

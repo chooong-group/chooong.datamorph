@@ -76,6 +76,7 @@ record values. Inspect chained causes only in a trusted debugging environment.
 | --- | --- |
 | `ConfigurationError` | `PipelineConfig.from_json(...)` rejected JSON or a configuration cannot be used. The existing Pydantic validation methods retain their validation errors. |
 | `SourceRecordError` | A text input is structurally invalid or a field has an invalid value. A parser limit raises `SourceLimitError`. |
+| `SourceChangedError` | The input changed between compilation and execution. Recompile against the intended source. |
 | `SchemaError` | A source or sink schema cannot be used. |
 | `ResourceLimitError` | A parser or writer exceeded an enforced limit. Oversized serialized records raise `OutputLimitError`. |
 | `DataMorphIOError` | A filesystem operation failed. Missing files and denied access have dedicated subclasses. |
@@ -88,6 +89,8 @@ record values. Inspect chained causes only in a trusted debugging environment.
 | `PublicationConflictError` | A destination is occupied or changed before commit. It also satisfies `FileExistsError`. |
 | `PublicationIOError` | The filesystem refused to publish an artifact. |
 | `PublicationIntegrityError` | Manifest or artifact data failed verification during recovery. |
+| `PublicationDurabilityError` | The manifest is visible, but syncing its directory failed. Verify the visible manifest with `recover_publication`. |
 | `PartialPublicationError` | The result was published and publishing its diagnostics failed. Inspect `output_file` and `error_file`. |
 
+The [CLI](cli.md#output-and-exit-codes) exposes these codes as JSON.
 See [row diagnostics and target publication](pipelines.md#reject-individual-rows).

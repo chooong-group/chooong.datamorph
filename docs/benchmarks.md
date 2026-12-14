@@ -119,6 +119,31 @@ Use `--scope compute` on an input that fits in memory to measure the compiled
 value and mask expressions on preloaded data. Both scopes verify the overflow
 mask and nullable result. Vary `--batch-size` for the Python backends.
 
+For the mixed invoice workload, pass `--workload invoice` to both
+`generate` and `measure`. The pipeline strips invoice references, parses
+decimal amounts, calculates a 30-day due date and projects a field from
+the routing struct. It uses the same checked increment stage for each
+backend. A Python reference checks the text, decimal, date and struct
+results outside the timer. These shared operations contribute to the
+pipeline time. Use the scalar compute scope for isolated timing of the
+backend stage.
+
+On Linux ARM64, the installed wheel processed the same 100,000 invoice
+rows in all four pipelines with one Polars thread, a 1 GiB cgroup and
+zero swap. Python Batch and Bubblewrap used at most 8,192 rows per
+callback. The result SHA-256 matched across the four backends. These
+are medians over ten runs after one warm-up per backend.
+
+| Backend | Seconds | Parent peak RSS MiB |
+| --- | ---: | ---: |
+| Direct Polars expression | 0.2453 | 155.85 |
+| Rust expression | 0.2452 | 159.24 |
+| Python batch | 0.2551 | 160.33 |
+| Bubblewrap isolation | 0.8777 | 158.86 |
+
+Parent RSS excludes the isolated workers. Their own cgroups limit each
+worker to 256 MiB of memory with no swap.
+
 To compare `benchmark.isolated.increment`, place
 `benchmarks/increment_worker.py` at `/increment.py` in a dedicated Python
 runtime tree. Pass `--bubblewrap`, `--runtime`, `--cgroup` and, if needed,
@@ -670,6 +695,27 @@ The 10-million-row inputs occupied 6,455,365,314 bytes for XML and
 and verified 10,031 diagnostic records.
 
 ### Run the Industry benchmark
+
+For an installed wheel on a native host, run the full-directory path with
+a local verified D.96A archive. This profile validates complete interchanges,
+compares the line total and extracts every supplier item identifier.
+`--host-measurement` records process metrics without requiring a private
+Linux cgroup. The native wheel jobs publish this profile's raw JSON so the
+platform's counters and checksum can be inspected with its result.
+
+On Linux ARM64 with one Polars thread and a 1 GiB cgroup, the full
+directory pipeline processed 100,000 interchanges in 17.63 seconds,
+rejected all 101 invalid inputs and verified every retained item ID.
+Process peak RSS was 177.7 MiB and the cgroup peaked at 421.5 MiB.
+
+```bash
+scratch=$(mktemp -d)
+python -E -m benchmarks.industry_plugins generate "$scratch" \
+  --format edifact-directory --rows 100000
+python -E -m benchmarks.industry_plugins measure "$scratch" \
+  --format edifact-directory --rows 100000 --host-measurement --diagnostics \
+  --edifact-archive /srv/edifact/96A/original.zip
+```
 
 Use the `datamorph-bench:local` image from
 [Reproduce the limited runs](#reproduce-the-limited-runs). Set `scratch` to
