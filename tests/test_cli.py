@@ -11,8 +11,14 @@ import pytest
 
 
 def cli(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    binary = os.environ.get("DATAMORPH_TEST_CLI")
+    command = (
+        [str(Path(binary).resolve(strict=True))]
+        if binary
+        else [sys.executable, "-I", "-m", "chooong.datamorph"]
+    )
     return subprocess.run(
-        [sys.executable, "-I", "-m", "chooong.datamorph", *args],
+        [*command, *args],
         cwd=path,
         capture_output=True,
         text=True,
