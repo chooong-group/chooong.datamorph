@@ -22,7 +22,7 @@ from chooong.datamorph.core.plugin_api import (
 )
 
 POLARS_VERSION: Final = "1.44.2"
-VALUE: Final = "value"
+VALUE: Final = rust.INCREMENT_VALUE_ROLE
 
 
 class IncrementParams(BaseModel):
@@ -55,8 +55,8 @@ def increment(inputs: Mapping[str, pl.Expr], params: IncrementParams) -> Express
         (
             IssueRule(
                 expression("datamorph_increment_overflow"),
-                "INT64_OVERFLOW",
-                "Increment exceeds Int64 maximum",
+                rust.INCREMENT_OVERFLOW_CODE,
+                rust.INCREMENT_OVERFLOW_MESSAGE,
                 field=source.meta.output_name(),
                 raw_value=source,
             ),
@@ -67,7 +67,7 @@ def increment(inputs: Mapping[str, pl.Expr], params: IncrementParams) -> Express
 PLUGINS = (
     ExpressionPlugin(
         PluginManifest(
-            name="reference.rust.increment",
+            name=rust.INCREMENT_ID,
             api_version=PLUGIN_API_VERSION,
             kind=PluginKind.EXPRESSION,
             backend=PluginBackend.RUST,

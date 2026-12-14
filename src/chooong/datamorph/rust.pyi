@@ -9,6 +9,10 @@ from chooong.datamorph.core.plugin_api import Plugin
 
 MAX_DECIMAL_PRECISION: Final[int]
 PLUGIN_API_VERSION: Final[int]
+INCREMENT_ID: Final[str]
+INCREMENT_VALUE_ROLE: Final[str]
+INCREMENT_OVERFLOW_CODE: Final[str]
+INCREMENT_OVERFLOW_MESSAGE: Final[str]
 FIRST_SECOND: Final[int]
 LAST_SECOND: Final[int]
 TIME_UNITS: Final[list[tuple[str, int, int]]]

@@ -23,6 +23,7 @@ use crate::numeric_text::{
 };
 use crate::parquet::{self, ParquetPartError};
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
+use crate::reference;
 use crate::registry::{self, EntryPointRejection, PinError};
 use crate::temporal::{self, OffsetPolicy, TemporalError};
 use crate::text::{self, ColumnType, FlatTextError, Format};
@@ -464,6 +465,16 @@ impl FlatTextReader {
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
+    module.add("INCREMENT_ID", reference::INCREMENT_ID)?;
+    module.add("INCREMENT_VALUE_ROLE", reference::INCREMENT_VALUE_ROLE)?;
+    module.add(
+        "INCREMENT_OVERFLOW_CODE",
+        reference::INCREMENT_OVERFLOW_CODE,
+    )?;
+    module.add(
+        "INCREMENT_OVERFLOW_MESSAGE",
+        reference::INCREMENT_OVERFLOW_MESSAGE,
+    )?;
     module.add("FIRST_SECOND", temporal::FIRST_SECOND)?;
     module.add("LAST_SECOND", temporal::LAST_SECOND)?;
     module.add(
