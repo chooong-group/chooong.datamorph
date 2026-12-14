@@ -17,9 +17,10 @@ use pyo3::types::{PyBytes, PyCapsule, PyList, PyString};
 use crate::calendar::{self, PersianYearError};
 use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
-use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar};
+use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::parquet::{self, ParquetPartError};
 use crate::registry::{self, EntryPointRejection, PinError};
+use crate::temporal::{self, OffsetPolicy, TemporalError};
 use crate::text::{self, ColumnType, FlatTextError, Format};
 
 #[pyfunction]
@@ -90,6 +91,38 @@ fn parse_polars_dtype<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, P
         .parse::<Dtype>()
         .map_err(|error| PyValueError::new_err(error.to_string()))?;
     polars_dtype(&py.import("polars")?, dtype)
+}
+
+impl From<TemporalError> for PyErr {
+    fn from(error: TemporalError) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn parse_time_ticks(value: &Bound<'_, PyString>) -> PyResult<i64> {
+    let value = value.to_str().map_err(|_| TemporalError::InvalidTime)?;
+    temporal::parse_time(value).map_err(Into::into)
+}
+
+#[pyfunction]
+fn parse_timestamp_ticks(
+    value: &Bound<'_, PyString>,
+    unit: &str,
+    has_timezone: bool,
+) -> PyResult<i64> {
+    let value = value
+        .to_str()
+        .map_err(|_| TemporalError::InvalidTimestamp)?;
+    let unit = unit
+        .parse::<TimeUnit>()
+        .map_err(|_| TemporalError::InvalidTimestamp)?;
+    let policy = if has_timezone {
+        OffsetPolicy::Required
+    } else {
+        OffsetPolicy::Forbidden
+    };
+    temporal::parse_timestamp(value, unit, policy).map_err(Into::into)
 }
 
 fn polars_dtype<'py>(polars: &Bound<'py, PyModule>, dtype: Dtype) -> PyResult<Bound<'py, PyAny>> {
@@ -333,12 +366,26 @@ impl FlatTextReader {
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
+    module.add("FIRST_SECOND", temporal::FIRST_SECOND)?;
+    module.add("LAST_SECOND", temporal::LAST_SECOND)?;
+    module.add(
+        "TIME_UNITS",
+        TimeUnit::ALL.map(|unit| {
+            (
+                unit.as_str(),
+                unit.fraction_digits(),
+                unit.ticks_per_second(),
+            )
+        }),
+    )?;
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
     module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_time_ticks, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_class::<EntryPointAdmission>()?;
     module.add_class::<PluginCatalog>()?;
     module.add_class::<ParquetParts>()?;

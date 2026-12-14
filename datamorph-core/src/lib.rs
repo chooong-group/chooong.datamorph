@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod dtypes;
 pub mod parquet;
 pub mod registry;
+pub mod temporal;
 pub mod text;
 
 #[cfg(feature = "python")]

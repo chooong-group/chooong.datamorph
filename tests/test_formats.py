@@ -866,6 +866,26 @@ def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_pa
         assert actual.equals(table)
 
 
+def test_ndjson_preserves_nanosecond_timestamp_range(tmp_path: Path) -> None:
+    source = tmp_path / "input.ndjson"
+    source.write_text(
+        '{"value":"1677-09-21T00:12:43.145224192Z"}\n{"value":"2262-04-11T23:47:16.854775807Z"}\n',
+        encoding="utf-8",
+    )
+    config = make_config(
+        {
+            "format": "ndjson",
+            "path": source,
+            "schema": output_schema(("value",), ("Datetime(ns,UTC)",)),
+        },
+        {"format": "parquet", "path": tmp_path / "out.parquet"},
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result.schema["value"] == pl.Datetime("ns", "UTC")
+    assert result["value"].cast(pl.Int64).to_list() == [-(2**63), 2**63 - 1]
+
+
 def test_text_timestamp_outside_iso_year_range(tmp_path: Path) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "output.ndjson"
     dtype = pl.Datetime("us", "UTC")

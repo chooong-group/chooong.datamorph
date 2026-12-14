@@ -2,8 +2,16 @@
 
 use std::fmt;
 use std::num::TryFromIntError;
+use std::sync::LazyLock;
 
+use icu_calendar::types::RataDie;
 use icu_calendar::{Date, RangeError};
+
+pub(crate) static UNIX_EPOCH: LazyLock<RataDie> = LazyLock::new(|| {
+    Date::try_new_gregorian(1970, 1, 1)
+        .expect("Unix epoch is a valid Gregorian date")
+        .to_rata_die()
+});
 
 #[derive(Debug)]
 pub enum PersianYearError {
@@ -38,13 +46,10 @@ pub fn persian_year_starts(first_year: u16, last_year: u16) -> Result<Vec<i32>, 
     if first_year == 0 || first_year > last_year || last_year > 9_377 {
         return Err(PersianYearError::InvalidRange);
     }
-    let epoch = Date::try_new_gregorian(1970, 1, 1)
-        .map_err(PersianYearError::InvalidDate)?
-        .to_rata_die();
     (i32::from(first_year)..=i32::from(last_year) + 1)
         .map(|year| {
             let day = Date::try_new_persian(year, 1, 1).map_err(PersianYearError::InvalidDate)?;
-            i32::try_from(day.to_rata_die() - epoch).map_err(PersianYearError::DayOverflow)
+            i32::try_from(day.to_rata_die() - *UNIX_EPOCH).map_err(PersianYearError::DayOverflow)
         })
         .collect()
 }

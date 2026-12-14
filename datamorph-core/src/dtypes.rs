@@ -50,6 +50,8 @@ pub enum TimeUnit {
 }
 
 impl TimeUnit {
+    pub const ALL: [Self; 3] = [Self::Milliseconds, Self::Microseconds, Self::Nanoseconds];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Milliseconds => "ms",
@@ -58,7 +60,23 @@ impl TimeUnit {
         }
     }
 
-    fn parse(name: &str) -> Result<Self, InvalidDtype> {
+    pub fn fraction_digits(self) -> u32 {
+        match self {
+            Self::Milliseconds => 3,
+            Self::Microseconds => 6,
+            Self::Nanoseconds => 9,
+        }
+    }
+
+    pub fn ticks_per_second(self) -> i64 {
+        10_i64.pow(self.fraction_digits())
+    }
+}
+
+impl FromStr for TimeUnit {
+    type Err = InvalidDtype;
+
+    fn from_str(name: &str) -> Result<Self, InvalidDtype> {
         match name {
             "ms" => Ok(Self::Milliseconds),
             "us" => Ok(Self::Microseconds),
@@ -129,7 +147,7 @@ impl Dtype {
         match kind {
             "Decimal" => decimal(body),
             "Datetime" => datetime(body),
-            "Duration" => Ok(Self::Duration(TimeUnit::parse(body)?)),
+            "Duration" => Ok(Self::Duration(body.parse()?)),
             "List" => Ok(Self::List(Box::new(Self::parse(
                 body.trim_matches(is_config_whitespace),
                 depth + 1,
@@ -201,7 +219,7 @@ fn datetime(body: &str) -> Result<Dtype, InvalidDtype> {
         (body, None)
     };
     Ok(Dtype::Datetime {
-        unit: TimeUnit::parse(unit)?,
+        unit: unit.parse()?,
         zone,
     })
 }

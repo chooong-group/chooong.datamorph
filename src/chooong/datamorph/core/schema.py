@@ -8,7 +8,7 @@ import re
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Final
@@ -20,20 +20,15 @@ from polars.exceptions import PolarsError
 from chooong.datamorph.core.config import TextColumn
 from chooong.datamorph.core.dtypes import MAX_DECIMAL_PRECISION, parse_dtype
 from chooong.datamorph.core.errors import ResourceLimitError, SchemaError
+from chooong.datamorph.rust import FIRST_SECOND as FIRST_SECOND
+from chooong.datamorph.rust import LAST_SECOND as LAST_SECOND
+from chooong.datamorph.rust import TIME_UNITS, parse_time_ticks, parse_timestamp_ticks
 
 MAX_PRECISION: Final = MAX_DECIMAL_PRECISION
 INTEGER_VALUE = re.compile(r"[+-]?[0-9]{1,39}")
 DECIMAL_VALUE = re.compile(r"[+-]?([0-9]+)(?:\.([0-9]+))?")
-DATETIME_VALUE = re.compile(
-    r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})"
-    r"(?:\.([0-9]{1,9}))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?"
-)
-UNIT_DIGITS = MappingProxyType({"ms": 3, "us": 6, "ns": 9})
-TICKS_PER_SECOND: Final = MappingProxyType({"ms": 1000, "us": 1_000_000, "ns": 1_000_000_000})
-EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-FIRST_SECOND: Final = -62_135_596_800  # 0001-01-01T00:00:00Z
-LAST_SECOND: Final = 253_402_300_799  # 9999-12-31T23:59:59Z
-DATETIME_LIMIT: Final = 2**63
+UNIT_DIGITS: Final = MappingProxyType({unit: digits for unit, digits, _ in TIME_UNITS})
+TICKS_PER_SECOND: Final = MappingProxyType({unit: ticks for unit, _, ticks in TIME_UNITS})
 
 
 def decimal(value: object, dtype: pl.Decimal, *, trim_trailing_zeros: bool = False) -> Decimal:
@@ -51,22 +46,8 @@ def decimal(value: object, dtype: pl.Decimal, *, trim_trailing_zeros: bool = Fal
 
 
 def timestamp(value: object, dtype: pl.Datetime) -> int:
-    if isinstance(value, str) and (match := DATETIME_VALUE.fullmatch(value)):
-        offset = match[3]
-        if (offset is None) != (dtype.time_zone is None):
-            raise ValueError("timestamp offset must match the declared timezone policy")
-        digits = UNIT_DIGITS[dtype.time_unit]
-        fraction = match[2] or ""
-        if match[3] != "-00:00" and not fraction[digits:].rstrip("0"):
-            try:
-                instant = datetime.fromisoformat(match[1] + (offset or "Z")) - EPOCH
-            except ValueError:
-                raise ValueError("invalid ISO 8601 date or time") from None
-            seconds = instant.days * 86_400 + instant.seconds
-            ticks = seconds * TICKS_PER_SECOND[dtype.time_unit]
-            ticks += int(fraction[:digits].ljust(digits, "0"))
-            if FIRST_SECOND <= seconds <= LAST_SECOND and -DATETIME_LIMIT <= ticks < DATETIME_LIMIT:
-                return ticks
+    if isinstance(value, str):
+        return parse_timestamp_ticks(value, dtype.time_unit, dtype.time_zone is not None)
     raise ValueError("expected a representable ISO 8601 timestamp")
 
 
@@ -118,7 +99,6 @@ type Cell = Scalar | list[Cell] | dict[str, Cell]
 
 FLOAT_VALUE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?)(?:[eE][+-]?[0-9]+)?")
 DATE_VALUE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-TIME_VALUE = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9]):([0-5][0-9])(?:\.([0-9]{1,9}))?")
 
 
 def parse_float(value: object, *, csv: bool, narrow: bool) -> float:
@@ -137,9 +117,8 @@ def parse_float(value: object, *, csv: bool, narrow: bool) -> float:
 
 
 def time(value: object) -> int:
-    if isinstance(value, str) and (match := TIME_VALUE.fullmatch(value)):
-        hour, minute, second = map(int, match.groups()[:3])
-        return ((hour * 60 + minute) * 60 + second) * 10**9 + int((match[4] or "").ljust(9, "0"))
+    if isinstance(value, str):
+        return parse_time_ticks(value)
     raise ValueError("expected a time in HH:MM:SS with optional nanoseconds")
 
 
