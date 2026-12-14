@@ -250,6 +250,8 @@ dependencies = [
  "polars-ffi",
  "polars-parquet-format",
  "pyo3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1054,6 +1056,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]

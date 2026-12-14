@@ -815,8 +815,10 @@ def test_invalid_csv_dialect(tmp_path: Path, options: dict[str, str]) -> None:
 
 def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_path: Path) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "output"
-    dtype = pl.List(pl.Struct({"amount": pl.Decimal(38, 4)}))
-    table = pl.Series("values", [[{"amount": Decimal(AMOUNT)}], None], dtype=dtype).to_frame()
+    dtype = pl.List(pl.Struct({"reference": pl.String, "amount": pl.Decimal(38, 4)}))
+    table = pl.Series(
+        "values", [[{"reference": "order", "amount": Decimal(AMOUNT)}], None], dtype=dtype
+    ).to_frame()
     table.write_parquet(source)
     config = make_config(
         {"format": "parquet", "path": source}, {"format": "parquet", "path": output}
@@ -843,7 +845,9 @@ def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_pa
         text_source: dict[str, object] = {
             "format": target_format,
             "path": text_report.output_file,
-            "schema": output_schema(("values",), ('List(Struct({"amount":"Decimal(38,4)"}))',)),
+            "schema": output_schema(
+                ("values",), ('List(Struct({"reference":"String","amount":"Decimal(38,4)"}))',)
+            ),
         }
         if target_format == "csv":
             text_source["nested"] = "json"
@@ -857,7 +861,9 @@ def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_pa
             .compile()
             .run()
         )
-        assert pl.read_parquet(roundtrip.output_file).equals(table)
+        actual = pl.read_parquet(roundtrip.output_file)
+        assert actual.schema == table.schema
+        assert actual.equals(table)
 
 
 def test_text_timestamp_outside_iso_year_range(tmp_path: Path) -> None:

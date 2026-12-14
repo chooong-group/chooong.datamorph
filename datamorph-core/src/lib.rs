@@ -3,6 +3,7 @@
 pub mod calendar;
 pub mod config;
 pub mod diagnostics;
+pub mod dtypes;
 pub mod parquet;
 pub mod registry;
 pub mod text;

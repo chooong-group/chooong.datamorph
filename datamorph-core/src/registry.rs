@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
+use crate::config::is_config_whitespace;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum PinError {
     InvalidDistributionName,
@@ -78,14 +80,8 @@ impl EntryPointAdmission {
         let trusted = normalized
             .into_iter()
             .map(|(name, version)| {
-                // Match Python's str.isspace, including the four information separators.
                 let version = version
-                    .filter(|value| {
-                        !value.is_empty()
-                            && !value
-                                .chars()
-                                .any(|c| c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}'))
-                    })
+                    .filter(|value| !value.is_empty() && !value.chars().any(is_config_whitespace))
                     .ok_or(PinError::InvalidPins)?;
                 Ok((name, version))
             })

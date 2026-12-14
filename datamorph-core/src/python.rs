@@ -10,11 +10,12 @@ use polars_arrow::datatypes::Field;
 use polars_arrow::ffi::export_iterator;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyCapsule, PyString};
+use pyo3::types::{PyCapsule, PyList, PyString};
 
 use crate::calendar::{self, PersianYearError};
 use crate::config::{self, CsvDialect, CsvDialectError, TextSchema, TextSchemaError};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
+use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar};
 use crate::parquet::{self, ParquetPartError};
 use crate::registry::{self, EntryPointRejection, PinError};
 use crate::text::{self, ColumnType, FlatTextError, Format};
@@ -79,6 +80,38 @@ fn validate_error_handling(
             fields.iter().map(String::as_str),
         )
         .map_err(Into::into)
+}
+
+#[pyfunction]
+fn parse_polars_dtype<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let dtype = name
+        .parse::<Dtype>()
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    polars_dtype(&py.import("polars")?, dtype)
+}
+
+fn polars_dtype<'py>(polars: &Bound<'py, PyModule>, dtype: Dtype) -> PyResult<Bound<'py, PyAny>> {
+    match dtype {
+        Dtype::Scalar(scalar) => polars.getattr(scalar.as_str())?.call0(),
+        Dtype::Decimal { precision, scale } => polars.getattr("Decimal")?.call1((precision, scale)),
+        Dtype::Datetime { unit, zone } => polars.getattr("Datetime")?.call1((unit.as_str(), zone)),
+        Dtype::Duration(unit) => polars.getattr("Duration")?.call1((unit.as_str(),)),
+        Dtype::List(inner) => polars
+            .getattr("List")?
+            .call1((polars_dtype(polars, *inner)?,)),
+        Dtype::Array { inner, width } => polars
+            .getattr("Array")?
+            .call1((polars_dtype(polars, *inner)?, width.get())),
+        Dtype::Struct(fields) => {
+            let field_class = polars.getattr("Field")?;
+            let arguments = PyList::empty(polars.py());
+            for field in fields {
+                arguments
+                    .append(field_class.call1((field.name, polars_dtype(polars, field.dtype)?))?)?;
+            }
+            polars.getattr("Struct")?.call1((arguments,))
+        }
+    }
 }
 
 #[pyclass(module = "chooong.datamorph.rust")]
@@ -207,10 +240,10 @@ impl FlatTextReader {
         let schema = schema
             .into_iter()
             .map(|(name, dtype)| {
-                let kind = match dtype.as_str() {
-                    "String" => ColumnType::String,
-                    "Int64" => ColumnType::Int64,
-                    "UInt64" => ColumnType::UInt64,
+                let kind = match Scalar::parse(&dtype) {
+                    Some(Scalar::String) => ColumnType::String,
+                    Some(Scalar::Int64) => ColumnType::Int64,
+                    Some(Scalar::UInt64) => ColumnType::UInt64,
                     _ => return Err(PyValueError::new_err("unsupported flat text type")),
                 };
                 Ok((name, kind))
@@ -242,11 +275,13 @@ impl FlatTextReader {
 
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
     module.add_function(wrap_pyfunction!(validate_diagnostic_domain, module)?)?;
     module.add_function(wrap_pyfunction!(validate_error_handling, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_polars_dtype, module)?)?;
     module.add_class::<EntryPointAdmission>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<FlatTextReader>()

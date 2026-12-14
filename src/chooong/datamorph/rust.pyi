@@ -1,7 +1,11 @@
 """Private helpers for the DataMorph Python package."""
 
 from pathlib import Path
-from typing import Protocol
+from typing import Final, Protocol
+
+from polars import DataType
+
+MAX_DECIMAL_PRECISION: Final[int]
 
 def persian_year_starts(first_year: int, last_year: int) -> list[int]: ...
 def validate_csv_dialect(delimiter: str, null_marker: str) -> None: ...
@@ -10,6 +14,7 @@ def validate_diagnostic_domain(action: str, domain: str | None) -> None: ...
 def validate_error_handling(
     action: str, include_raw_value: bool, has_sink: bool, fields: list[str]
 ) -> None: ...
+def parse_polars_dtype(name: str) -> DataType: ...
 
 class EntryPointAdmission:
     def __init__(self, occupied: set[str], pins: list[tuple[str, str | None]]) -> None: ...
