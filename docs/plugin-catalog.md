@@ -2,7 +2,7 @@
 
 Query the installed registry for plugin IDs, execution backends and parameter
 schemas. Use the registry passed to your pipeline when you configure a
-pseudonymization key or approve third-party plugins.
+pseudonymization key, supply an EDIFACT directory or approve third-party plugins.
 
 ```python
 from chooong.datamorph.plugins import PluginRegistry

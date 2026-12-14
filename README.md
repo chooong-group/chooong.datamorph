@@ -29,7 +29,7 @@ Plugins with the Python batch backend require
 | Electronics | [Part numbers, BOMs, component values and declarations](integrations/electronics/README.md) |
 | Finance | [Currency precision and historical FX](integrations/finance/README.md) |
 | Insurance | [Policy revisions and claim dates](integrations/insurance/README.md) |
-| Tax, geo and industry | [VAT, coordinates, EDIFACT and UBL XML](integrations/tax-geo-industry/README.md) |
+| Tax, geo and industry | [VAT, coordinates, EDIFACT, UBL 2.1 and offline invoice profiles](integrations/tax-geo-industry/README.md) |
 
 ## Python API and development
 
@@ -39,6 +39,8 @@ The configuration defines `source`, `steps`, `sink`, and optional
 an `ExecutionReport` with row counts and output paths. The
 [Python API](docs/python-api.md) lists the supported imports and the
 [pipeline guide](docs/pipelines.md) covers schemas, errors and publication.
+To use generic EDIFACT pipeline steps offline, supply a local UNECE directory
+to the registry. See the [EDIFACT setup](integrations/tax-geo-industry/README.md#edifact-pipeline-steps).
 
 The core defines typed configuration and plugin contracts. The pipeline
 connects them to local file and process adapters.

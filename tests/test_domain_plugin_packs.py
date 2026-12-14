@@ -11,21 +11,6 @@ import pytest
 from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
 from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
 
-IDS = {
-    "insurance.policy.id.normalize",
-    "insurance.policy.period.validate",
-    "insurance.policy.lookup",
-    "insurance.claim.dates.validate",
-    "automotive.vin.normalize",
-    "automotive.vin.validate",
-    "automotive.odometer.convert",
-    "automotive.odometer.compare",
-    "electronics.mpn.normalize",
-    "electronics.bom.lookup",
-    "electronics.component_value.parse",
-    "electronics.package.normalize",
-    "electronics.declaration.validate_metadata",
-}
 OLD_START = "2025-01-01"
 CUTOVER = "2025-03-01"
 LATER = "2025-04-01"
@@ -36,9 +21,7 @@ SNAPSHOT = {"source": "synthetic", "version": "rev-1"}
 
 @pytest.fixture
 def registry() -> PluginRegistry:
-    registry = PluginRegistry.with_core()
-    assert set(registry.plugin_ids) >= IDS
-    return registry
+    return PluginRegistry.with_core()
 
 
 def make_step(

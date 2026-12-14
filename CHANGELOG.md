@@ -4,6 +4,28 @@
 
 ### Added
 
+- Validate all 65 UBL 2.1 document types offline with `industry.xml.validate`
+  and `profile: "ubl_2_1"`. Add Python utilities for bounded XML parsing,
+  XPath selection, local XSD catalogs and streaming document containers.
+- Add an offline invoice validator for host-provisioned XRechnung, Peppol
+  BIS Billing and Factur-X/ZUGFeRD release packs, including hybrid PDF.
+- Add a Python reader and serializer for EDIFACT batch interchanges,
+  including functional groups, repeated elements and control validation.
+- Validate all 125 published D.96A message structures using a locally
+  provisioned original UNECE archive. Validate ISO 9735-4 CONTRL 4:1
+  service acknowledgements separately.
+- Validate D.96A dates, times and line totals and apply versioned partner rules
+  and external code lists loaded from local files.
+- Add `industry.edifact.extract` and `industry.edifact.transform` for pipelines
+  with a host-provisioned directory. Read UNOW and registered UNOX encodings
+  from byte interchanges. Move the basic ORDERS profile to the shared parser.
+- Honor the S001 wire encoding, including UCS and legacy code pages.
+  Support ISO 2022 graphic tables supplied by the host and the ISO/IEC 10646
+  switches and implementation levels.
+- Add an explicit VIES client with request budgets, retries, rate limiting
+  and a circuit breaker. New VIES snapshots can store the source and capture
+  date for offline replay.
+
 - Add loss-checked casts, nested NDJSON and CSV JSON cells, additional scalar
   types, CSV encoding and BOM options, and configurable source checks.
 - Add run budgets and an optional Linux process sandbox for batch plugins
@@ -106,6 +128,14 @@
 
 ### Fixed
 
+- Parse String-to-Float32 casts at the target width in nearest mode and return
+  exact Float32 casts through the pipeline without a Polars schema error.
+- Allow exact Decimal-to-Decimal casts across precisions and scales.
+- Check D.96A section markers, required document identification, and
+  header parties in ORDRSP and PRICAT. Apply the IFTIAG change reference,
+  INVRPT package scope and REMADV settlement currency and date requirements.
+- Keep valid D.96A directory codes with combined UNECE change indicators.
+- Reject an all-zero Polish NIP in the offline VAT check.
 - Restore the Win32 ACL structure layout used when overwriting result and diagnostic files.
 - Preserve extended access ACLs when replacing output and diagnostic files
   on macOS and Windows. Protect staging ancestors from inherited ACLs.

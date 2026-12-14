@@ -107,10 +107,17 @@ The offline VAT, EDIFACT and XML examples enable Python batch execution.
 | `geo.distance.haversine` | [integrations/geo/distance_haversine.py](integrations/geo/distance_haversine.py) |
 | `geo.geojson.point` | [integrations/geo/geojson_point.py](integrations/geo/geojson_point.py) |
 | `industry.edifact.orders.parse` | [integrations/industry/edifact_orders.py](integrations/industry/edifact_orders.py) |
+| `industry.edifact.extract`, `industry.edifact.transform` | [integrations/industry/edifact_pipeline.py](integrations/industry/edifact_pipeline.py) with a local D.96A archive |
 | `industry.xml.validate` | [integrations/industry/xml_validate.py](integrations/industry/xml_validate.py) |
 | `industry.xml.extract` | [integrations/industry/xml_extract.py](integrations/industry/xml_extract.py) |
 | `tax.vat.validate` | [integrations/tax/vat_validate.py](integrations/tax/vat_validate.py) |
 | `tax.vat.vies.validate` | [integrations/tax/vies_validate.py](integrations/tax/vies_validate.py) |
+
+For the Python format APIs, see the [EDIFACT interchange](integrations/industry/edifact_interchange.py)
+[D.96A validation](integrations/industry/edifact_directory.py),
+[streamed XML records](integrations/industry/xml_documents.py), and
+[offline invoice validation](integrations/industry/invoice_profiles.py) examples.
+The invoice example uses [local rule files](../integrations/tax-geo-industry/README.md#offline-invoice-profiles).
 
 The VIES example replays a synthetic snapshot by default. Pass `--live-test`
 to submit the documented synthetic IDs to the European Commission test service.

@@ -3,15 +3,23 @@
 # ruff: noqa: T201
 
 from argparse import ArgumentParser
-from dataclasses import asdict
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import sleep
 
 import polars as pl
 
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph_specialized.vies import ViesCheck, ViesEnvironment, ViesStatus, check_vat
+from chooong.datamorph_specialized.vies import (
+    ViesCheck,
+    ViesClient,
+    ViesEnvironment,
+    ViesPolicy,
+    ViesSnapshot,
+    ViesSnapshotSource,
+    ViesStatus,
+)
 
 
 def main() -> None:
@@ -23,23 +31,33 @@ def main() -> None:
     environment = ViesEnvironment.TEST
     test_ids = ("DE100", "DE200", "DE301")
     checked = date(2026, 12, 11)
-    checks = (
-        [check_vat(value, environment=environment) for value in test_ids]
-        if live_test
-        else [
+    if live_test:
+        policy = ViesPolicy(max_attempts=1)
+        client = ViesClient(environment=environment, policy=policy)
+        checks = []
+        for index, value in enumerate(test_ids):
+            if index:
+                sleep(policy.min_interval)
+            check = client.check_vat(value)
+            checks.append(check)
+            print(check)
+    else:
+        checks = [
             ViesCheck("DE100", environment, ViesStatus.VALID, checked),
             ViesCheck("DE200", environment, ViesStatus.INVALID, checked),
             ViesCheck("DE301", environment, ViesStatus.UNAVAILABLE, None),
         ]
+    snapshot = ViesSnapshot.from_checks(
+        checks,
+        environment=environment,
+        version="example-live-1" if live_test else "example-fixture-1",
+        captured_on=datetime.now(UTC).date() if live_test else checked,
+        source=(
+            ViesSnapshotSource.EUROPEAN_COMMISSION_VIES
+            if live_test
+            else ViesSnapshotSource.SYNTHETIC
+        ),
     )
-    entries: list[dict[str, object]] = []
-    for result in checks:
-        entry = asdict(result.to_snapshot_entry())
-        when = result.request_date
-        entry["request_date"] = when.isoformat() if when is not None else None
-        entries.append(entry)
-        if live_test:
-            print(result)
 
     plugin = "tax.vat.vies.validate"
     step = {
@@ -47,13 +65,7 @@ def main() -> None:
         "plugin": plugin,
         "inputs": {"value": "vat"},
         "output": "vies_evidence",
-        "params": {
-            "snapshot": {
-                "version": "example-live-1" if live_test else "example-fixture-1",
-                "environment": environment.value,
-                "entries": entries,
-            }
-        },
+        "params": {"snapshot": snapshot.model_dump(mode="json")},
     }
     with TemporaryDirectory() as workdir:
         root = Path(workdir)

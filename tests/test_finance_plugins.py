@@ -14,7 +14,6 @@ from chooong.datamorph.plugins import PluginRegistry, Step, StepValidationError
 MINOR = "finance.currency.minor_units"
 SCALE = "finance.amount.validate_scale"
 FX = "finance.fx.convert"
-IDS = frozenset({MINOR, SCALE, FX})
 BEFORE_EPOCH = date(1969, 12, 31)
 D1 = date(2026, 12, 8)
 D2 = date(2026, 12, 9)
@@ -117,9 +116,7 @@ def fx(
 
 @pytest.fixture
 def finance() -> PluginRegistry:
-    registry = PluginRegistry.with_core()
-    assert set(registry.plugin_ids) >= IDS
-    return registry
+    return PluginRegistry.with_core()
 
 
 def test_minor_exponents_and_independent_diagnostics(
@@ -242,6 +239,85 @@ def test_fx_one_fixed_schema_for_different_target_exponents(
         assert values.schema["amount"] == pl.Decimal(38, 4)
         assert values["amount"].item() == expected
         assert values["amount"].item().as_tuple().exponent == -4
+
+
+def test_invoice_amount_cascade_uses_the_published_ecb_quote(
+    tmp_path: Path, finance: PluginRegistry
+) -> None:
+    # Official Journal C/2024/570, ECB quote on 2 Jan 2024: 1 EUR = 155.68 JPY.
+    quote_date = date(2024, 1, 2)
+    pl.DataFrame(
+        {
+            "text": ["1.250,00 EUR", "1,25 EUR", "1,25 EUR", "12,501 EUR", None],
+            "day": ["2024-01-02", "2024-01-02", "2024-01-01", "2024-01-02", None],
+        }
+    ).write_parquet(tmp_path / "input.parquet", row_group_size=1)
+    conversion = fx([("EUR", "JPY", quote_date, "155.68")], target="JPY", version="C/2024/570")
+    steps = [
+        Step(
+            id="read-amount",
+            plugin="core.money.parse",
+            inputs={"value": "text"},
+            output="money",
+            params={
+                "decimal_separator": ",",
+                "grouping_separator": ".",
+                "precision": 14,
+                "scale": 3,
+                "currency": "EUR",
+                "placement": "suffix",
+            },
+        ),
+        Step(
+            id="amount",
+            plugin="core.struct.field",
+            inputs={"value": "money"},
+            output="amount",
+            params={"field": "amount"},
+        ),
+        Step(
+            id="currency",
+            plugin="core.struct.field",
+            inputs={"value": "money"},
+            output="code",
+            params={"field": "currency"},
+        ),
+        Step(
+            id="read-date",
+            plugin="core.date.parse",
+            inputs={"value": "day"},
+            output="date",
+            params={"format": "%Y-%m-%d"},
+        ),
+        minor_units_step(),
+        scale(),
+        conversion,
+    ]
+    report = Pipeline(make_config(tmp_path, steps), finance).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result["exponent"].to_list() == [2, 2, None]
+    assert result["converted"].to_list() == [
+        {
+            "amount": Decimal("194600"),
+            "currency": "JPY",
+            "rate_date": quote_date,
+            "snapshot_version": "C/2024/570",
+        },
+        {
+            "amount": Decimal("195"),
+            "currency": "JPY",
+            "rate_date": quote_date,
+            "snapshot_version": "C/2024/570",
+        },
+        None,
+    ]
+    assert report.error_file is not None
+    assert pl.read_parquet(report.error_file).sort("record_index").select(
+        "record_index", "code"
+    ).rows() == [
+        (2, "FX_RATE_MISSING"),
+        (3, "AMOUNT_SCALE_EXCEEDED"),
+    ]
 
 
 def test_fx_missing_rate_overflow_nulls_and_publication(

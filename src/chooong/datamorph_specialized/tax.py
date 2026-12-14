@@ -68,6 +68,9 @@ ISSUES: Final = (
 def validate_contract(value: str | None) -> IssueCode | None:
     if value is None:
         return None
+    # A zero-filled NIP passes the arithmetic checksum but has no tax-office code.
+    if value == "PL0000000000":
+        return IssueCode.FORMAT
     if value[:2] not in COUNTRIES:
         return IssueCode.COUNTRY
     try:

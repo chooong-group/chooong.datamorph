@@ -1,7 +1,8 @@
 """Core plugin configuration and execution through public pipeline entry points."""
 
 import json
-from datetime import UTC, datetime
+import unicodedata
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -101,6 +102,36 @@ def test_text_plugins(tmp_path: Path, params: dict[str, object], expected: str) 
             ),
         ),
     )
+
+
+def test_unicode_cleanup_and_exact_mapping_match_python(tmp_path: Path) -> None:
+    values = ["ΟΣ", "İ", "Ｅ\u0301", "Ⅳ", ".+", "", None]
+    pl.DataFrame({"value": values}).write_parquet(tmp_path / "input.parquet")
+    replacements = {"é": "mapped", "mapped": "must not recursively replace", ".+": "literal"}
+    config = make_config(
+        tmp_path,
+        [
+            value_step("core.text.lower", output="lower"),
+            value_step(
+                "core.text.normalize", {"form": "NFKC"}, column="lower", output="normalized"
+            ),
+            value_step(
+                "core.mapping.replace",
+                {"mapping": replacements},
+                column="normalized",
+                output="mapped",
+            ),
+        ],
+    )
+    result = pl.read_parquet(Pipeline(config).compile().run().output_file)
+    lower = [value.lower() if value is not None else None for value in values]
+    normalized = [
+        unicodedata.normalize("NFKC", value) if value is not None else None for value in lower
+    ]
+    mapped = [replacements.get(value, value) if value is not None else None for value in normalized]
+    assert result["lower"].to_list() == lower
+    assert result["normalized"].to_list() == normalized
+    assert result["mapped"].to_list() == mapped
 
 
 @pytest.mark.parametrize(
@@ -471,6 +502,39 @@ def test_dates_parse_and_add_calendar_month_before_days(tmp_path: Path) -> None:
     assert report.error_counts_by_code == {"DATE_INVALID": 2, "DATE_OUT_OF_RANGE": 1}
 
 
+def test_date_difference_and_iso_parts_match_gregorian_reference(tmp_path: Path) -> None:
+    starts = [date(2019, 12, 30), date(2021, 1, 1), date(1, 1, 1), None]
+    ends = [date(2020, 1, 2), date(2020, 12, 31), date(9999, 12, 31), date(2020, 2, 29)]
+    pl.DataFrame({"start": starts, "end": ends}).write_parquet(tmp_path / "input.parquet")
+    weeks = value_step("core.date.extract", {"part": "iso_week"}, column="start", output="iso_week")
+    years = value_step("core.date.extract", {"part": "iso_year"}, column="start", output="iso_year")
+    years["id"] = "extract_iso_year"
+    config = make_config(
+        tmp_path,
+        [
+            {
+                "id": "diff",
+                "plugin": "core.date.diff",
+                "inputs": {"start": "start", "end": "end"},
+                "output": "days",
+            },
+            weeks,
+            years,
+        ],
+    )
+    result = pl.read_parquet(Pipeline(config).compile().run().output_file)
+    assert result["days"].to_list() == [
+        (end - start).days if start is not None else None
+        for start, end in zip(starts, ends, strict=True)
+    ]
+    assert result["iso_week"].to_list() == [
+        start.isocalendar().week if start is not None else None for start in starts
+    ]
+    assert result["iso_year"].to_list() == [
+        start.isocalendar().year if start is not None else None for start in starts
+    ]
+
+
 @pytest.mark.parametrize(
     ("ambiguous", "nonexistent", "indexes", "utc_ticks", "errors"),
     [
@@ -677,6 +741,42 @@ def test_cast_rejects_overflow_fractions_and_negative_zero(tmp_path: Path) -> No
     assert actual["converted"].to_list() == [127, None]
 
 
+@pytest.mark.parametrize(
+    ("mode", "expected", "errors"),
+    [
+        ("exact", [1.5, None], 7),
+        ("nearest", [1.5, 1.0, 1.0, 1.0 + 2**-23, -(1.0 + 2**-23), (2 - 2**-23) * 2**127, None], 2),
+    ],
+)
+def test_cast_float32_handles_binary32_midpoints(
+    tmp_path: Path, mode: str, expected: list[float | None], errors: int
+) -> None:
+    # Between 1 and 1 + 2**-23 the exact midpoint is
+    # 1.000000059604644775390625. The adjacent decimal literals straddle it.
+    literals = [
+        "1.5",
+        "1.000000059604644775390624",
+        "1.000000059604644775390625",
+        "1.000000059604644775390626",
+        "-1.000000059604644775390626",
+        "3.40282356779733661637539395458142568447e38",
+        "3.40282356779733661637539395458142568448e38",
+        "1e-46",
+        None,
+    ]
+    pl.DataFrame({"value": literals}).write_parquet(tmp_path / "input.parquet")
+    config = make_config(
+        tmp_path,
+        [value_step("core.cast", {"dtype": "Float32", "float_rounding": mode}, output="rounded")],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result.schema["rounded"] == pl.Float32
+    assert result["rounded"].to_list() == expected
+    assert report.error_counts_by_code == {"CAST_INVALID": errors}
+
+
 def test_cast_checks_nested_values_and_fixed_width(tmp_path: Path) -> None:
     source = pl.DataFrame({"value": [[1, None], [1], [1, 200], None]})
     source.write_parquet(tmp_path / "input.parquet")
@@ -688,3 +788,49 @@ def test_cast_checks_nested_values_and_fixed_width(tmp_path: Path) -> None:
     report = Pipeline(config).compile().run()
     assert report.error_counts_by_code == {"CAST_INVALID": 2}
     assert pl.read_parquet(report.output_file)["converted"].to_list() == [[1, None], None]
+
+
+def test_cast_decimal_scale_rejects_nonzero_discarded_digits_and_overflow(tmp_path: Path) -> None:
+    source = pl.Series(
+        "value",
+        [Decimal(value) for value in ("12.340", "-12.345", "99.990", "100.000")] + [None],
+        dtype=pl.Decimal(9, 3),
+    )
+    source.to_frame().write_parquet(tmp_path / "input.parquet")
+    config = make_config(
+        tmp_path,
+        [value_step("core.cast", {"dtype": "Decimal(4,2)"}, output="amount")],
+        reject=True,
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)["amount"]
+    assert result.dtype == pl.Decimal(4, 2)
+    assert result.to_list() == [Decimal("12.34"), Decimal("99.99"), None]
+    assert report.error_counts_by_code == {"CAST_INVALID": 2}
+
+
+def test_timezone_plugins_accept_iana_etc_gmt_zones(tmp_path: Path) -> None:
+    # IANA's etcetera file uses POSIX signs: Etc/GMT+5 is UTC minus five hours.
+    pl.DataFrame({"value": [datetime(2026, 1, 3, 10), None]}).write_parquet(
+        tmp_path / "input.parquet"
+    )
+    config = make_config(
+        tmp_path,
+        [
+            value_step(
+                "core.timezone.localize",
+                {"timezone": "Etc/GMT+5", "ambiguous": "error", "nonexistent": "error"},
+                output="local",
+            ),
+            value_step(
+                "core.timezone.convert", {"timezone": "Etc/GMT-3"}, column="local", output="target"
+            ),
+        ],
+    )
+    target = pl.read_parquet(Pipeline(config).compile().run().output_file)["target"]
+    assert target.dtype == pl.Datetime("us", "Etc/GMT-3")
+    assert target.dt.hour().to_list() == [18, None]
+    assert target.dt.convert_time_zone("UTC").to_list() == [
+        datetime(2026, 1, 3, 15, tzinfo=UTC),
+        None,
+    ]
