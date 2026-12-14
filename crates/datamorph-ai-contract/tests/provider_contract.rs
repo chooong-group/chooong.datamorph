@@ -1,12 +1,14 @@
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::pin;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use datamorph_ai_contract::{
-    Capabilities, ErrorCode, Limits, MockProvider, Operation, Outcome, ProtocolVersion,
-    RegistrationError, Registry, Request, Response,
+    Capabilities, ErrorCode, Limits, MockProvider, Operation, Outcome, ProtocolVersion, Provider,
+    RecordedExchange, RecordingProvider, RegistrationError, Registry, ReplayProvider, Request,
+    Response,
 };
 use serde_json::value::RawValue;
 
@@ -27,18 +29,16 @@ fn limits() -> Limits {
     }
 }
 
-fn mock(output: &str) -> Box<MockProvider> {
-    Box::new(
-        MockProvider::new(
-            Capabilities {
-                version: ProtocolVersion::V1,
-                operations: [Operation::Classify].into(),
-                max_records: limits().max_records,
-            },
-            RawValue::from_string(output.to_owned()).unwrap(),
-        )
-        .unwrap(),
+fn mock(output: &str) -> MockProvider {
+    MockProvider::new(
+        Capabilities {
+            version: ProtocolVersion::V1,
+            operations: [Operation::Classify].into(),
+            max_records: limits().max_records,
+        },
+        RawValue::from_string(output.to_owned()).unwrap(),
     )
+    .unwrap()
 }
 
 fn ready<T>(future: impl Future<Output = T>) -> T {
@@ -58,10 +58,10 @@ fn offline_provider_round_trip_preserves_ids_and_exact_payloads() {
     let output = format!(r#"{{"class":"synthetic","total":{exact}}}"#);
     let mut registry = Registry::default();
     registry
-        .register("fixture".to_owned(), mock(&output))
+        .register("fixture".to_owned(), Box::new(mock(&output)))
         .unwrap();
     assert_eq!(
-        registry.register("fixture".to_owned(), mock("{}")),
+        registry.register("fixture".to_owned(), Box::new(mock("{}"))),
         Err(RegistrationError::DuplicateId)
     );
     let (id, capabilities) = registry.capabilities().next().unwrap();
@@ -147,7 +147,9 @@ fn nested_payloads_cannot_silently_overwrite_duplicate_fields() {
 fn registry_enforces_deadline_capabilities_and_mock_response_budget() {
     let mut request = Request::from_json(REQUEST, limits()).unwrap();
     let mut registry = Registry::default();
-    registry.register("fixture".to_owned(), mock("{}")).unwrap();
+    registry
+        .register("fixture".to_owned(), Box::new(mock("{}")))
+        .unwrap();
     assert_eq!(
         ready(registry.invoke("fixture", &request, limits(), Instant::now())).err(),
         Some(ErrorCode::Timeout)
@@ -165,6 +167,102 @@ fn registry_enforces_deadline_capabilities_and_mock_response_budget() {
     };
     assert_eq!(
         ready(registry.invoke("fixture", &request, limits, deadline)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+}
+
+#[test]
+fn records_and_replays_an_exact_exchange_without_an_upstream_backend() {
+    let limits = limits();
+    let maximum = NonZeroU32::new(4096).unwrap();
+    let mut request = Request::from_json(REQUEST, limits).unwrap();
+    let fixture = mock(r#"{"exact":999999999999999999.001}"#);
+    let capabilities = fixture.capabilities().clone();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&captured);
+    let recording = RecordingProvider::new(fixture, move |exchange: &RecordedExchange| {
+        exchange.write_to(&mut *sink.lock().unwrap(), maximum)
+    });
+    let mut registry = Registry::default();
+    registry
+        .register("record".to_owned(), Box::new(recording))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let live = ready(registry.invoke("record", &request, limits, deadline)).unwrap();
+    // Drop the upstream provider before replay and decode the persisted exchange.
+    drop(registry);
+    let bytes = Arc::try_unwrap(captured).unwrap().into_inner().unwrap();
+    let exchange = || RecordedExchange::from_reader(bytes.as_slice(), maximum, limits).unwrap();
+    assert_eq!(
+        ReplayProvider::new(
+            capabilities.clone(),
+            [exchange(), exchange()],
+            limits,
+            maximum
+        )
+        .err(),
+        Some(ErrorCode::SecurityViolation)
+    );
+    let too_small = NonZeroU32::new(u32::try_from(bytes.len() - 1).unwrap()).unwrap();
+    assert_eq!(
+        RecordedExchange::from_reader(bytes.as_slice(), too_small, limits).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    assert_eq!(
+        ReplayProvider::new(capabilities.clone(), [exchange()], limits, too_small).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    let provider = ReplayProvider::new(capabilities, [exchange()], limits, maximum).unwrap();
+    let mut registry = Registry::default();
+    registry
+        .register("replay".to_owned(), Box::new(provider))
+        .unwrap();
+    let replayed = ready(registry.invoke("replay", &request, limits, deadline)).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&live).unwrap(),
+        serde_json::to_vec(&replayed).unwrap()
+    );
+
+    request.records[1].input = RawValue::from_string(r#"{"value":0}"#.to_owned()).unwrap();
+    assert_eq!(
+        ready(registry.invoke("replay", &request, limits, deadline)).err(),
+        Some(ErrorCode::ProviderUnavailable)
+    );
+}
+
+#[test]
+fn recording_replays_a_provider_failure_and_surfaces_an_unsaved_exchange() {
+    let request = Request::from_json(REQUEST, limits()).unwrap();
+    let maximum = NonZeroU32::new(4096).unwrap();
+    let limits = Limits {
+        max_response_bytes: NonZeroU32::new(8).unwrap(),
+        ..limits()
+    };
+    let fixture = mock(r#"{"value":"too wide"}"#);
+    let capabilities = fixture.capabilities().clone();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&captured);
+    let recording = RecordingProvider::new(fixture, move |exchange: &RecordedExchange| {
+        exchange.write_to(&mut *sink.lock().unwrap(), maximum)
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert_eq!(
+        ready(recording.invoke(&request, limits, deadline)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    drop(recording);
+    let bytes = Arc::try_unwrap(captured).unwrap().into_inner().unwrap();
+    let exchange = RecordedExchange::from_reader(bytes.as_slice(), maximum, limits).unwrap();
+    let replay = ReplayProvider::new(capabilities, [exchange], limits, maximum).unwrap();
+    assert_eq!(
+        ready(replay.invoke(&request, limits, deadline)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    let recording = RecordingProvider::new(mock("{}"), |exchange: &RecordedExchange| {
+        exchange.write_to(std::io::sink(), NonZeroU32::new(1).unwrap())
+    });
+    assert_eq!(
+        ready(recording.invoke(&request, self::limits(), deadline)).err(),
         Some(ErrorCode::BudgetExceeded)
     );
 }

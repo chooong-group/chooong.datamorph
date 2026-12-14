@@ -12,6 +12,9 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
+mod replay;
+pub use replay::{RecordedExchange, RecordingProvider, ReplayProvider};
+
 /// Version of the provider protocol, independent of the pipeline configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ProtocolVersion {
@@ -407,6 +410,10 @@ impl<'de> Visitor<'de> for ValidJson {
 }
 
 fn check_size(value: &impl Serialize, maximum: NonZeroU32) -> Result<(), ErrorCode> {
+    serialized_size(value, maximum).map(|_| ())
+}
+
+fn serialized_size(value: &impl Serialize, maximum: NonZeroU32) -> Result<usize, ErrorCode> {
     struct BoundedWriter(usize);
 
     impl std::io::Write for BoundedWriter {
@@ -423,8 +430,10 @@ fn check_size(value: &impl Serialize, maximum: NonZeroU32) -> Result<(), ErrorCo
         }
     }
 
-    serde_json::to_writer(BoundedWriter(maximum.get() as usize), value)
-        .map_err(|_| ErrorCode::BudgetExceeded)
+    let maximum = maximum.get() as usize;
+    let mut counter = BoundedWriter(maximum);
+    serde_json::to_writer(&mut counter, value).map_err(|_| ErrorCode::BudgetExceeded)?;
+    Ok(maximum - counter.0)
 }
 
 /// Deterministic, network-free fixture provider with one host-provisioned result.

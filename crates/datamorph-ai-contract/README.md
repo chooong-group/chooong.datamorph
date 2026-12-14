@@ -29,3 +29,17 @@ field writes before committing data.
 The offline `MockProvider` returns the configured fixture object for every
 record. The round-trip in [the provider tests](tests/provider_contract.rs)
 shows registration, capability discovery and invocation with the standalone crate.
+
+`RecordingProvider` wraps a provider and gives each validated exchange to
+a host-supplied recorder. `RecordedExchange::write_to` writes versioned JSON
+under a byte limit. The recorder owns authorization, durable publication,
+encryption and retention for that sink. Recordings can include disclosed
+input values and raw provider output. A failed write fails the call. Use a
+bounded local sink and commit each exchange atomically.
+
+`ReplayProvider` uses only exchanges loaded and validated by the host.
+It matches the operation, batch and record IDs, schema and exact payloads.
+A missing exchange or ambiguous duplicate fails the replay. Use separate
+registrations and storage per tenant, upstream provider and model/prompt/
+validation revision. Replayed results still pass through the usual output
+validation before they can be applied.
