@@ -15,6 +15,8 @@ use polars_arrow::array::{
 };
 use polars_arrow::datatypes::{ArrowDataType, Field};
 
+use crate::config::CsvDialect;
+
 #[derive(Clone, Copy)]
 pub enum ColumnType {
     String,
@@ -104,19 +106,19 @@ impl Values {
 }
 
 pub enum Format {
-    Csv { delimiter: char, null: String },
+    Csv(CsvDialect),
     Ndjson,
 }
 
 impl Format {
     fn parse<'a>(&self, line: &'a str, columns: &[Column], row: &mut Vec<Value<'a>>) -> Option<()> {
         match self {
-            Self::Csv { delimiter, null } => {
+            Self::Csv(dialect) => {
                 let line = csv_line(line)?;
-                let mut fields = line.split(*delimiter);
+                let mut fields = line.split(dialect.delimiter());
                 for column in columns {
                     let field = csv_field(fields.next()?)?;
-                    row.push(if field == null {
+                    row.push(if field == dialect.null_marker() {
                         Value::Null
                     } else {
                         column.kind.parse(field, true)?
@@ -275,13 +277,11 @@ impl FlatTextReader {
     }
 
     fn header(&mut self) -> std::io::Result<()> {
-        let Format::Csv { .. } = self.format else {
+        let Format::Csv(dialect) = &self.format else {
             return Ok(());
         };
+        let delimiter = dialect.delimiter();
         self.read_line()?;
-        let Format::Csv { delimiter, .. } = self.format else {
-            unreachable!();
-        };
         if self.buffer.is_empty() {
             return Ok(());
         }

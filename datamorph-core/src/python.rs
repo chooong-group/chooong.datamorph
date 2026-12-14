@@ -12,6 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyCapsule;
 
 use crate::calendar::{self, PersianYearError};
+use crate::config::{CsvDialect, CsvDialectError};
 use crate::parquet::{self, ParquetPartError};
 use crate::text::{self, ColumnType, FlatTextError, Format};
 
@@ -21,6 +22,17 @@ fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
         PersianYearError::InvalidRange => PyValueError::new_err(error.to_string()),
         _ => PyRuntimeError::new_err(error.to_string()),
     })
+}
+
+impl From<CsvDialectError> for PyErr {
+    fn from(error: CsvDialectError) -> Self {
+        PyValueError::new_err(error.to_string())
+    }
+}
+
+#[pyfunction]
+fn validate_csv_dialect(delimiter: char, null_marker: &str) -> PyResult<()> {
+    CsvDialect::validate(delimiter, null_marker).map_err(Into::into)
 }
 
 #[pyclass(module = "chooong.datamorph.rust")]
@@ -111,7 +123,7 @@ impl FlatTextReader {
             })
             .collect::<PyResult<_>>()?;
         let format = match csv {
-            Some((delimiter, null)) => Format::Csv { delimiter, null },
+            Some((delimiter, null_marker)) => Format::Csv(CsvDialect::new(delimiter, null_marker)?),
             None => Format::Ndjson,
         };
         Ok(Self(text::FlatTextReader::open(
@@ -134,6 +146,7 @@ impl FlatTextReader {
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<FlatTextReader>()
 }

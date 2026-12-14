@@ -46,6 +46,22 @@ def test_json_config_preserves_validation_cause_without_reflecting_input() -> No
     assert isinstance(failure.__cause__, ValidationError)
 
 
+def test_invalid_csv_dialect_keeps_the_sink_error_path() -> None:
+    config = """{
+        "schema_version": 1,
+        "source": {"format": "parquet", "path": "source.parquet"},
+        "steps": [],
+        "sink": {"format": "csv", "path": "result.csv", "null_marker": "private,value"}
+    }"""
+    with pytest.raises(ConfigurationError) as error:
+        PipelineConfig.from_json(config)
+    failure = error.value
+    assert failure.code == "CONFIGURATION_ERROR"
+    assert failure.context == ErrorContext(ErrorOperation.CONFIGURE, config_path=("sink",))
+    assert isinstance(failure.__cause__, ValidationError)
+    assert "private,value" not in str(failure.__cause__)
+
+
 def test_missing_source_and_occupied_sink_have_distinct_codes(tmp_path: Path) -> None:
     source, sink = tmp_path / "source.parquet", tmp_path / "sink.parquet"
     flow = build_pipeline(source, sink)

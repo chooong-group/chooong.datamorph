@@ -1,6 +1,7 @@
 //! Native DataMorph components and optional CPython bindings.
 
 pub mod calendar;
+pub mod config;
 pub mod parquet;
 pub mod text;
 

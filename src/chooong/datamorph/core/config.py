@@ -11,6 +11,7 @@ from chooong.datamorph.core.errors import ConfigurationError, ErrorContext, Erro
 from chooong.datamorph.core.plugin_api import Step, StepValidationError
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES, ResourceBudget, limit
 from chooong.datamorph.core.spreadsheet import escape_label
+from chooong.datamorph.rust import validate_csv_dialect
 
 
 def local_path(value: object) -> str:
@@ -107,13 +108,7 @@ class CsvOptions(Config):
 
     @model_validator(mode="after")
     def csv_dialect(self) -> Self:
-        if self.delimiter == '"':
-            raise ValueError("the CSV delimiter cannot be a double quote")
-        if any(char in self.null_marker for char in (self.delimiter, '"', "\r", "\n", "\0")):
-            raise ValueError(
-                "the CSV null marker cannot contain the delimiter, quotes, CR, LF or NUL"
-            )
-        self.null_marker.encode("utf-8")
+        validate_csv_dialect(self.delimiter, self.null_marker)
         return self
 
 
