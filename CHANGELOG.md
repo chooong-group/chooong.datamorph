@@ -2,10 +2,14 @@
 
 ## Unreleased
 
+## 0.1.0
+
 ### Added
 
 - Install the `datamorph` CLI for pipeline validation, execution, plugin
   inspection, schema export, workspace cleanup and generation recovery.
+- Allow Linux CLI callers to restrict source, output and scratch directories
+  with repeatable root options. Document the pipeline configuration trust model.
 
 - Validate all 65 UBL 2.1 document types offline with `industry.xml.validate`
   and `profile: "ubl_2_1"`. Add Python utilities for bounded XML parsing,
@@ -130,6 +134,11 @@
   use the exported plugin API and authoring contracts.
 
 ### Fixed
+
+- Report configuration locations and failing step and plugin IDs in CLI
+  errors without including parameter values.
+- Run the format conversion example with exact text storage for wide Parquet
+  identifiers and restore `UInt128` on the CSV read.
 
 - Install the IANA time zone data on Windows for date and time plugins.
 - Parse String-to-Float32 casts at the target width in nearest mode and return
