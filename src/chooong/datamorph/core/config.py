@@ -16,6 +16,7 @@ from chooong.datamorph.rust import (
     first_duplicate_step_id,
     validate_csv_dialect,
     validate_error_handling,
+    validate_local_path,
     validate_text_columns,
 )
 
@@ -23,8 +24,9 @@ from chooong.datamorph.rust import (
 def local_path(value: object) -> str:
     if isinstance(value, Path):
         value = str(value)
-    if not isinstance(value, str) or not value.strip() or "\0" in value or "://" in value:
+    if not isinstance(value, str):
         raise ValueError("expected a local file path")
+    validate_local_path(value)
     return value
 
 

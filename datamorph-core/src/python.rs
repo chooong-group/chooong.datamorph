@@ -20,7 +20,7 @@ use crate::cgroup::{self, CgroupError, Controller};
 use crate::config::{
     self, CsvDialect, CsvDialectError, PIPELINE_SCHEMA_VERSION, TextSchema, TextSchemaError,
 };
-use crate::config_file::{ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
+use crate::config_file::{self, ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
 use crate::csv::{CsvEncoding, CsvError, CsvReader};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
@@ -68,6 +68,19 @@ impl From<TextSchemaError> for PyErr {
 #[pyfunction]
 fn validate_text_columns(names: Vec<String>) -> PyResult<()> {
     config::validate_text_columns(names.iter().map(String::as_str)).map_err(Into::into)
+}
+
+#[pyfunction]
+fn validate_local_path(value: &Bound<'_, PyString>) -> PyResult<()> {
+    let path = value.to_string_lossy();
+    config::validate_local_path(&path).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+#[pyfunction]
+fn validate_artifact_name(value: &Bound<'_, PyString>) -> PyResult<()> {
+    let name = value.to_string_lossy();
+    config_file::validate_artifact_name(&name)
+        .map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
 #[pyfunction]
@@ -347,6 +360,17 @@ impl From<PinError> for PyErr {
     fn from(error: PinError) -> Self {
         PyValueError::new_err(error.to_string())
     }
+}
+
+#[pyfunction]
+fn parse_distribution_pins<'py>(
+    py: Python<'py>,
+    specifications: Vec<Vec<u8>>,
+) -> PyResult<Vec<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)>> {
+    Ok(registry::parse_distribution_pins(&specifications)?
+        .into_iter()
+        .map(|pin| (PyBytes::new(py, pin.name), PyBytes::new(py, pin.version)))
+        .collect())
 }
 
 #[pyclass(module = "chooong.datamorph.rust")]
@@ -833,6 +857,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_local_path, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_artifact_name, module)?)?;
     module.add_function(wrap_pyfunction!(first_duplicate_step_id, module)?)?;
     module.add_function(wrap_pyfunction!(validate_plugin_roles, module)?)?;
     module.add_function(wrap_pyfunction!(validate_expression_roles, module)?)?;
@@ -849,6 +875,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_time_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(read_configuration_file, module)?)?;
+    module.add_function(wrap_pyfunction!(parse_distribution_pins, module)?)?;
     module.add(
         "InvalidConfigurationFile",
         module.py().get_type::<InvalidConfigurationFile>(),

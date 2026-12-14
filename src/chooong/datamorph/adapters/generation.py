@@ -21,21 +21,9 @@ from chooong.datamorph.core.errors import (
     PublicationIntegrityError,
     file_errors,
 )
+from chooong.datamorph.rust import validate_artifact_name as validate_artifact_name
 
 Count = Annotated[int, Field(ge=0)]
-
-
-def validate_artifact_name(name: str) -> None:
-    if (
-        not name
-        or name in (".", "..")
-        or ":" in name
-        or "/" in name
-        or "\\" in name
-        or "\0" in name
-        or name.endswith((".", " "))
-    ):
-        raise ValueError("generation artifacts require portable, single-component filenames")
 
 
 class PublicationDurabilityError(PublicationError, OSError):

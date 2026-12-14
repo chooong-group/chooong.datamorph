@@ -53,6 +53,7 @@ pub enum PinError {
     InvalidDistributionName,
     InvalidPins,
     MissingPins,
+    InvalidSpecification,
 }
 
 impl fmt::Display for PinError {
@@ -63,11 +64,41 @@ impl fmt::Display for PinError {
             Self::MissingPins => {
                 "allowed_external_ids requires trusted_distributions with exact package versions"
             }
+            Self::InvalidSpecification => {
+                "each trusted distribution needs one exact NAME==VERSION pin"
+            }
         })
     }
 }
 
 impl std::error::Error for PinError {}
+
+pub struct DistributionPin<'a> {
+    pub name: &'a [u8],
+    pub version: &'a [u8],
+}
+
+/// Parse the CLI spelling of pins, retaining input order and original package names.
+pub fn parse_distribution_pins(
+    specifications: &[impl AsRef<[u8]>],
+) -> Result<Vec<DistributionPin<'_>>, PinError> {
+    let mut names = HashSet::with_capacity(specifications.len());
+    let mut pins = Vec::with_capacity(specifications.len());
+    for specification in specifications {
+        let specification = specification.as_ref();
+        let delimiter = specification
+            .windows(2)
+            .position(|window| window == b"==")
+            .ok_or(PinError::InvalidSpecification)?;
+        let name = &specification[..delimiter];
+        let version = &specification[delimiter + 2..];
+        if name.is_empty() || version.is_empty() || version.contains(&b'=') || !names.insert(name) {
+            return Err(PinError::InvalidSpecification);
+        }
+        pins.push(DistributionPin { name, version });
+    }
+    Ok(pins)
+}
 
 /// Validate and canonicalize a Python package name using the PyPA name specification.
 pub fn normalized_distribution_name(name: &str) -> Result<String, PinError> {
@@ -157,6 +188,27 @@ impl EntryPointAdmission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_pins_keep_exact_values_and_reject_duplicate_or_malformed_specs() {
+        let pins = parse_distribution_pins(&["example_b==2.0", "Example-A==1.0"]).unwrap();
+        assert_eq!(
+            (pins[0].name, pins[0].version),
+            (b"example_b".as_slice(), b"2.0".as_slice())
+        );
+        for specifications in [
+            vec!["a==1", "a==2"],
+            vec!["a=1"],
+            vec!["a===1"],
+            vec!["==1"],
+            vec!["a=="],
+        ] {
+            assert!(matches!(
+                parse_distribution_pins(&specifications),
+                Err(PinError::InvalidSpecification)
+            ));
+        }
+    }
 
     #[test]
     fn entry_point_admission_checks_canonical_name_exact_pin_and_id_in_order() {

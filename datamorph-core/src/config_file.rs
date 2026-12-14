@@ -9,6 +9,29 @@ pub const MAX_CONFIG_BYTES: usize = 8 * 1024 * 1024;
 const MIN_KEY_BYTES: usize = 32;
 const MAX_KEY_BYTES: usize = 4096;
 
+/// Generation paths must use one filename component on every supported platform.
+pub fn validate_artifact_name(name: &str) -> Result<(), InvalidArtifactName> {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains([':', '/', '\\', '\0'])
+        || name.ends_with(['.', ' '])
+    {
+        return Err(InvalidArtifactName);
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct InvalidArtifactName;
+
+impl fmt::Display for InvalidArtifactName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("generation artifacts require portable, single-component filenames")
+    }
+}
+
+impl std::error::Error for InvalidArtifactName {}
+
 #[derive(Clone, Copy)]
 pub enum ConfigurationFile {
     Pipeline,

@@ -11,6 +11,28 @@ pub(crate) fn is_config_whitespace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}')
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct InvalidLocalPath;
+
+impl fmt::Display for InvalidLocalPath {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("expected a local file path")
+    }
+}
+
+impl std::error::Error for InvalidLocalPath {}
+
+/// Check the syntax before resolving paths or opening any file.
+pub fn validate_local_path(value: &str) -> Result<(), InvalidLocalPath> {
+    if value.trim_matches(is_config_whitespace).is_empty()
+        || value.contains('\0')
+        || value.contains("://")
+    {
+        return Err(InvalidLocalPath);
+    }
+    Ok(())
+}
+
 pub(crate) fn first_duplicate<T: Eq + Hash>(mut names: impl Iterator<Item = T>) -> Option<usize> {
     let mut seen = HashSet::new();
     names.position(|name| !seen.insert(name))

@@ -36,6 +36,7 @@ from chooong.datamorph.plugins import PluginDistribution, PluginRegistry
 from chooong.datamorph.rust import (
     ConfigurationFileLimit,
     InvalidConfigurationFile,
+    parse_distribution_pins,
     read_configuration_file,
 )
 from chooong.datamorph_specialized.edifact_directory import DirectoryError, load_directory
@@ -112,13 +113,16 @@ def _read_key(path: Path | None) -> bytes | None:
 
 
 def _trusted_distributions(specifications: Sequence[str]) -> dict[str, str]:
-    trusted: dict[str, str] = {}
-    for specification in specifications:
-        distribution, _, pinned = specification.partition("==")
-        if not distribution or not pinned or distribution in trusted or "=" in pinned:
-            raise ConfigurationError("each trusted distribution needs one exact NAME==VERSION pin")
-        trusted[distribution] = pinned
-    return trusted
+    try:
+        pins = parse_distribution_pins(
+            [specification.encode("utf-8", "surrogatepass") for specification in specifications]
+        )
+    except ValueError as exc:
+        raise ConfigurationError(str(exc)) from None
+    return {
+        name.decode("utf-8", "surrogatepass"): pinned.decode("utf-8", "surrogatepass")
+        for name, pinned in pins
+    }
 
 
 def _registry(args: Arguments) -> PluginRegistry:
