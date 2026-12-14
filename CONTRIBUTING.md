@@ -40,9 +40,9 @@ To run the same CLI contract tests against an alternative executable, set
 Use an executable built from the same package version and provision the
 external batch fixture if the executable supports the Python plugin adapter.
 
-The core test with `--no-default-features` exercises the shared calendar and
-Parquet code using Cargo alone. The installed-wheel tests exercise the
-same code through the Python bindings.
+The core test with `--no-default-features` exercises the shared calendar,
+Parquet and flat text code using Cargo alone. The installed-wheel tests
+exercise the same code through the Python bindings.
 
 The [provider contract crate](crates/datamorph-ai-contract/README.md) has its
 own Cargo manifest and lockfile. Run its checks independently of the Python

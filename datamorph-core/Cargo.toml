@@ -13,11 +13,11 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["python"]
-python = ["dep:pyo3", "dep:polars-arrow", "dep:polars-core", "dep:polars-ffi"]
+python = ["dep:pyo3", "dep:polars-core", "dep:polars-ffi"]
 
 [dependencies]
 icu_calendar = { version = "=2.4.0", default-features = false }
-polars-arrow = { version = "=0.55.1", default-features = false, optional = true }
+polars-arrow = { version = "=0.55.1", default-features = false }
 polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"], optional = true }
 polars-ffi = { version = "=0.55.1", default-features = false, optional = true }
 polars-parquet-format = "=0.1.0"

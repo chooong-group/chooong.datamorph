@@ -2,10 +2,9 @@
 
 pub mod calendar;
 pub mod parquet;
+pub mod text;
 
 #[cfg(feature = "python")]
 mod expression;
 #[cfg(feature = "python")]
 mod python;
-#[cfg(feature = "python")]
-mod text;

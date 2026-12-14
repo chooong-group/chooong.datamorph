@@ -4,12 +4,16 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
 
+use polars_arrow::array::{Array, StructArray};
+use polars_arrow::datatypes::Field;
+use polars_arrow::ffi::export_iterator;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyCapsule;
 
 use crate::calendar::{self, PersianYearError};
 use crate::parquet::{self, ParquetPartError};
-use crate::text::FlatTextReader;
+use crate::text::{self, ColumnType, FlatTextError, Format};
 
 #[pyfunction]
 fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
@@ -50,6 +54,80 @@ impl ParquetParts {
 
     fn close(&mut self) {
         self.0.close();
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust", frozen, from_py_object)]
+#[derive(Clone)]
+struct TextBatch(StructArray);
+
+#[pymethods]
+impl TextBatch {
+    #[pyo3(signature = (_requested_schema=None))]
+    fn __arrow_c_stream__<'py>(
+        &self,
+        py: Python<'py>,
+        _requested_schema: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyCapsule>> {
+        let field = Field::new("".into(), self.0.dtype().clone(), false);
+        let array: Box<dyn Array> = Box::new(self.0.clone());
+        let stream = export_iterator(Box::new(std::iter::once(Ok(array))), field);
+        PyCapsule::new_with_value(py, stream, c"arrow_array_stream")
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust")]
+struct FlatTextReader(text::FlatTextReader);
+
+impl From<FlatTextError> for PyErr {
+    fn from(error: FlatTextError) -> Self {
+        match error {
+            FlatTextError::Io(error) => error.into(),
+            FlatTextError::InvalidArrowBatch(message) => PyRuntimeError::new_err(message),
+            _ => PyValueError::new_err(error.to_string()),
+        }
+    }
+}
+
+#[pymethods]
+impl FlatTextReader {
+    #[new]
+    fn new(
+        path: PathBuf,
+        schema: Vec<(String, String)>,
+        limit: usize,
+        csv: Option<(char, String)>,
+    ) -> PyResult<Self> {
+        let schema = schema
+            .into_iter()
+            .map(|(name, dtype)| {
+                let kind = match dtype.as_str() {
+                    "String" => ColumnType::String,
+                    "Int64" => ColumnType::Int64,
+                    "UInt64" => ColumnType::UInt64,
+                    _ => return Err(PyValueError::new_err("unsupported flat text type")),
+                };
+                Ok((name, kind))
+            })
+            .collect::<PyResult<_>>()?;
+        let format = match csv {
+            Some((delimiter, null)) => Format::Csv { delimiter, null },
+            None => Format::Ndjson,
+        };
+        Ok(Self(text::FlatTextReader::open(
+            &path, schema, limit, format,
+        )?))
+    }
+
+    #[getter]
+    fn resume_offset(&self) -> Option<u64> {
+        self.0.resume_offset()
+    }
+
+    fn read(&mut self, py: Python<'_>, rows: usize, bytes: usize) -> PyResult<Option<TextBatch>> {
+        py.detach(|| self.0.read_batch(rows, bytes))
+            .map(|batch| batch.map(TextBatch))
+            .map_err(Into::into)
     }
 }
 
