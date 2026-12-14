@@ -18,6 +18,7 @@ use polars_arrow::datatypes::{ArrowDataType, Field};
 use crate::config::{CsvDialect, TextSchema};
 use crate::ndjson::read_bounded_line;
 use crate::numeric_text::{IntegerSyntax, integer_form};
+use crate::parquet::ROW_GROUP_ROWS;
 
 pub const MAX_TEXT_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_TEXT_BATCH_BYTES: usize = 2 * MAX_TEXT_RECORD_BYTES;
@@ -307,7 +308,8 @@ impl FlatTextReader {
         rows: usize,
         bytes: usize,
     ) -> Result<Option<StructArray>, FlatTextError> {
-        if rows == 0 || rows > 8192 || bytes < self.limit || bytes > MAX_TEXT_BATCH_BYTES {
+        if rows == 0 || rows > ROW_GROUP_ROWS || bytes < self.limit || bytes > MAX_TEXT_BATCH_BYTES
+        {
             return Err(FlatTextError::InvalidBatchLimit);
         }
         if self.resume {

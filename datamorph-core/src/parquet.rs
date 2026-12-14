@@ -2,11 +2,62 @@
 
 use std::fmt;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 
 use polars_parquet_format::thrift::protocol::{TCompactInputProtocol, TCompactOutputProtocol};
 use polars_parquet_format::{ColumnChunk, FileMetaData, OffsetIndex};
 
 const MAGIC: &[u8; 4] = b"PAR1";
+pub const ROW_GROUP_ROWS: usize = 8192;
+pub const ROW_GROUP_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RowGroupFlush {
+    pub before: bool,
+    pub after: bool,
+}
+
+/// Bound the pending row group by estimated in-memory bytes and by row count.
+pub struct RowGroupBudget {
+    max_rows: usize,
+    max_bytes: usize,
+    pending_rows: usize,
+    pending_bytes: usize,
+}
+
+impl RowGroupBudget {
+    pub fn new(max_rows: NonZeroUsize, max_bytes: NonZeroUsize) -> Self {
+        Self {
+            max_rows: max_rows.get(),
+            max_bytes: max_bytes.get(),
+            pending_rows: 0,
+            pending_bytes: 0,
+        }
+    }
+
+    pub fn push(&mut self, rows: NonZeroUsize, bytes: usize) -> RowGroupFlush {
+        let rows = rows.get();
+        let before = self.pending_rows != 0
+            && (rows > self.max_rows - self.pending_rows
+                || bytes > self.max_bytes - self.pending_bytes);
+        if before {
+            self.reset();
+        }
+        self.pending_rows += rows;
+        self.pending_bytes += bytes;
+        // A single large row still takes its own row group.
+        let after = self.pending_rows >= self.max_rows || self.pending_bytes >= self.max_bytes;
+        if after {
+            self.reset();
+        }
+        RowGroupFlush { before, after }
+    }
+
+    fn reset(&mut self) {
+        self.pending_rows = 0;
+        self.pending_bytes = 0;
+    }
+}
 
 #[derive(Debug)]
 pub enum ParquetPartError {
@@ -221,6 +272,48 @@ fn read_fragment(fragment: &[u8]) -> Result<(&[u8], FileMetaData), ParquetPartEr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_groups_flush_at_both_limits_and_isolate_oversize_rows() {
+        let rows = NonZeroUsize::new(4).unwrap();
+        let bytes = NonZeroUsize::new(10).unwrap();
+        let mut budget = RowGroupBudget::new(rows, bytes);
+        assert_eq!(
+            budget.push(NonZeroUsize::new(2).unwrap(), 4),
+            RowGroupFlush {
+                before: false,
+                after: false
+            }
+        );
+        assert_eq!(
+            budget.push(NonZeroUsize::new(2).unwrap(), 5),
+            RowGroupFlush {
+                before: false,
+                after: true
+            }
+        );
+        assert_eq!(
+            budget.push(NonZeroUsize::new(1).unwrap(), 5),
+            RowGroupFlush {
+                before: false,
+                after: false
+            }
+        );
+        assert_eq!(
+            budget.push(NonZeroUsize::new(1).unwrap(), 11),
+            RowGroupFlush {
+                before: true,
+                after: true
+            }
+        );
+        assert_eq!(
+            budget.push(NonZeroUsize::new(1).unwrap(), 10),
+            RowGroupFlush {
+                before: false,
+                after: true
+            }
+        );
+    }
     use polars_parquet_format::{KeyValue, RowGroup};
 
     fn encode_fragment(body: &[u8], footer: &FileMetaData) -> Vec<u8> {

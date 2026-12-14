@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Seek, SeekFrom};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use polars_arrow::array::{Array, StructArray};
@@ -30,7 +31,7 @@ use crate::ndjson::{NdjsonError, NdjsonLines};
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
-use crate::parquet::{self, ParquetPartError};
+use crate::parquet::{self, ParquetPartError, ROW_GROUP_BYTES, ROW_GROUP_ROWS};
 #[cfg(unix)]
 use crate::path_policy::{self, PathPolicyError};
 use crate::planning::{
@@ -510,6 +511,22 @@ impl EntryPointAdmission {
 
 #[pyclass(module = "chooong.datamorph.rust")]
 struct ParquetParts(parquet::ParquetParts<BufWriter<File>>);
+
+#[pyclass(module = "chooong.datamorph.rust", name = "ParquetRowGroupBudget")]
+struct PyParquetRowGroupBudget(parquet::RowGroupBudget);
+
+#[pymethods]
+impl PyParquetRowGroupBudget {
+    #[new]
+    fn new(rows: NonZeroUsize, bytes: NonZeroUsize) -> Self {
+        Self(parquet::RowGroupBudget::new(rows, bytes))
+    }
+
+    fn push(&mut self, rows: NonZeroUsize, bytes: usize) -> (bool, bool) {
+        let decision = self.0.push(rows, bytes);
+        (decision.before, decision.after)
+    }
+}
 
 impl From<ParquetPartError> for PyErr {
     fn from(error: ParquetPartError) -> Self {
@@ -1110,6 +1127,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_CONFIG_BYTES", MAX_CONFIG_BYTES)?;
     module.add("MAX_TEXT_RECORD_BYTES", MAX_TEXT_RECORD_BYTES)?;
     module.add("MAX_TEXT_BATCH_BYTES", MAX_TEXT_BATCH_BYTES)?;
+    module.add("PARQUET_ROW_GROUP_ROWS", ROW_GROUP_ROWS)?;
+    module.add("PARQUET_ROW_GROUP_BYTES", ROW_GROUP_BYTES)?;
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
     module.add("COLUMN_SELECT_ID", projection::SELECT_ID)?;
     module.add("COLUMN_RENAME_ID", projection::RENAME_ID)?;
@@ -1197,6 +1216,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyCheckpointStage>()?;
     module.add_class::<PyCgroupV2>()?;
     module.add_class::<ParquetParts>()?;
+    module.add_class::<PyParquetRowGroupBudget>()?;
     module.add_class::<CsvRecordReader>()?;
     module.add_class::<CsvOutputEncoding>()?;
     module.add_class::<NdjsonRecordReader>()?;

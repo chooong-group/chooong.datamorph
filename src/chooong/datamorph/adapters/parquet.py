@@ -14,10 +14,15 @@ from polars.io.partition import SinkedPathsCallbackArgs
 
 from chooong.datamorph.core.config import WideIntegers
 from chooong.datamorph.core.errors import SchemaError
-from chooong.datamorph.rust import ParquetParts
+from chooong.datamorph.rust import (
+    PARQUET_ROW_GROUP_BYTES,
+    PARQUET_ROW_GROUP_ROWS,
+    ParquetParts,
+    ParquetRowGroupBudget,
+)
 
-ROW_GROUP_SIZE: Final = 8192
-ROW_GROUP_BYTES: Final = 16 * 1024 * 1024
+ROW_GROUP_SIZE: Final = PARQUET_ROW_GROUP_ROWS
+ROW_GROUP_BYTES: Final = PARQUET_ROW_GROUP_BYTES
 
 
 def interoperable_dtype(dtype: pl.DataType | DataTypeClass) -> pl.DataType | DataTypeClass:
@@ -60,8 +65,7 @@ class ParquetGroups:
     def __init__(self, path: Path) -> None:
         self.writer = ParquetParts(path)
         self.pending: list[pl.DataFrame] = []
-        self.rows = 0
-        self.size = 0
+        self.budget = ParquetRowGroupBudget(ROW_GROUP_SIZE, ROW_GROUP_BYTES)
         self.has_rows = False
 
     def append(self, batch: pl.DataFrame) -> None:
@@ -73,7 +77,6 @@ class ParquetGroups:
     def flush(self) -> None:
         self.append(pl.concat(self.pending))
         self.pending.clear()
-        self.rows = self.size = 0
         self.has_rows = True
 
     def write(self, batch: pl.DataFrame) -> None:
@@ -81,16 +84,13 @@ class ParquetGroups:
             return
         for chunk in batch.iter_slices(ROW_GROUP_SIZE):
             for part in sized_batches(chunk):
-                part_size = int(part.estimated_size())
-                if self.pending and (
-                    self.rows + part.height > ROW_GROUP_SIZE
-                    or self.size + part_size > ROW_GROUP_BYTES
-                ):
+                flush_before, flush_after = self.budget.push(
+                    part.height, int(part.estimated_size())
+                )
+                if flush_before:
                     self.flush()
                 self.pending.append(part)
-                self.rows += part.height
-                self.size += part_size
-                if self.rows == ROW_GROUP_SIZE or self.size >= ROW_GROUP_BYTES:
+                if flush_after:
                     self.flush()
 
     def finish(

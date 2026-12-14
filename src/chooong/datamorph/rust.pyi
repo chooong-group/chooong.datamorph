@@ -12,6 +12,8 @@ PIPELINE_SCHEMA_VERSION: Final[int]
 MAX_CONFIG_BYTES: Final[int]
 MAX_TEXT_RECORD_BYTES: Final[int]
 MAX_TEXT_BATCH_BYTES: Final[int]
+PARQUET_ROW_GROUP_ROWS: Final[int]
+PARQUET_ROW_GROUP_BYTES: Final[int]
 PLUGIN_API_VERSION: Final[int]
 COLUMN_SELECT_ID: Final[str]
 COLUMN_RENAME_ID: Final[str]
@@ -104,6 +106,10 @@ class ParquetParts:
     def append(self, fragment: bytes) -> None: ...
     def finish(self) -> int: ...
     def close(self) -> None: ...
+
+class ParquetRowGroupBudget:
+    def __init__(self, rows: int, bytes: int) -> None: ...
+    def push(self, rows: int, bytes: int) -> tuple[bool, bool]: ...
 
 class CgroupV2:
     def __init__(self) -> None: ...
