@@ -269,6 +269,7 @@ dependencies = [
     { name = "polars" },
     { name = "pydantic" },
     { name = "python-stdnum" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 
 [package.optional-dependencies]
@@ -297,6 +298,7 @@ requires-dist = [
     { name = "polars", extras = ["rt64"], marker = "extra == 'big-index'", specifier = ">=1.44,<2" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "python-stdnum", specifier = "==2.2" },
+    { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
 provides-extras = ["big-index"]
 

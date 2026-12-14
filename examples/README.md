@@ -13,7 +13,7 @@ directly and edit its input or steps to try other values. Scripts that reject
 rows also print the NDJSON diagnostics.
 
 ```bash
-python -I /path/to/parse.py
+python -I -X utf8 /path/to/parse.py
 ```
 
 Install the fixture package before running the

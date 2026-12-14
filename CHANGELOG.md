@@ -4,6 +4,9 @@
 
 ### Added
 
+- Install the `datamorph` CLI for pipeline validation, execution, plugin
+  inspection, schema export, workspace cleanup and generation recovery.
+
 - Validate all 65 UBL 2.1 document types offline with `industry.xml.validate`
   and `profile: "ubl_2_1"`. Add Python utilities for bounded XML parsing,
   XPath selection, local XSD catalogs and streaming document containers.
@@ -128,6 +131,7 @@
 
 ### Fixed
 
+- Install the IANA time zone data on Windows for date and time plugins.
 - Parse String-to-Float32 casts at the target width in nearest mode and return
   exact Float32 casts through the pipeline without a Polars schema error.
 - Allow exact Decimal-to-Decimal casts across precisions and scales.

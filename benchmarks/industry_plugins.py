@@ -1,4 +1,4 @@
-"""Measure installed UBL Order and EDIFACT parsing under Linux cgroup v2."""
+"""Measure installed UBL Order and EDIFACT parsing with verified pipeline results."""
 
 import argparse
 import json
@@ -13,9 +13,10 @@ from typing import Final
 import polars as pl
 
 from benchmarks.measurements import Measurement, digest
-from benchmarks.parquet_engine import CGROUP, bytes_or_none, sample_staging
+from benchmarks.parquet_engine import bytes_or_none, sample_staging
 from chooong.datamorph import Pipeline, PipelineConfig
-from chooong.datamorph.plugins import Step
+from chooong.datamorph.plugins import PluginRegistry, Step
+from chooong.datamorph_specialized.edifact_directory import load_d96a
 
 DATE: Final = date(2026, 12, 12)
 QUANTITY: Final = Decimal("2.125")
@@ -27,6 +28,7 @@ MIN_INTERVAL: Final = 2
 class Format(StrEnum):
     XML = "xml"
     EDIFACT = "edifact"
+    EDIFACT_DIRECTORY = "edifact-directory"
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,13 +56,19 @@ class Document:
 
 
 def document(case: Case) -> Document:
-    if case.format is Format.EDIFACT:
+    if case.format in (Format.EDIFACT, Format.EDIFACT_DIRECTORY):
         lines = "".join(
             f"LIN+{number}++SKU-{number}:SA'QTY+21:2.125:PCE'"
             for number in range(1, case.lines + 1)
         )
         start = "UNH+42+ORDERS:D:96A:UN'BGM+220+PO-"
         end = f"+9'DTM+137:20261212:102'{lines}UNS+S'UNT+{5 + 2 * case.lines}+42'"
+        if case.format is Format.EDIFACT_DIRECTORY:
+            start = "UNB+UNOC:3+SUPPLIER+BUYER+261212:1200+I1'" + start
+            end = (
+                f"+9'DTM+137:20261212:102'{lines}UNS+S'CNT+2:{case.lines}'"
+                f"UNT+{6 + 2 * case.lines}+42'UNZ+1+I1'"
+            )
         return Document(start, end, "INVALID")
     lines = "".join(
         f"<cac:OrderLine><cac:LineItem><cbc:ID>{number}</cbc:ID>"
@@ -99,6 +107,23 @@ def generate_input(path: Path, case: Case) -> None:
 
 
 def steps(format: Format) -> list[Step]:
+    if format is Format.EDIFACT_DIRECTORY:
+        return [
+            Step(
+                id="extract",
+                plugin="industry.edifact.extract",
+                inputs={"message": "document"},
+                output="order",
+                params={
+                    "field": {
+                        "segment": "LIN",
+                        "element": 3,
+                        "qualifier": "SA",
+                        "qualifier_component": 2,
+                    }
+                },
+            )
+        ]
     if format is Format.EDIFACT:
         return [
             Step(
@@ -143,8 +168,10 @@ def make_config(directory: Path, source: Path, case: Case, diagnostic_sink: bool
     )
 
 
-def verify_rows(output: Path, case: Case) -> None:
-    index, order = pl.col("id"), pl.col("order")
+def valid_order(case: Case, index: pl.Expr, order: pl.Expr) -> pl.Expr:
+    if case.format is Format.EDIFACT_DIRECTORY:
+        expected = [f"SKU-{number}" for number in range(1, case.lines + 1)]
+        return order == pl.lit(expected)
     lines = order.struct.field("lines")
     xml = case.format is Format.XML
     line = pl.element()
@@ -156,17 +183,24 @@ def verify_rows(output: Path, case: Case) -> None:
             == pl.concat_str(pl.lit("SKU-"), line.struct.field("line_id" if xml else "line_number"))
         )
     )
-    valid = (
-        index.is_between(0, case.rows - 1)
-        & (index % case.invalid_every != 0)
-        & (index.diff() > 0).fill_null(True)
-        & (
+    return (
+        (
             order.struct.field("order_id" if xml else "order_number")
             == pl.concat_str(pl.lit("PO-"), index)
         )
         & (order.struct.field("issue_date" if xml else "order_date") == DATE)
         & (lines.list.len() == case.lines)
         & lines.list.eval(model.fill_null(False)).list.all()
+    )
+
+
+def verify_rows(output: Path, case: Case) -> None:
+    index = pl.col("id")
+    valid = (
+        index.is_between(0, case.rows - 1)
+        & (index % case.invalid_every != 0)
+        & (index.diff() > 0).fill_null(True)
+        & valid_order(case, index, pl.col("order"))
     )
     if (
         not pl.scan_parquet(output)
@@ -194,18 +228,33 @@ def verify_diagnostics(errors: Path, case: Case) -> None:
         raise ValueError("Unexpected Industry diagnostic codes or original positions")
 
 
-def measure_run(directory: Path, source: Path, case: Case, diagnostics: bool) -> None:
-    limit = bytes_or_none(CGROUP / "memory.max")
-    if limit is None or bytes_or_none(CGROUP / "memory.swap.max") != 0:
-        raise ValueError("Measurement requires a fixed cgroup memory.max with swap disabled")
+def measure_run(
+    directory: Path,
+    source: Path,
+    case: Case,
+    diagnostics: bool,
+    archive: Path | None,
+    host_measurement: bool,
+) -> None:
+    group = Measurement.start().group
+    limit = bytes_or_none(group / "memory.max") if group is not None else None
+    if not host_measurement and (
+        group is None or limit is None or bytes_or_none(group / "memory.swap.max") != 0
+    ):
+        raise ValueError("provide a capped cgroup with swap disabled or use --host-measurement")
     config = make_config(directory, source, case, diagnostics)
+    registry = (
+        PluginRegistry.with_core(edifact_directory=load_d96a(archive))
+        if archive is not None
+        else PluginRegistry.with_core()
+    )
     errors = None if config.error_handling.sink is None else config.error_handling.sink.path
     with sample_staging(config.sink.path, errors, enabled=True) as staged:
         measurement = Measurement.start()
-        report = Pipeline(config).compile().run()
+        report = Pipeline(config, registry).compile().run()
         elapsed = perf_counter() - measurement.started
         metrics = measurement.finish(report.input_rows)
-    peak = bytes_or_none(CGROUP / "memory.peak")
+    peak = bytes_or_none(group / "memory.peak") if group is not None else None
     if (
         report.input_rows != case.rows
         or report.rejected_rows != case.rejected
@@ -237,6 +286,7 @@ def measure_run(directory: Path, source: Path, case: Case, diagnostics: bool) ->
                 "utf8_bytes_per_second": utf8_bytes / elapsed,
                 "cgroup_limit_bytes": limit,
                 "cgroup_peak_bytes": peak,
+                "host_measurement": host_measurement,
                 "sampled_staging_bytes": staged().total_bytes,
                 "output_bytes": report.output_file.stat().st_size,
                 "output_sha256": digest(report.output_file),
@@ -257,6 +307,8 @@ def main() -> None:
     parser.add_argument("--invalid-every", type=int, default=997)
     parser.add_argument("--batch-size", type=int, default=2048)
     parser.add_argument("--diagnostics", action="store_true")
+    parser.add_argument("--host-measurement", action="store_true")
+    parser.add_argument("--edifact-archive", type=Path)
     parser.add_argument("--input", type=Path)
     args = parser.parse_args()
     if args.rows < 1 or args.invalid_every < MIN_INTERVAL or not 1 <= args.lines <= MAX_LINES:
@@ -267,7 +319,16 @@ def main() -> None:
     if args.action == "generate":
         generate_input(path, case)
     else:
-        measure_run(args.directory, path, case, args.diagnostics)
+        if args.format is Format.EDIFACT_DIRECTORY and args.edifact_archive is None:
+            parser.error("--format edifact-directory requires --edifact-archive for measurement")
+        measure_run(
+            args.directory,
+            path,
+            case,
+            args.diagnostics,
+            args.edifact_archive,
+            args.host_measurement,
+        )
 
 
 if __name__ == "__main__":

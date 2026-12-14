@@ -18,6 +18,7 @@ dependencies = [
     "polars>=1.44,<2",
     "pydantic>=2.12,<3",
     "python-stdnum==2.2",
+    "tzdata; sys_platform == 'win32'",
 ]
 classifiers = [
     "Intended Audience :: Developers",
@@ -36,6 +37,9 @@ classifiers = [
     "Typing :: Typed",
 ]
 keywords = ["python", "rust", "datamorph"]
+
+[project.scripts]
+datamorph = "chooong.datamorph.adapters.cli:main"
 
 [project.urls]
 Repository = "https://github.com/chooong-group/chooong.datamorph"
@@ -165,6 +169,7 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 branch = true
+patch = ["subprocess"]
 source_pkgs = [
     "chooong.datamorph",
     "chooong.datamorph_automotive",

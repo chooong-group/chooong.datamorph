@@ -16,6 +16,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from chooong.datamorph.core.errors import ResourceLimitError, SecurityError
 from chooong.datamorph.core.plugin_api import PluginExecutionError
 
+# Private tmpfs inside the worker, owned by DataMorph maintainers.
+# Review this scanner exception before 2027-06-30.
+SANDBOX_TMP: Final = "/tmp"  # nosec B108
+
 # The launcher attaches itself before executing bubblewrap. This leaves the parent
 # process in its own cgroup and avoids preexec_fn in Polars' multithreaded process.
 LAUNCHER: Final = """
@@ -169,7 +173,7 @@ class LinuxSandbox:
             "--size",
             str(limits.scratch_bytes),
             "--tmpfs",
-            "/tmp",
+            SANDBOX_TMP,
             "--chdir",
             "/",
             "--",

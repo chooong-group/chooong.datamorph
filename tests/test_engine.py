@@ -287,6 +287,7 @@ def test_occupied_target_fails_before_staging(
             pytest.skip("symlink creation is unavailable")
     else:
         sink.write_bytes(b"existing target")
+    original_link = sink.readlink() if dangling else None
 
     stage = Mock(side_effect=AssertionError("staging must not start"))
     write = Mock(side_effect=AssertionError("writing must not start"))
@@ -298,7 +299,7 @@ def test_occupied_target_fails_before_staging(
     stage.assert_not_called()
     write.assert_not_called()
     if dangling:
-        assert sink.readlink() == missing
+        assert sink.readlink() == original_link
         assert not missing.exists()
     else:
         assert sink.read_bytes() == b"existing target"
