@@ -9,7 +9,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Seek, SeekFrom};
 use std::path::Path;
-use std::str;
+use std::str::{self, FromStr};
 
 use memchr::memchr2;
 use polars_arrow::array::{
@@ -34,8 +34,16 @@ pub(crate) const TEXT_BUFFER_BYTES: usize = 64 * 1024;
 #[derive(Clone)]
 pub enum ColumnType {
     String,
+    Int8,
+    Int16,
+    Int32,
     Int64,
+    Int128,
+    UInt8,
+    UInt16,
+    UInt32,
     UInt64,
+    UInt128,
     Boolean,
     Date,
     Time,
@@ -50,8 +58,16 @@ impl ColumnType {
     pub fn from_name(name: &str) -> Option<Self> {
         match name.parse().ok()? {
             Dtype::Scalar(Scalar::String) => Some(Self::String),
+            Dtype::Scalar(Scalar::Int8) => Some(Self::Int8),
+            Dtype::Scalar(Scalar::Int16) => Some(Self::Int16),
+            Dtype::Scalar(Scalar::Int32) => Some(Self::Int32),
             Dtype::Scalar(Scalar::Int64) => Some(Self::Int64),
             Dtype::Scalar(Scalar::UInt64) => Some(Self::UInt64),
+            Dtype::Scalar(Scalar::Int128) => Some(Self::Int128),
+            Dtype::Scalar(Scalar::UInt8) => Some(Self::UInt8),
+            Dtype::Scalar(Scalar::UInt16) => Some(Self::UInt16),
+            Dtype::Scalar(Scalar::UInt32) => Some(Self::UInt32),
+            Dtype::Scalar(Scalar::UInt128) => Some(Self::UInt128),
             Dtype::Scalar(Scalar::Boolean) => Some(Self::Boolean),
             Dtype::Scalar(Scalar::Date) => Some(Self::Date),
             Dtype::Scalar(Scalar::Time) => Some(Self::Time),
@@ -67,8 +83,16 @@ impl ColumnType {
     fn dtype(&self) -> ArrowDataType {
         match self {
             Self::String => ArrowDataType::Utf8View,
+            Self::Int8 => ArrowDataType::Int8,
+            Self::Int16 => ArrowDataType::Int16,
+            Self::Int32 => ArrowDataType::Int32,
             Self::Int64 => ArrowDataType::Int64,
             Self::UInt64 => ArrowDataType::UInt64,
+            Self::Int128 => ArrowDataType::Int128,
+            Self::UInt8 => ArrowDataType::UInt8,
+            Self::UInt16 => ArrowDataType::UInt16,
+            Self::UInt32 => ArrowDataType::UInt32,
+            Self::UInt128 => ArrowDataType::UInt128,
             Self::Boolean => ArrowDataType::Boolean,
             Self::Date => ArrowDataType::Date32,
             Self::Time => ArrowDataType::Time64(ArrowTimeUnit::Nanosecond),
@@ -103,11 +127,21 @@ impl ColumnType {
             IntegerSyntax::Json
         };
         match self {
-            Self::Int64 | Self::Duration(_) if integer_form(&field, syntax) => {
-                field.parse().ok().map(Value::Int64)
+            Self::Int8 => signed::<i8>(&field, syntax).map(|value| Value::Int64(value.into())),
+            Self::Int16 => signed::<i16>(&field, syntax).map(|value| Value::Int64(value.into())),
+            Self::Int32 => signed::<i32>(&field, syntax).map(|value| Value::Int64(value.into())),
+            Self::Int64 | Self::Duration(_) => signed(&field, syntax).map(Value::Int64),
+            Self::Int128 => signed(&field, syntax).map(Value::Int128),
+            Self::UInt8 => unsigned::<u8>(&field, syntax).map(|value| Value::UInt64(value.into())),
+            Self::UInt16 => {
+                unsigned::<u16>(&field, syntax).map(|value| Value::UInt64(value.into()))
             }
-            Self::UInt64 if integer_form(&field, syntax) => field.parse().ok().map(Value::UInt64),
-            Self::Int64 | Self::UInt64 | Self::Duration(_) | Self::Null => None,
+            Self::UInt32 => {
+                unsigned::<u32>(&field, syntax).map(|value| Value::UInt64(value.into()))
+            }
+            Self::UInt64 => unsigned(&field, syntax).map(Value::UInt64),
+            Self::UInt128 => unsigned(&field, syntax).map(Value::UInt128),
+            Self::Null => None,
             Self::String => Some(Value::String(field)),
             Self::Boolean => parse_boolean(&field).ok().map(Value::Boolean),
             Self::Date => {
@@ -129,11 +163,27 @@ impl ColumnType {
                 FixedPoint::parse(&field, (*precision).into(), (*scale).into(), false)
                     .ok()?
                     .coefficient((*scale).into())
-                    .map(Value::Decimal)
+                    .map(Value::Int128)
             }
             Self::Binary => decode_binary(&field).ok().map(Value::Binary),
         }
     }
+}
+
+fn signed<T: FromStr>(text: &str, syntax: IntegerSyntax) -> Option<T> {
+    integer_form(text, syntax)
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+fn unsigned<T: FromStr + Default>(text: &str, syntax: IntegerSyntax) -> Option<T> {
+    if !integer_form(text, syntax) {
+        return None;
+    }
+    if let Some(digits) = text.strip_prefix('-') {
+        return digits.bytes().all(|digit| digit == b'0').then(T::default);
+    }
+    text.parse().ok()
 }
 
 fn arrow_time_unit(unit: TimeUnit) -> ArrowTimeUnit {
@@ -167,19 +217,27 @@ enum Value<'a> {
     String(Cow<'a, str>),
     Int64(i64),
     UInt64(u64),
+    Int128(i128),
+    UInt128(u128),
     Boolean(bool),
     Date(i32),
-    Decimal(i128),
     Binary(Vec<u8>),
 }
 
 enum Values {
     String(MutableBinaryViewArray<str>),
+    Int8(MutablePrimitiveArray<i8>),
+    Int16(MutablePrimitiveArray<i16>),
+    Int32(MutablePrimitiveArray<i32>),
     Int64(MutablePrimitiveArray<i64>, ArrowDataType),
+    Int128(MutablePrimitiveArray<i128>, ArrowDataType),
+    UInt8(MutablePrimitiveArray<u8>),
+    UInt16(MutablePrimitiveArray<u16>),
+    UInt32(MutablePrimitiveArray<u32>),
     UInt64(MutablePrimitiveArray<u64>),
+    UInt128(MutablePrimitiveArray<u128>),
     Boolean(MutableBooleanArray),
     Date(MutablePrimitiveArray<i32>),
-    Decimal(MutablePrimitiveArray<i128>, ArrowDataType),
     Binary(MutableBinaryViewArray<[u8]>),
     Null(usize),
 }
@@ -188,14 +246,23 @@ impl Values {
     fn new(kind: &ColumnType) -> Self {
         match kind {
             ColumnType::String => Self::String(MutableBinaryViewArray::new()),
+            ColumnType::Int8 => Self::Int8(MutablePrimitiveArray::new()),
+            ColumnType::Int16 => Self::Int16(MutablePrimitiveArray::new()),
+            ColumnType::Int32 => Self::Int32(MutablePrimitiveArray::new()),
             ColumnType::Int64
             | ColumnType::Time
             | ColumnType::Datetime(..)
             | ColumnType::Duration(_) => Self::Int64(MutablePrimitiveArray::new(), kind.dtype()),
             ColumnType::UInt64 => Self::UInt64(MutablePrimitiveArray::new()),
+            ColumnType::UInt8 => Self::UInt8(MutablePrimitiveArray::new()),
+            ColumnType::UInt16 => Self::UInt16(MutablePrimitiveArray::new()),
+            ColumnType::UInt32 => Self::UInt32(MutablePrimitiveArray::new()),
+            ColumnType::Int128 | ColumnType::Decimal { .. } => {
+                Self::Int128(MutablePrimitiveArray::new(), kind.dtype())
+            }
+            ColumnType::UInt128 => Self::UInt128(MutablePrimitiveArray::new()),
             ColumnType::Boolean => Self::Boolean(MutableBooleanArray::new()),
             ColumnType::Date => Self::Date(MutablePrimitiveArray::new()),
-            ColumnType::Decimal { .. } => Self::Decimal(MutablePrimitiveArray::new(), kind.dtype()),
             ColumnType::Binary => Self::Binary(MutableBinaryViewArray::new()),
             ColumnType::Null => Self::Null(0),
         }
@@ -205,16 +272,24 @@ impl Values {
         match (self, value) {
             (Self::String(values), Value::String(value)) => values.push_value(value),
             (Self::String(values), Value::Null) => values.push_null(),
+            (Self::Int8(values), value) => values.push(narrow_signed(value)),
+            (Self::Int16(values), value) => values.push(narrow_signed(value)),
+            (Self::Int32(values), value) => values.push(narrow_signed(value)),
             (Self::Int64(values, _), Value::Int64(value)) => values.push(Some(value)),
             (Self::Int64(values, _), Value::Null) => values.push(None),
             (Self::UInt64(values), Value::UInt64(value)) => values.push(Some(value)),
             (Self::UInt64(values), Value::Null) => values.push(None),
+            (Self::UInt8(values), value) => values.push(narrow_unsigned(value)),
+            (Self::UInt16(values), value) => values.push(narrow_unsigned(value)),
+            (Self::UInt32(values), value) => values.push(narrow_unsigned(value)),
+            (Self::Int128(values, _), Value::Int128(value)) => values.push(Some(value)),
+            (Self::Int128(values, _), Value::Null) => values.push(None),
+            (Self::UInt128(values), Value::UInt128(value)) => values.push(Some(value)),
+            (Self::UInt128(values), Value::Null) => values.push(None),
             (Self::Boolean(values), Value::Boolean(value)) => values.push(Some(value)),
             (Self::Boolean(values), Value::Null) => values.push(None),
             (Self::Date(values), Value::Date(value)) => values.push(Some(value)),
             (Self::Date(values), Value::Null) => values.push(None),
-            (Self::Decimal(values, _), Value::Decimal(value)) => values.push(Some(value)),
-            (Self::Decimal(values, _), Value::Null) => values.push(None),
             (Self::Binary(values), Value::Binary(value)) => values.push_value(&value),
             (Self::Binary(values), Value::Null) => values.push_null(),
             (Self::Null(count), Value::Null) => *count += 1,
@@ -225,14 +300,37 @@ impl Values {
     fn finish(self) -> Box<dyn Array> {
         match self {
             Self::String(values) => Box::new(Utf8ViewArray::from(values)),
+            Self::Int8(values) => Box::new(PrimitiveArray::from(values)),
+            Self::Int16(values) => Box::new(PrimitiveArray::from(values)),
+            Self::Int32(values) => Box::new(PrimitiveArray::from(values)),
             Self::Int64(values, dtype) => Box::new(PrimitiveArray::from(values).to(dtype)),
             Self::UInt64(values) => Box::new(PrimitiveArray::from(values)),
+            Self::UInt8(values) => Box::new(PrimitiveArray::from(values)),
+            Self::UInt16(values) => Box::new(PrimitiveArray::from(values)),
+            Self::UInt32(values) => Box::new(PrimitiveArray::from(values)),
+            Self::Int128(values, dtype) => Box::new(PrimitiveArray::from(values).to(dtype)),
+            Self::UInt128(values) => Box::new(PrimitiveArray::from(values)),
             Self::Boolean(values) => Box::new(BooleanArray::from(values)),
             Self::Date(values) => Box::new(PrimitiveArray::from(values).to(ArrowDataType::Date32)),
-            Self::Decimal(values, dtype) => Box::new(PrimitiveArray::from(values).to(dtype)),
             Self::Binary(values) => Box::new(BinaryViewArray::from(values)),
             Self::Null(count) => Box::new(NullArray::new(ArrowDataType::Null, count)),
         }
+    }
+}
+
+fn narrow_signed<T: TryFrom<i64>>(value: Value<'_>) -> Option<T> {
+    match value {
+        Value::Int64(value) => Some(T::try_from(value).ok().expect("validated signed width")),
+        Value::Null => None,
+        _ => unreachable!("value belongs to a signed column"),
+    }
+}
+
+fn narrow_unsigned<T: TryFrom<u64>>(value: Value<'_>) -> Option<T> {
+    match value {
+        Value::UInt64(value) => Some(T::try_from(value).ok().expect("validated unsigned width")),
+        Value::Null => None,
+        _ => unreachable!("value belongs to an unsigned column"),
     }
 }
 

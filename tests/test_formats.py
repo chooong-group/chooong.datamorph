@@ -560,6 +560,52 @@ def test_text_temporal_and_decimal_columns_keep_exact_storage(
     assert result.select("amount", "empty").row(0) == (Decimal(AMOUNT), None)
 
 
+@pytest.mark.parametrize("source_format", TEXT)
+def test_text_integer_widths_preserve_bounds_through_ndjson_output(
+    tmp_path: Path, source_format: str
+) -> None:
+    source, output, error = (
+        tmp_path / name for name in ("input", "output.ndjson", "errors.ndjson")
+    )
+    widths = (8, 16, 32, 64, 128)
+    dtypes = tuple(f"{family}{bits}" for family in ("Int", "UInt") for bits in widths)
+    names = tuple(dtype.lower() for dtype in dtypes)
+    zero = "-00" if source_format == "csv" else "-0"
+    minimum = tuple(str(-(1 << (bits - 1))) for bits in widths) + (zero,) * len(widths)
+    maximum = tuple(str((1 << (bits - 1)) - 1) for bits in widths) + tuple(
+        str((1 << bits) - 1) for bits in widths
+    )
+    outside = ("128", *maximum[1:-1], str(1 << 128))
+    records = (minimum, maximum, outside)
+    if source_format == "csv":
+        source.write_text("\n".join(",".join(row) for row in (names, *records)), encoding="utf-8")
+    else:
+        source.write_text(
+            "".join(
+                "{"
+                + ",".join(f'"{name}":{cell}' for name, cell in zip(names, row, strict=True))
+                + "}\n"
+                for row in records
+            ),
+            encoding="utf-8",
+        )
+    config = make_config(
+        {"format": source_format, "path": source, "schema": output_schema(names, dtypes)},
+        {"format": "ndjson", "path": output},
+        error=error,
+    )
+    report = Pipeline(config).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows) == (3, 2, 1)
+    assert read_json(output) == [
+        dict(zip(names, map(int, row), strict=True)) for row in (minimum, maximum)
+    ]
+    events = read_json(error)
+    assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
+        (2, "int8", "SOURCE_VALUE_INVALID"),
+        (2, "uint128", "SOURCE_VALUE_INVALID"),
+    ]
+
+
 def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Path) -> None:
     source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
     source.write_bytes(
