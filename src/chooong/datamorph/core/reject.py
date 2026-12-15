@@ -12,6 +12,7 @@ import polars as pl
 from chooong.datamorph.core.diagnostics import DiagnosticValue
 from chooong.datamorph.core.errors import ErrorContext, ErrorOperation
 from chooong.datamorph.core.plugin_api import IssueRule, PluginExecutionError
+from chooong.datamorph.rust import IssueMaskCounts
 
 ERROR_SCHEMA: Final = pl.Schema(
     {
@@ -141,45 +142,27 @@ class Checkpoint:
     def count(
         self, by_code: Counter[str], abort: Callable[[BoundIssue], Never] | None = None
     ) -> int:
-        # Keep sums wide even when using the default (UInt32) Polars runtime.
-        totals = self.frame.select(
-            self.rejected().cast(pl.UInt64).sum().alias("rejected_rows"),
-            *(
-                expr
-                for issue in self.issues
-                for expr in (
-                    pl.col(issue.alias).cast(pl.UInt64).sum().alias(issue.alias),
-                    pl.col(issue.alias)
-                    .is_null()
-                    .cast(pl.UInt64)
-                    .sum()
-                    .alias(issue.alias + "_null"),
-                )
-            ),
-        ).collect(engine="streaming")
-        for issue in self.issues:
-            if totals[issue.alias + "_null"].item():
-                raise issue.null_mask()
-            hits: int = totals[issue.alias].item()
+        totals = IssueMaskCounts(len(self.issues))
+        self.frame.select(pl.col(issue.alias) for issue in self.issues).sink_batches(
+            lambda batch: totals.append(batch.__arrow_c_stream__()),
+            maintain_order=True,
+            engine="streaming",
+            lazy=False,
+        )
+        if (invalid := totals.first_null_mask) is not None:
+            raise self.issues[invalid].null_mask()
+        for issue, hits in zip(self.issues, totals.hits, strict=True):
             if hits:
                 by_code[issue.rule.code] += hits
-        rejected = int(totals.item(0, 0))
+        rejected = totals.rejected
         if abort is not None and rejected:
-            abort(self.first_issue())
+            first = totals.first_hit
+            assert first is not None
+            abort(self.issues[first])
         return rejected
 
     def valid(self) -> pl.LazyFrame:
         return self.frame.filter(~self.rejected()).drop(self.issue_columns())
-
-    def first_issue(self) -> BoundIssue:
-        flags = (
-            self.frame.filter(self.rejected())
-            .select(pl.col(issue.alias) for issue in self.issues)
-            .head(1)
-            .collect(engine="streaming")
-            .row(0)
-        )
-        return next(issue for flag, issue in zip(flags, self.issues, strict=True) if flag)
 
     def events(self, index: str) -> pl.LazyFrame:
         rejected = self.frame.filter(self.rejected())

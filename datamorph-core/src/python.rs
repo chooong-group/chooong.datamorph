@@ -30,6 +30,7 @@ use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
 use crate::filesystem::{self, CommitMode};
+use crate::issue_masks::MaskCounts;
 use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES};
 use crate::ndjson::{NdjsonError, NdjsonLines, NdjsonWriteError, NdjsonWriter};
 use crate::numeric_text::{
@@ -1117,7 +1118,49 @@ fn arrow_struct(array: &dyn Array) -> PyResult<&StructArray> {
     array
         .as_any()
         .downcast_ref::<StructArray>()
-        .ok_or_else(|| PyValueError::new_err("text output requires an Arrow struct batch"))
+        .ok_or_else(|| PyValueError::new_err("expected an Arrow struct batch"))
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "IssueMaskCounts")]
+struct PyIssueMaskCounts(MaskCounts);
+
+#[pymethods]
+impl PyIssueMaskCounts {
+    #[new]
+    fn new(rules: usize) -> Self {
+        Self(MaskCounts::new(rules))
+    }
+
+    fn append(&mut self, capsule: &Bound<'_, PyCapsule>) -> PyResult<()> {
+        let py = capsule.py();
+        for array in arrow_batches(capsule)? {
+            let array = array?;
+            let batch = arrow_struct(array.as_ref())?;
+            py.detach(|| self.0.append(batch))
+                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    #[getter]
+    fn rejected(&self) -> u64 {
+        self.0.rejected()
+    }
+
+    #[getter]
+    fn hits(&self) -> Vec<u64> {
+        self.0.hits().collect()
+    }
+
+    #[getter]
+    fn first_hit(&self) -> Option<usize> {
+        self.0.first_hit()
+    }
+
+    #[getter]
+    fn first_null_mask(&self) -> Option<usize> {
+        self.0.first_null_mask()
+    }
 }
 
 #[pyclass(module = "chooong.datamorph.rust", name = "CsvOutputWriter")]
@@ -1489,6 +1532,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyCheckpointStage>()?;
     module.add_class::<PyCgroupV2>()?;
     module.add_class::<PyRunBudget>()?;
+    module.add_class::<PyIssueMaskCounts>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<PyParquetRowGroupBudget>()?;
     module.add_class::<CsvRecordReader>()?;
