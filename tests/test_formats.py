@@ -6,6 +6,7 @@ import csv
 import hashlib
 import hmac
 import json
+import math
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -603,6 +604,47 @@ def test_text_integer_widths_preserve_bounds_through_ndjson_output(
     assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
         (2, "int8", "SOURCE_VALUE_INVALID"),
         (2, "uint128", "SOURCE_VALUE_INVALID"),
+    ]
+
+
+@pytest.mark.parametrize("source_format", TEXT)
+def test_text_floats_preserve_subnormal_values_and_reject_underflow(
+    tmp_path: Path, source_format: str
+) -> None:
+    source, output, error = (tmp_path / name for name in ("input", "result.parquet", "error"))
+    if source_format == "csv":
+        data = "narrow,wide\r\n-0,-0.0\r\n8e-46,5e-324\r\n7e-46,1e-500\r\n1,2\r\n"
+    else:
+        data = (
+            '{"narrow":-0,"wide":-0.0}\n{"narrow":8e-46,"wide":5e-324}\n'
+            '{"narrow":7e-46,"wide":1e-500}\n{"narrow":1,"wide":2}\n'
+        )
+    source.write_bytes(data.encode())
+    config = make_config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": output_schema(("narrow", "wide"), ("Float32", "Float64")),
+        },
+        {"format": "parquet", "path": output},
+        error=error,
+    )
+    report = Pipeline(config).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows) == (4, 3, 1)
+    table = pl.read_parquet(output)
+    assert tuple(table.schema.dtypes()) == (pl.Float32(), pl.Float64())
+    assert table.rows() == [
+        (0.0, 0.0),
+        (float.fromhex("0x1p-149"), float.fromhex("0x1p-1074")),
+        (1.0, 2.0),
+    ]
+    narrow, wide = table.row(0)
+    assert math.copysign(1, narrow) == (-1 if source_format == "csv" else 1)
+    assert math.copysign(1, wide) == -1
+    events = read_json(error)
+    assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
+        (2, "narrow", "SOURCE_VALUE_INVALID"),
+        (2, "wide", "SOURCE_VALUE_INVALID"),
     ]
 
 

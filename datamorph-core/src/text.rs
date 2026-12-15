@@ -22,7 +22,7 @@ use crate::config::{CsvDialect, TextSchema};
 use crate::csv::{CsvEncoding, CsvError, CsvReader, CsvRecord};
 use crate::dtypes::{Dtype, Scalar, TimeUnit};
 use crate::ndjson::read_bounded_line;
-use crate::numeric_text::{FixedPoint, IntegerSyntax, integer_form};
+use crate::numeric_text::{FixedPoint, NumberSyntax, finite_float, integer_form, narrow_float};
 use crate::parquet::ROW_GROUP_ROWS;
 use crate::scalar_text::{decode_binary, parse_boolean};
 use crate::temporal::{OffsetPolicy, parse_date, parse_time, parse_timestamp};
@@ -44,6 +44,8 @@ pub enum ColumnType {
     UInt32,
     UInt64,
     UInt128,
+    Float32,
+    Float64,
     Boolean,
     Date,
     Time,
@@ -68,6 +70,8 @@ impl ColumnType {
             Dtype::Scalar(Scalar::UInt16) => Some(Self::UInt16),
             Dtype::Scalar(Scalar::UInt32) => Some(Self::UInt32),
             Dtype::Scalar(Scalar::UInt128) => Some(Self::UInt128),
+            Dtype::Scalar(Scalar::Float32) => Some(Self::Float32),
+            Dtype::Scalar(Scalar::Float64) => Some(Self::Float64),
             Dtype::Scalar(Scalar::Boolean) => Some(Self::Boolean),
             Dtype::Scalar(Scalar::Date) => Some(Self::Date),
             Dtype::Scalar(Scalar::Time) => Some(Self::Time),
@@ -93,6 +97,8 @@ impl ColumnType {
             Self::UInt16 => ArrowDataType::UInt16,
             Self::UInt32 => ArrowDataType::UInt32,
             Self::UInt128 => ArrowDataType::UInt128,
+            Self::Float32 => ArrowDataType::Float32,
+            Self::Float64 => ArrowDataType::Float64,
             Self::Boolean => ArrowDataType::Boolean,
             Self::Date => ArrowDataType::Date32,
             Self::Time => ArrowDataType::Time64(ArrowTimeUnit::Nanosecond),
@@ -122,9 +128,9 @@ impl ColumnType {
 
     fn parse<'a>(&self, field: Cow<'a, str>, csv: bool) -> Option<Value<'a>> {
         let syntax = if csv {
-            IntegerSyntax::Csv
+            NumberSyntax::Csv
         } else {
-            IntegerSyntax::Json
+            NumberSyntax::Json
         };
         match self {
             Self::Int8 => signed::<i8>(&field, syntax).map(|value| Value::Int64(value.into())),
@@ -141,6 +147,8 @@ impl ColumnType {
             }
             Self::UInt64 => unsigned(&field, syntax).map(Value::UInt64),
             Self::UInt128 => unsigned(&field, syntax).map(Value::UInt128),
+            Self::Float32 => narrow_float(finite_float(&field, syntax)?).map(Value::Float32),
+            Self::Float64 => finite_float(&field, syntax).map(Value::Float64),
             Self::Null => None,
             Self::String => Some(Value::String(field)),
             Self::Boolean => parse_boolean(&field).ok().map(Value::Boolean),
@@ -170,13 +178,13 @@ impl ColumnType {
     }
 }
 
-fn signed<T: FromStr>(text: &str, syntax: IntegerSyntax) -> Option<T> {
+fn signed<T: FromStr>(text: &str, syntax: NumberSyntax) -> Option<T> {
     integer_form(text, syntax)
         .then(|| text.parse().ok())
         .flatten()
 }
 
-fn unsigned<T: FromStr + Default>(text: &str, syntax: IntegerSyntax) -> Option<T> {
+fn unsigned<T: FromStr + Default>(text: &str, syntax: NumberSyntax) -> Option<T> {
     if !integer_form(text, syntax) {
         return None;
     }
@@ -219,6 +227,8 @@ enum Value<'a> {
     UInt64(u64),
     Int128(i128),
     UInt128(u128),
+    Float32(f32),
+    Float64(f64),
     Boolean(bool),
     Date(i32),
     Binary(Vec<u8>),
@@ -236,6 +246,8 @@ enum Values {
     UInt32(MutablePrimitiveArray<u32>),
     UInt64(MutablePrimitiveArray<u64>),
     UInt128(MutablePrimitiveArray<u128>),
+    Float32(MutablePrimitiveArray<f32>),
+    Float64(MutablePrimitiveArray<f64>),
     Boolean(MutableBooleanArray),
     Date(MutablePrimitiveArray<i32>),
     Binary(MutableBinaryViewArray<[u8]>),
@@ -261,6 +273,8 @@ impl Values {
                 Self::Int128(MutablePrimitiveArray::new(), kind.dtype())
             }
             ColumnType::UInt128 => Self::UInt128(MutablePrimitiveArray::new()),
+            ColumnType::Float32 => Self::Float32(MutablePrimitiveArray::new()),
+            ColumnType::Float64 => Self::Float64(MutablePrimitiveArray::new()),
             ColumnType::Boolean => Self::Boolean(MutableBooleanArray::new()),
             ColumnType::Date => Self::Date(MutablePrimitiveArray::new()),
             ColumnType::Binary => Self::Binary(MutableBinaryViewArray::new()),
@@ -286,6 +300,10 @@ impl Values {
             (Self::Int128(values, _), Value::Null) => values.push(None),
             (Self::UInt128(values), Value::UInt128(value)) => values.push(Some(value)),
             (Self::UInt128(values), Value::Null) => values.push(None),
+            (Self::Float32(values), Value::Float32(value)) => values.push(Some(value)),
+            (Self::Float32(values), Value::Null) => values.push(None),
+            (Self::Float64(values), Value::Float64(value)) => values.push(Some(value)),
+            (Self::Float64(values), Value::Null) => values.push(None),
             (Self::Boolean(values), Value::Boolean(value)) => values.push(Some(value)),
             (Self::Boolean(values), Value::Null) => values.push(None),
             (Self::Date(values), Value::Date(value)) => values.push(Some(value)),
@@ -310,6 +328,8 @@ impl Values {
             Self::UInt32(values) => Box::new(PrimitiveArray::from(values)),
             Self::Int128(values, dtype) => Box::new(PrimitiveArray::from(values).to(dtype)),
             Self::UInt128(values) => Box::new(PrimitiveArray::from(values)),
+            Self::Float32(values) => Box::new(PrimitiveArray::from(values)),
+            Self::Float64(values) => Box::new(PrimitiveArray::from(values)),
             Self::Boolean(values) => Box::new(BooleanArray::from(values)),
             Self::Date(values) => Box::new(PrimitiveArray::from(values).to(ArrowDataType::Date32)),
             Self::Binary(values) => Box::new(BinaryViewArray::from(values)),
@@ -462,8 +482,11 @@ fn json_value<'a>(data: &'a str, kind: &ColumnType) -> Option<(Value<'a>, &'a st
         let (value, tail) = data.split_at(end);
         return Some((kind.parse(Cow::Borrowed(value), false)?, tail));
     }
+    let floating = matches!(kind, ColumnType::Float32 | ColumnType::Float64);
     let end = data
-        .find(|c: char| !c.is_ascii_digit() && c != '-')
+        .find(|c: char| {
+            !(c.is_ascii_digit() || c == '-' || floating && matches!(c, '.' | '+' | 'e' | 'E'))
+        })
         .unwrap_or(data.len());
     let (value, tail) = data.split_at(end);
     Some((kind.parse(Cow::Borrowed(value), false)?, tail))

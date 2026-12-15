@@ -5,20 +5,76 @@ use std::fmt;
 use crate::dtypes::Scalar;
 
 #[derive(Clone, Copy)]
-pub enum IntegerSyntax {
+pub enum NumberSyntax {
     Csv,
     Json,
 }
 
-pub fn integer_form(value: &str, syntax: IntegerSyntax) -> bool {
+pub fn integer_form(value: &str, syntax: NumberSyntax) -> bool {
     let digits = match syntax {
-        IntegerSyntax::Csv => value.strip_prefix(['-', '+']).unwrap_or(value),
-        IntegerSyntax::Json => value.strip_prefix('-').unwrap_or(value),
+        NumberSyntax::Csv => value.strip_prefix(['-', '+']).unwrap_or(value),
+        NumberSyntax::Json => value.strip_prefix('-').unwrap_or(value),
     };
     !digits.is_empty()
         && digits.len() <= 39
-        && (matches!(syntax, IntegerSyntax::Csv) || digits.len() == 1 || !digits.starts_with('0'))
+        && (matches!(syntax, NumberSyntax::Csv) || digits.len() == 1 || !digits.starts_with('0'))
         && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Parse a finite float without rounding a nonzero value to zero.
+/// The native text path leaves unusually long literals to the general parser.
+pub(crate) fn finite_float(text: &str, syntax: NumberSyntax) -> Option<f64> {
+    // At most the smallest positive CPython integer-conversion limit.
+    const MAX_NATIVE_FLOAT_BYTES: usize = 640;
+    if text.len() > MAX_NATIVE_FLOAT_BYTES {
+        return None;
+    }
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => {
+            let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            if digits.is_empty()
+                || digits.len() > 9
+                || !digits.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            (mantissa, true)
+        }
+        None => (text, false),
+    };
+    let digits = match syntax {
+        NumberSyntax::Csv => mantissa.strip_prefix(['+', '-']).unwrap_or(mantissa),
+        NumberSyntax::Json => mantissa.strip_prefix('-').unwrap_or(mantissa),
+    };
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((_, "")) => return None,
+        Some((whole, fraction)) => (whole, fraction),
+        None => (digits, ""),
+    };
+    if whole.is_empty()
+        || matches!(syntax, NumberSyntax::Json) && whole.len() > 1 && whole.starts_with('0')
+        || !whole
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    // JSON's integer -0 becomes positive zero before conversion to a float.
+    if matches!(syntax, NumberSyntax::Json) && !exponent && fraction.is_empty() && whole == "0" {
+        return Some(0.0);
+    }
+    let number: f64 = text.parse().ok()?;
+    let nonzero = whole
+        .bytes()
+        .chain(fraction.bytes())
+        .any(|byte| byte != b'0');
+    (number.is_finite() && (number != 0.0 || !nonzero)).then_some(number)
+}
+
+pub(crate) fn narrow_float(number: f64) -> Option<f32> {
+    let narrow = number as f32;
+    (narrow.is_finite() && (narrow != 0.0 || number == 0.0)).then_some(narrow)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,7 +130,7 @@ impl IntegerBounds {
     }
 
     pub fn parse_csv(&self, text: &str) -> Result<IntegerValue, InvalidInteger> {
-        if !integer_form(text, IntegerSyntax::Csv) {
+        if !integer_form(text, NumberSyntax::Csv) {
             return Err(InvalidInteger);
         }
         let positive = if text.starts_with('-') {
@@ -224,5 +280,27 @@ mod tests {
             "1.23"
         );
         assert!(FixedPoint::parse("1e-2", 4, 2, true).is_err());
+    }
+
+    #[test]
+    fn floating_text_preserves_zero_sign_and_subnormals() {
+        assert_eq!(finite_float("-0", NumberSyntax::Json).unwrap().to_bits(), 0);
+        assert_eq!(
+            finite_float("-0", NumberSyntax::Csv).unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            finite_float("-0e1", NumberSyntax::Json).unwrap().to_bits(),
+            (-0.0_f64).to_bits()
+        );
+        assert_eq!(
+            finite_float("5e-324", NumberSyntax::Json),
+            Some(f64::from_bits(1))
+        );
+        assert!(finite_float("1e-500", NumberSyntax::Json).is_none());
+        assert_eq!(narrow_float(8e-46), Some(f32::from_bits(1)));
+        assert!(narrow_float(7e-46).is_none());
+        assert!(finite_float("01", NumberSyntax::Json).is_none());
+        assert!(finite_float("1.", NumberSyntax::Csv).is_none());
     }
 }
