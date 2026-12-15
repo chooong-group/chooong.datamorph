@@ -183,20 +183,25 @@ impl<R: BufRead> CsvReader<R> {
 
     /// Validate the header at the start of the source. Return false for an empty source.
     pub fn read_header(&mut self) -> Result<bool, CsvError> {
+        self.read_header_bytes().map(|bytes| bytes.is_some())
+    }
+
+    /// Validate the header and return its original size for record-boundary resumption.
+    pub fn read_header_bytes(&mut self) -> Result<Option<usize>, CsvError> {
         let mut bytes = 0;
         let Some(mut line) = self.read_line(&mut bytes)? else {
-            return Ok(false);
+            return Ok(None);
         };
         if self.encoding == CsvEncoding::Utf8 && line.starts_with('\u{feff}') {
             line.drain(..'\u{feff}'.len_utf8());
             if line.is_empty() {
-                return Ok(false);
+                return Ok(None);
             }
         }
         if self.fields(line, &mut bytes)? != self.names {
             return Err(CsvError::HeaderMismatch);
         }
-        Ok(true)
+        Ok(Some(bytes))
     }
 
     /// Read one logical record at a physical record boundary.
@@ -335,7 +340,7 @@ mod tests {
             vec!["a".into(), "b".into()],
             15,
         );
-        assert!(reader.read_header().unwrap());
+        assert_eq!(reader.read_header_bytes().unwrap(), Some(5));
         assert_eq!(
             reader.read_record().unwrap(),
             Some(CsvRecord {

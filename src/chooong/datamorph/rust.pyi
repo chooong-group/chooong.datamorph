@@ -213,6 +213,15 @@ class FlatTextReader:
     def for_schema(
         path: Path, schema: list[tuple[str, str]], limit: int, csv: tuple[str, str] | None
     ) -> FlatTextReader | None: ...
+    @staticmethod
+    def for_csv_records(
+        path: Path,
+        schema: list[tuple[str, str]],
+        limit: int,
+        csv: tuple[str, str],
+        encoding: str,
+        offset: int,
+    ) -> FlatTextReader | None: ...
     @property
     def resume_offset(self) -> int | None: ...
     def read(self, rows: int, bytes: int) -> TextBatch | None: ...

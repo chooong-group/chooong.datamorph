@@ -335,7 +335,9 @@ class TextReader:
         row.extend(flags)
         return row
 
-    def native_reader(self, limit: int, decoder: JsonRecords) -> FlatTextReader | None:
+    def native_reader(
+        self, schema: list[tuple[str, str]], limit: int, decoder: JsonRecords
+    ) -> FlatTextReader | None:
         if isinstance(self.source, CsvSource):
             if self.source.encoding is not CsvEncoding.UTF8:
                 return None
@@ -344,7 +346,6 @@ class TextReader:
             if len(self.columns) >= decoder.nodes:
                 return None
             dialect = None
-        schema = [(column.name, column.dtype) for column in self.source.columns]
         return FlatTextReader.for_schema(self.path, schema, limit, dialect)
 
     def batches(
@@ -376,12 +377,28 @@ class TextReader:
             ROW_GROUP_SIZE,
         )
         index, offset = 0, 0
-        native = self.native_reader(limit, decoder)
-        if native is not None:
-            flags = [
-                pl.lit(False if dtype == pl.Boolean else None, dtype=dtype).alias(name)
-                for name, dtype in self.issue_schema().items()
-            ]
+        source = self.source
+        schema = [(column.name, column.dtype) for column in source.columns]
+        native = self.native_reader(schema, limit, decoder)
+        csv_records = isinstance(source, CsvSource)
+        flags = [
+            pl.lit(False if dtype == pl.Boolean else None, dtype=dtype).alias(name)
+            for name, dtype in self.issue_schema().items()
+        ]
+        while native is not None or csv_records:
+            if native is None:
+                assert isinstance(source, CsvSource)
+                csv_records = False
+                native = FlatTextReader.for_csv_records(
+                    self.path,
+                    schema,
+                    limit,
+                    (source.delimiter, source.null_marker),
+                    source.encoding,
+                    offset,
+                )
+                if native is None:
+                    break
             while (arrow := native.read(size, max_bytes)) is not None:
                 batch = pl.DataFrame(arrow)
                 index += batch.height
@@ -391,7 +408,7 @@ class TextReader:
             if resume is None:
                 return
             offset = resume
-            del native
+            native = None
         yield from self.generic_batches(size, max_bytes, decoder, limit, offset=offset, index=index)
 
     def generic_batches(

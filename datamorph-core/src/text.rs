@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Seek, SeekFrom};
 use std::path::Path;
 use std::str;
 
@@ -19,6 +19,7 @@ use polars_arrow::array::{
 use polars_arrow::datatypes::{ArrowDataType, Field, TimeUnit as ArrowTimeUnit};
 
 use crate::config::{CsvDialect, TextSchema};
+use crate::csv::{CsvEncoding, CsvError, CsvReader, CsvRecord};
 use crate::dtypes::{Dtype, Scalar, TimeUnit};
 use crate::ndjson::read_bounded_line;
 use crate::numeric_text::{FixedPoint, IntegerSyntax, integer_form};
@@ -147,6 +148,17 @@ struct Column {
     name: String,
     key: String,
     kind: ColumnType,
+}
+
+impl Column {
+    fn new(name: String, kind: ColumnType, json: bool) -> Self {
+        let key = if json {
+            serde_json::to_string(&name).expect("JSON serialization of a string")
+        } else {
+            String::new()
+        };
+        Self { name, key, kind }
+    }
 }
 
 enum Value<'a> {
@@ -415,18 +427,14 @@ impl FlatTextReader {
         limit: usize,
         format: Format,
     ) -> Result<Self, FlatTextError> {
-        if limit == 0 || limit > MAX_TEXT_RECORD_BYTES {
-            return Err(FlatTextError::InvalidSchemaOrRecordLimit);
-        }
+        validate_record_limit(limit)?;
+        let json = matches!(format, Format::Ndjson);
         let columns: Vec<_> = schema
             .into_columns()
             .into_iter()
-            .map(|(name, kind)| {
-                let key = serde_json::to_string(&name).expect("JSON serialization of a string");
-                Column { name, key, kind }
-            })
+            .map(|(name, kind)| Column::new(name, kind, json))
             .collect();
-        let positions = if matches!(format, Format::Ndjson) {
+        let positions = if json {
             columns
                 .iter()
                 .enumerate()
@@ -490,10 +498,7 @@ impl FlatTextReader {
         rows: usize,
         bytes: usize,
     ) -> Result<Option<StructArray>, FlatTextError> {
-        if rows == 0 || rows > ROW_GROUP_ROWS || bytes < self.limit || bytes > MAX_TEXT_BATCH_BYTES
-        {
-            return Err(FlatTextError::InvalidBatchLimit);
-        }
+        validate_batch_limits(rows, bytes, self.limit)?;
         if self.resume {
             return Ok(None);
         }
@@ -521,18 +526,7 @@ impl FlatTextReader {
             size += length;
             self.buffer.clear();
         }
-        if count == 0 {
-            return Ok(None);
-        }
-        let fields = self
-            .columns
-            .iter()
-            .map(|col| Field::new(col.name.as_str().into(), col.kind.dtype(), true))
-            .collect();
-        let arrays = builders.into_iter().map(Values::finish).collect();
-        StructArray::try_new(ArrowDataType::Struct(fields), count, arrays, None)
-            .map(Some)
-            .map_err(|error| FlatTextError::InvalidArrowBatch(error.to_string()))
+        finish_batch(&self.columns, builders, count)
     }
 
     fn append(&self, builders: &mut [Values]) -> bool {
@@ -552,6 +546,147 @@ impl FlatTextReader {
         }
         true
     }
+}
+
+/// Decode logical CSV records into Arrow, including legacy encodings and multiline fields.
+pub struct CsvBatchReader {
+    input: CsvReader<BufReader<File>>,
+    columns: Vec<Column>,
+    pending: Option<CsvRecord>,
+    limit: usize,
+    offset: u64,
+    resume: bool,
+}
+
+impl CsvBatchReader {
+    pub fn open(
+        path: &Path,
+        schema: TextSchema<ColumnType>,
+        dialect: CsvDialect,
+        encoding: CsvEncoding,
+        limit: usize,
+        offset: u64,
+    ) -> Result<Self, FlatTextError> {
+        validate_record_limit(limit)?;
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let stream = BufReader::with_capacity(TEXT_BUFFER_BYTES, file);
+        let columns: Vec<_> = schema
+            .into_columns()
+            .into_iter()
+            .map(|(name, kind)| Column::new(name, kind, false))
+            .collect();
+        let names = columns.iter().map(|column| column.name.clone()).collect();
+        let input = CsvReader::new(stream, dialect, encoding, names, limit);
+        let mut reader = Self {
+            columns,
+            pending: None,
+            offset,
+            limit,
+            resume: false,
+            input,
+        };
+        if offset == 0 {
+            match reader.input.read_header_bytes() {
+                Ok(bytes) => reader.offset = bytes.unwrap_or_default() as u64,
+                Err(CsvError::Io(error)) => return Err(error.into()),
+                Err(_) => reader.resume = true,
+            }
+        }
+        Ok(reader)
+    }
+
+    pub fn resume_offset(&self) -> Option<u64> {
+        self.resume.then_some(self.offset)
+    }
+
+    pub fn read_batch(
+        &mut self,
+        rows: usize,
+        bytes: usize,
+    ) -> Result<Option<StructArray>, FlatTextError> {
+        validate_batch_limits(rows, bytes, self.limit)?;
+        if self.resume {
+            return Ok(None);
+        }
+        let mut builders: Vec<_> = self
+            .columns
+            .iter()
+            .map(|column| Values::new(&column.kind))
+            .collect();
+        let (mut count, mut size) = (0, 0);
+        while count < rows {
+            let record = if let Some(record) = self.pending.take() {
+                record
+            } else {
+                match self.input.read_record() {
+                    Ok(Some(record)) => record,
+                    Ok(None) => break,
+                    Err(CsvError::Io(error)) => return Err(error.into()),
+                    Err(_) => {
+                        self.resume = true;
+                        break;
+                    }
+                }
+            };
+            if count > 0 && size + record.bytes > bytes {
+                self.pending = Some(record);
+                break;
+            }
+            let row = self
+                .columns
+                .iter()
+                .zip(record.values)
+                .map(|(column, value)| match value {
+                    Some(value) => column.kind.parse(Cow::Owned(value), true),
+                    None => Some(Value::Null),
+                })
+                .collect::<Option<Vec<_>>>();
+            let Some(row) = row else {
+                self.resume = true;
+                break;
+            };
+            for (builder, value) in builders.iter_mut().zip(row) {
+                builder.push(value);
+            }
+            self.offset += record.bytes as u64;
+            count += 1;
+            size += record.bytes;
+        }
+        finish_batch(&self.columns, builders, count)
+    }
+}
+
+fn validate_record_limit(limit: usize) -> Result<(), FlatTextError> {
+    if limit == 0 || limit > MAX_TEXT_RECORD_BYTES {
+        return Err(FlatTextError::InvalidSchemaOrRecordLimit);
+    }
+    Ok(())
+}
+
+fn validate_batch_limits(rows: usize, bytes: usize, limit: usize) -> Result<(), FlatTextError> {
+    if rows == 0 || rows > ROW_GROUP_ROWS || bytes < limit || bytes > MAX_TEXT_BATCH_BYTES {
+        return Err(FlatTextError::InvalidBatchLimit);
+    }
+    Ok(())
+}
+
+fn finish_batch(
+    columns: &[Column],
+    builders: Vec<Values>,
+    count: usize,
+) -> Result<Option<StructArray>, FlatTextError> {
+    if count == 0 {
+        return Ok(None);
+    }
+    let fields = columns
+        .iter()
+        .map(|column| Field::new(column.name.as_str().into(), column.kind.dtype(), true))
+        .collect();
+    let arrays = builders.into_iter().map(Values::finish).collect();
+    StructArray::try_new(ArrowDataType::Struct(fields), count, arrays, None)
+        .map(Some)
+        .map_err(|error| FlatTextError::InvalidArrowBatch(error.to_string()))
 }
 
 #[cfg(test)]

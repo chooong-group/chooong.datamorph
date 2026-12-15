@@ -24,7 +24,7 @@ use crate::config::{
     self, CsvDialect, CsvDialectError, PIPELINE_SCHEMA_VERSION, TextSchema, TextSchemaError,
 };
 use crate::config_file::{self, ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
-use crate::csv::{CsvError, CsvReader};
+use crate::csv::{CsvEncoding, CsvError, CsvReader};
 use crate::csv_output::{self, CsvOutputColumn, CsvOutputFormat, CsvWriteError, CsvWriter};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
@@ -658,7 +658,12 @@ impl TextBatch {
 }
 
 #[pyclass(module = "chooong.datamorph.rust")]
-struct FlatTextReader(text::FlatTextReader);
+struct FlatTextReader(NativeTextReader);
+
+enum NativeTextReader {
+    Lines(text::FlatTextReader),
+    CsvRecords(text::CsvBatchReader),
+}
 
 create_exception!(rust, TextInvalidEncoding, PyValueError);
 create_exception!(rust, TextRecordLimit, PyValueError);
@@ -1398,35 +1403,63 @@ impl FlatTextReader {
         limit: usize,
         csv: Option<(char, String)>,
     ) -> PyResult<Option<Self>> {
-        let Some(schema) = schema
-            .into_iter()
-            .map(|(name, dtype)| ColumnType::from_name(&dtype).map(|kind| (name, kind)))
-            .collect::<Option<_>>()
-        else {
+        let Some(schema) = native_text_schema(schema)? else {
             return Ok(None);
         };
         let format = match csv {
             Some((delimiter, null_marker)) => Format::Csv(CsvDialect::new(delimiter, null_marker)?),
             None => Format::Ndjson,
         };
-        Ok(Some(Self(text::FlatTextReader::open(
-            &path,
-            TextSchema::new(schema)?,
-            limit,
-            format,
-        )?)))
+        Ok(Some(Self(NativeTextReader::Lines(
+            text::FlatTextReader::open(&path, schema, limit, format)?,
+        ))))
+    }
+
+    #[staticmethod]
+    fn for_csv_records(
+        path: PathBuf,
+        schema: Vec<(String, String)>,
+        limit: usize,
+        csv: (char, String),
+        encoding: &str,
+        offset: u64,
+    ) -> PyResult<Option<Self>> {
+        let Some(schema) = native_text_schema(schema)? else {
+            return Ok(None);
+        };
+        let dialect = CsvDialect::new(csv.0, csv.1)?;
+        let encoding = encoding.parse::<CsvEncoding>()?;
+        Ok(Some(Self(NativeTextReader::CsvRecords(
+            text::CsvBatchReader::open(&path, schema, dialect, encoding, limit, offset)?,
+        ))))
     }
 
     #[getter]
     fn resume_offset(&self) -> Option<u64> {
-        self.0.resume_offset()
+        match &self.0 {
+            NativeTextReader::Lines(reader) => reader.resume_offset(),
+            NativeTextReader::CsvRecords(reader) => reader.resume_offset(),
+        }
     }
 
     fn read(&mut self, py: Python<'_>, rows: usize, bytes: usize) -> PyResult<Option<TextBatch>> {
-        py.detach(|| self.0.read_batch(rows, bytes))
-            .map(|batch| batch.map(TextBatch))
-            .map_err(Into::into)
+        py.detach(|| match &mut self.0 {
+            NativeTextReader::Lines(reader) => reader.read_batch(rows, bytes),
+            NativeTextReader::CsvRecords(reader) => reader.read_batch(rows, bytes),
+        })
+        .map(|batch| batch.map(TextBatch))
+        .map_err(Into::into)
     }
+}
+
+fn native_text_schema(schema: Vec<(String, String)>) -> PyResult<Option<TextSchema<ColumnType>>> {
+    schema
+        .into_iter()
+        .map(|(name, dtype)| ColumnType::from_name(&dtype).map(|kind| (name, kind)))
+        .collect::<Option<_>>()
+        .map(TextSchema::new)
+        .transpose()
+        .map_err(Into::into)
 }
 
 #[pymodule]
