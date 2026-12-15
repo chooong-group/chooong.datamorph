@@ -1074,6 +1074,45 @@ def test_output_budget_leaves_previous_result_in_place(tmp_path: Path) -> None:
     assert not list(tmp_path.glob(".datamorph-run-*"))
 
 
+@pytest.mark.parametrize(
+    ("budget", "maximum", "message"),
+    [
+        ("max_scratch_bytes", 1, "checkpoint and fragment bytes"),
+        ("max_errors", 0, "diagnostic event count"),
+        ("max_output_bytes", 14, "serialized output bytes"),
+    ],
+)
+def test_reject_budgets_leave_data_and_diagnostics_in_place(
+    tmp_path: Path, budget: str, maximum: int, message: str
+) -> None:
+    source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
+    source.write_text('{"id":1}\n{"id":"bad"}\n', encoding="utf-8")
+    output.write_bytes(b"previous result")
+    error.write_bytes(b"previous diagnostics")
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {
+                "format": "ndjson",
+                "path": source,
+                "schema": output_schema(("id",), ("UInt64",)),
+            },
+            "sink": {"format": "ndjson", "path": output, "overwrite": True},
+            "steps": [],
+            "execution": {"budgets": {budget: maximum}},
+            "error_handling": {
+                "action": "reject_row",
+                "sink": {"format": "ndjson", "path": error, "overwrite": True},
+            },
+        }
+    )
+    with pytest.raises(ResourceLimitError, match=f"{message} exceeds the budget of {maximum}"):
+        Pipeline(config).compile().run()
+    assert output.read_bytes() == b"previous result"
+    assert error.read_bytes() == b"previous diagnostics"
+    assert set(tmp_path.iterdir()) == {source, output, error}
+
+
 def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) -> None:
     source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
     payloads = [hashlib.shake_256(str(i).encode()).hexdigest(256) for i in range(128)]

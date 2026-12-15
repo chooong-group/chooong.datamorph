@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from time import monotonic
 
 import polars as pl
 
 from chooong.datamorph.core.errors import ResourceLimitError
-from chooong.datamorph.core.resources import ResourceBudget, limit
+from chooong.datamorph.core.resources import ResourceBudget
 from chooong.datamorph.rust import CgroupV2
+from chooong.datamorph.rust import RunBudget as NativeRunBudget
+
+
+def native_maximum(value: int | None) -> int | None:
+    # Native counts fit in u128 even when the configuration supplies a larger integer.
+    return min(value, (1 << 128) - 1) if value is not None else None
 
 
 def verify_cgroup(budget: ResourceBudget) -> None:
@@ -42,30 +47,32 @@ def verify_cgroup(budget: ResourceBudget) -> None:
 
 @dataclass(frozen=True, slots=True)
 class RunBudget:
-    limits: ResourceBudget
-    started: float
+    native: NativeRunBudget
+    tracks_scratch: bool
 
     @classmethod
     def start(cls, limits: ResourceBudget) -> RunBudget:
         verify_cgroup(limits)
-        return cls(limits, monotonic())
+        return cls(
+            NativeRunBudget(
+                native_maximum(limits.wall_seconds),
+                native_maximum(limits.max_scratch_bytes),
+                native_maximum(limits.max_output_bytes),
+                native_maximum(limits.max_errors),
+            ),
+            limits.max_scratch_bytes is not None,
+        )
 
     def deadline(self) -> None:
-        cap = self.limits.wall_seconds
-        if cap is not None and monotonic() - self.started >= cap:
-            raise ResourceLimitError(f"pipeline exceeded its {cap}-second deadline")
+        self.native.deadline()
 
     def scratch(self, path: Path) -> None:
         self.deadline()
-        if self.limits.max_scratch_bytes is not None:
-            size = sum(file.stat().st_size for file in path.glob("*.parquet") if file.is_file())
-            limit("checkpoint and fragment bytes", size, self.limits.max_scratch_bytes)
+        if self.tracks_scratch:
+            self.native.scratch([file for file in path.glob("*.parquet") if file.is_file()])
 
     def errors(self, count: int) -> None:
-        limit("diagnostic event count", count, self.limits.max_errors)
+        self.native.errors(count)
 
     def outputs(self, *paths: Path) -> None:
-        self.deadline()
-        if self.limits.max_output_bytes is not None:
-            size = sum(path.stat().st_size for path in paths)
-            limit("serialized output bytes", size, self.limits.max_output_bytes)
+        self.native.outputs(*paths)

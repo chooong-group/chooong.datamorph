@@ -47,6 +47,7 @@ use crate::projection::{self, Projection, ProjectionError};
 use crate::publication::{self, PublicationReadError};
 use crate::reference;
 use crate::registry::{self, EntryPointRejection, PinError};
+use crate::run_budget::{RunBudget, RunBudgetError, RunLimits};
 use crate::scalar_text::{self, InvalidScalarText};
 use crate::temporal::{self, OffsetPolicy, TemporalError};
 use crate::text::{
@@ -966,6 +967,66 @@ impl PyCgroupV2 {
     }
 }
 
+fn run_budget_error(py: Python<'_>, error: RunBudgetError) -> PyErr {
+    match error {
+        RunBudgetError::Stat { path, error } => source_io_error(error, Some(&path)),
+        _ => {
+            let failure = PyModule::import(py, "chooong.datamorph.core.errors")
+                .and_then(|module| module.getattr("ResourceLimitError"))
+                .and_then(|class| class.call1((error.to_string(),)));
+            match failure {
+                Ok(value) => PyErr::from_value(value),
+                Err(error) => error,
+            }
+        }
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "RunBudget", frozen)]
+struct PyRunBudget(RunBudget);
+
+#[pymethods]
+impl PyRunBudget {
+    #[new]
+    #[pyo3(signature = (wall_seconds, scratch_bytes, output_bytes, errors))]
+    fn new(
+        wall_seconds: Option<u128>,
+        scratch_bytes: Option<u128>,
+        output_bytes: Option<u128>,
+        errors: Option<u128>,
+    ) -> Self {
+        Self(RunBudget::start(RunLimits {
+            wall_seconds,
+            scratch_bytes,
+            output_bytes,
+            errors,
+        }))
+    }
+
+    fn deadline(&self, py: Python<'_>) -> PyResult<()> {
+        self.0
+            .deadline()
+            .map_err(|error| run_budget_error(py, error))
+    }
+
+    fn scratch(&self, py: Python<'_>, files: Vec<PathBuf>) -> PyResult<()> {
+        py.detach(|| self.0.scratch(&files))
+            .map_err(|error| run_budget_error(py, error))
+    }
+
+    fn errors(&self, py: Python<'_>, count: u128) -> PyResult<()> {
+        self.0
+            .errors(count)
+            .map_err(|error| run_budget_error(py, error))
+    }
+
+    #[pyo3(signature = (*files))]
+    fn outputs(&self, py: Python<'_>, files: Vec<PathBuf>) -> PyResult<()> {
+        py.detach(|| self.0.outputs(&files))
+            .map_err(|error| run_budget_error(py, error))
+    }
+}
+
 impl PyCgroupV2 {
     fn limit(&self, controller: Controller) -> PyResult<(&'static str, Option<u128>)> {
         Ok((controller.file(), self.0.effective_limit(controller)?))
@@ -1355,6 +1416,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyInternalNames>()?;
     module.add_class::<PyCheckpointStage>()?;
     module.add_class::<PyCgroupV2>()?;
+    module.add_class::<PyRunBudget>()?;
     module.add_class::<ParquetParts>()?;
     module.add_class::<PyParquetRowGroupBudget>()?;
     module.add_class::<CsvRecordReader>()?;
