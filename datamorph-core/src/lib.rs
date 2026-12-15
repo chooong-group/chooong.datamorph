@@ -5,6 +5,7 @@ pub mod cgroup;
 pub mod config;
 pub mod config_file;
 pub mod csv;
+pub mod csv_output;
 pub mod diagnostics;
 pub mod dtypes;
 pub mod file_digest;

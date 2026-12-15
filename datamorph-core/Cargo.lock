@@ -272,6 +272,7 @@ dependencies = [
  "icu_calendar",
  "indexmap",
  "libc",
+ "memchr",
  "polars-arrow",
  "polars-core",
  "polars-ffi",

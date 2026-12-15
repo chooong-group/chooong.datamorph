@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 
 use polars_arrow::array::{Array, StructArray};
 use polars_arrow::datatypes::Field;
-use polars_arrow::ffi::export_iterator;
+use polars_arrow::ffi::{ArrowArrayStream, ArrowArrayStreamReader, export_iterator};
 use pyo3::PyTraverseError;
 use pyo3::create_exception;
-use pyo3::exceptions::{PyNotImplementedError, PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{
+    PyNotImplementedError, PyOSError, PyRuntimeError, PyTypeError, PyValueError,
+};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyCapsule, PyDict, PyInt, PyIterator, PyList, PyString};
@@ -22,7 +24,8 @@ use crate::config::{
     self, CsvDialect, CsvDialectError, PIPELINE_SCHEMA_VERSION, TextSchema, TextSchemaError,
 };
 use crate::config_file::{self, ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
-use crate::csv::{CsvEncoding, CsvError, CsvReader};
+use crate::csv::{CsvError, CsvReader};
+use crate::csv_output::{CsvWriteError, CsvWriter};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
@@ -987,44 +990,109 @@ impl From<CsvError> for PyErr {
     }
 }
 
-#[pyclass(module = "chooong.datamorph.rust")]
-struct CsvOutputEncoding(CsvEncoding);
-
-#[pymethods]
-impl CsvOutputEncoding {
-    #[new]
-    fn new(encoding: &str) -> PyResult<Self> {
-        Ok(Self(encoding.parse().map_err(PyErr::from)?))
-    }
-
-    fn encode<'py>(&self, value: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyBytes>> {
-        match value
-            .to_str()
-            .ok()
-            .and_then(|value| self.0.encode(value).ok())
-        {
-            Some(bytes) => Ok(PyBytes::new(value.py(), &bytes)),
-            None => Err(self.encoding_error(value)),
+fn csv_write_error(py: Python<'_>, error: CsvWriteError) -> PyErr {
+    match error {
+        CsvWriteError::Io(error) => source_io_error(error, None),
+        CsvWriteError::RecordLimit { record_index, .. } => {
+            let failure = PyModule::import(py, "chooong.datamorph.core.errors")
+                .and_then(|module| module.getattr("OutputLimitError"))
+                .and_then(|class| class.call1((error.to_string(), record_index)));
+            match failure {
+                Ok(value) => PyErr::from_value(value),
+                Err(error) => error,
+            }
         }
-    }
-
-    fn quoted_payload_bytes(&self, value: &Bound<'_, PyString>) -> PyResult<usize> {
-        if let Ok(text) = value.to_str()
-            && let Ok(size) = self.0.quoted_payload_bytes(text)
-        {
-            return Ok(size);
+        CsvWriteError::Unencodable { encoding, value } => {
+            // The Python codec supplies the exact UnicodeEncodeError and its span.
+            match PyString::new(py, &value).call_method1("encode", (encoding.as_str(),)) {
+                Err(error) => error,
+                Ok(_) => {
+                    PyRuntimeError::new_err("native CSV encoding disagrees with the Python codec")
+                }
+            }
         }
-        Err(self.encoding_error(value))
+        _ => PyValueError::new_err(error.to_string()),
     }
 }
 
-impl CsvOutputEncoding {
-    fn encoding_error(&self, value: &Bound<'_, PyString>) -> PyErr {
-        // The Python codec supplies the original UnicodeEncodeError and its exact span.
-        match value.call_method1("encode", (self.0.as_str(),)) {
-            Err(error) => error,
-            Ok(_) => PyRuntimeError::new_err("native CSV encoding disagrees with the Python codec"),
+#[pyclass(module = "chooong.datamorph.rust", name = "CsvOutputWriter")]
+struct PyCsvOutputWriter(Option<CsvWriter<BufWriter<File>>>);
+
+#[pymethods]
+impl PyCsvOutputWriter {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        path: PathBuf,
+        names: Vec<String>,
+        dialect: (char, String),
+        encoding: &str,
+        bom: bool,
+        limit: usize,
+    ) -> PyResult<Self> {
+        let dialect = CsvDialect::new(dialect.0, dialect.1)?;
+        let encoding = encoding.parse().map_err(PyErr::from)?;
+        let file = File::create(&path).map_err(|error| source_io_error(error, Some(&path)))?;
+        let output = BufWriter::with_capacity(TEXT_BUFFER_BYTES, file);
+        Ok(Self(Some(
+            py.detach(|| CsvWriter::new(output, &names, dialect, encoding, bom, limit))
+                .map_err(|error| csv_write_error(py, error))?,
+        )))
+    }
+
+    fn write(&mut self, capsule: &Bound<'_, PyCapsule>) -> PyResult<Option<usize>> {
+        let py = capsule.py();
+        let writer = self
+            .0
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("CSV output writer is closed"))?;
+        let pointer = capsule
+            .pointer_checked(Some(c"arrow_array_stream"))?
+            .cast::<ArrowArrayStream>();
+        // SAFETY: Polars provides an owned Arrow stream. Moving it leaves an empty
+        // stream for the capsule destructor and the reader releases the original.
+        let stream = unsafe { pointer.as_ptr().replace(ArrowArrayStream::empty()) };
+        // SAFETY: the source is the Arrow stream exported by the Polars DataFrame.
+        let mut reader = unsafe { ArrowArrayStreamReader::try_new(Box::new(stream)) }
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        // SAFETY: Polars yields Arrow arrays that match the stream's schema.
+        while let Some(array) = unsafe { reader.next() } {
+            let array = array.map_err(|error| PyValueError::new_err(error.to_string()))?;
+            let batch = array
+                .as_any()
+                .downcast_ref::<StructArray>()
+                .ok_or_else(|| {
+                    PyValueError::new_err("CSV output requires an Arrow struct batch")
+                })?;
+            match py.detach(|| writer.write_batch(batch)) {
+                Ok(()) => (),
+                Err(CsvWriteError::NullCollision(column)) => return Ok(Some(column)),
+                Err(CsvWriteError::Unencodable { .. }) => {
+                    // Version 1 mapped each legacy row through Polars, which rebuilt
+                    // UnicodeEncodeError with a single argument. Header errors came
+                    // directly from the codec and keep their original type and span.
+                    return Err(PyTypeError::new_err(
+                        "function takes exactly 5 arguments (1 given)",
+                    ));
+                }
+                Err(error) => return Err(csv_write_error(py, error)),
+            }
         }
+        Ok(None)
+    }
+
+    fn finish(&mut self, py: Python<'_>) -> PyResult<()> {
+        let writer = self
+            .0
+            .take()
+            .ok_or_else(|| PyValueError::new_err("CSV output writer is closed"))?;
+        py.detach(|| writer.finish())
+            .map_err(|error| source_io_error(error, None))?;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
     }
 }
 
@@ -1290,7 +1358,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<ParquetParts>()?;
     module.add_class::<PyParquetRowGroupBudget>()?;
     module.add_class::<CsvRecordReader>()?;
-    module.add_class::<CsvOutputEncoding>()?;
+    module.add_class::<PyCsvOutputWriter>()?;
     module.add_class::<NdjsonRecordReader>()?;
     module.add_class::<NdjsonOutputBudget>()?;
     module.add(

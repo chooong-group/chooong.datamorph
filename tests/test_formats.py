@@ -322,6 +322,28 @@ def test_csv_null_marker_collision_aborts_publication(
     assert set(tmp_path.iterdir()) == {source, output, error}
 
 
+def test_legacy_csv_output_keeps_distinct_header_and_row_encoding_errors(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.ndjson", tmp_path / "output.csv"
+    output.write_bytes(b"previous result")
+    sink = {"format": "csv", "path": output, "encoding": "windows-1252", "overwrite": True}
+    source.write_text('{"雪":"ok"}\n', encoding="utf-8")
+    source_config: dict[str, object] = {
+        "format": "ndjson",
+        "path": source,
+        "schema": output_schema(("雪",), ("String",)),
+    }
+    with pytest.raises(UnicodeEncodeError) as header:
+        Pipeline(make_config(source_config, sink)).compile().run()
+    assert (header.value.start, header.value.end) == (0, 1)
+    assert output.read_bytes() == b"previous result"
+
+    source.write_text('{"value":"a雪😀b"}\n', encoding="utf-8")
+    source_config["schema"] = output_schema(("value",), ("String",))
+    with pytest.raises(TypeError, match="takes exactly 5 arguments"):
+        Pipeline(make_config(source_config, sink)).compile().run()
+    assert output.read_bytes() == b"previous result"
+
+
 @pytest.mark.parametrize(
     ("source_format", "data", "sink_format"),
     [

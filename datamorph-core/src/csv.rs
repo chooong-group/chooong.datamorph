@@ -5,6 +5,8 @@ use std::fmt;
 use std::io::{self, BufRead};
 use std::str::FromStr;
 
+use memchr::memchr_iter;
+
 use crate::config::CsvDialect;
 
 const WINDOWS_1252_HIGH: [char; 32] = [
@@ -85,7 +87,7 @@ impl CsvEncoding {
 
     /// Bytes in a quoted field before adding the two enclosing quotes.
     pub fn quoted_payload_bytes(self, value: &str) -> Result<usize, CsvError> {
-        let quotes = value.bytes().filter(|byte| *byte == b'"').count();
+        let quotes = memchr_iter(b'"', value.as_bytes()).count();
         if self == Self::Utf8 || value.is_ascii() {
             return Ok(value.len() + quotes);
         }

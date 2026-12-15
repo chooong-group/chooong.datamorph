@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import codecs
 import json
 import re
 from collections.abc import Buffer, Callable, Iterator, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
 from io import BufferedIOBase
@@ -64,7 +64,7 @@ from chooong.datamorph.core.schema import (
 from chooong.datamorph.core.spreadsheet import escape_label, escape_text
 from chooong.datamorph.rust import (
     FLAT_TEXT_DTYPES,
-    CsvOutputEncoding,
+    CsvOutputWriter,
     CsvRecordReader,
     FlatTextReader,
     NdjsonOutputBudget,
@@ -570,77 +570,13 @@ def encoded(batch: pl.DataFrame, schema: pl.Schema, *, csv: bool) -> pl.DataFram
     return batch.select(expressions)
 
 
-def csv_record_overhead(width: int) -> int:
-    # Two quotes per field, separators between fields and the CRLF terminator.
-    return 3 * width + 1
-
-
-def check_csv_output_size(size: int, limit: int, record_index: int | None = None) -> None:
-    if size > limit:
-        location = f"record {record_index + 1}" if record_index is not None else "header"
-        raise OutputLimitError(
-            f"CSV output {location}: serialized size {size} exceeds the limit of {limit} bytes",
-            record_index,
-        )
-
-
-def check_csv_record_sizes(
-    values: pl.DataFrame,
-    null_payload: int,
-    rows_written: int,
-    legacy_encoding: CsvOutputEncoding | None,
-    limit: int,
-) -> None:
-    column = pl.all()
-    if legacy_encoding is None:
-        payload = column.str.len_bytes().cast(pl.UInt64) + column.str.count_matches(
-            '"', literal=True
-        ).cast(pl.UInt64)
-    else:
-        payload = column.map_elements(legacy_encoding.quoted_payload_bytes, return_dtype=pl.UInt64)
-    sizes = values.select(
-        pl.sum_horizontal(payload.fill_null(null_payload)) + csv_record_overhead(values.width)
-    ).to_series()
-    over_limit = sizes > limit
-    if over_limit.any():
-        offset = over_limit.arg_max()
-        assert offset is not None
-        check_csv_output_size(sizes[offset], limit, rows_written + offset)
-
-
-def write_csv_header(
-    file: BinaryIO, schema: pl.Schema, sink: CsvSink, encoding: CsvOutputEncoding, limit: int
-) -> int:
+def open_csv_output(path: Path, schema: pl.Schema, sink: CsvSink, limit: int) -> CsvOutputWriter:
     names = [escape_label(name) if sink.spreadsheet_safe else name for name in schema]
     if len(set(names)) != len(names):
         raise SchemaError("spreadsheet-safe CSV header contains duplicate names after escaping")
-    header_bytes = sum(encoding.quoted_payload_bytes(name) for name in names)
-    header_bytes += csv_record_overhead(len(names))
-    check_csv_output_size(header_bytes + (len(codecs.BOM_UTF8) if sink.bom else 0), limit)
-    if sink.bom:
-        file.write(codecs.BOM_UTF8)
-    pl.DataFrame(schema=dict.fromkeys(names, pl.String)).write_csv(
-        file, separator=sink.delimiter, line_terminator="\r\n", quote_style="always"
+    return CsvOutputWriter(
+        path, names, (sink.delimiter, sink.null_marker), sink.encoding, sink.bom, limit
     )
-    return encoding.quoted_payload_bytes(sink.null_marker)
-
-
-class CsvEncodedOutput(BufferedIOBase):
-    def __init__(self, file: BinaryIO, encoding: CsvOutputEncoding) -> None:
-        self.file = file
-        self.encoding = encoding
-        self.utf8 = codecs.getincrementaldecoder("utf-8")()
-
-    def writable(self) -> bool:
-        return True
-
-    def write(self, b: Buffer, /) -> int:
-        data = bytes(b)
-        self.file.write(self.encoding.encode(self.utf8.decode(data)))
-        return len(data)
-
-    def finish(self) -> None:
-        self.file.write(self.encoding.encode(self.utf8.decode(b"", final=True)))
 
 
 class NdjsonOutput(BufferedIOBase):
@@ -683,23 +619,14 @@ def write_text(
 ) -> int:
     rows = 0
     limit = min(budget.max_record_bytes or MAX_TEXT_RECORD_BYTES, MAX_TEXT_RECORD_BYTES)
-    with path.open("wb") as file:
-        encoding = CsvOutputEncoding(sink.encoding) if isinstance(sink, CsvSink) else None
-        legacy_encoding = (
-            encoding
-            if isinstance(sink, CsvSink) and sink.encoding is not CsvEncoding.UTF8
-            else None
-        )
-        transcoder = (
-            CsvEncodedOutput(file, legacy_encoding) if legacy_encoding is not None else None
-        )
-        output = file if transcoder is None else cast(BinaryIO, transcoder)
-        ndjson = None if isinstance(sink, CsvSink) else NdjsonOutput(file, limit)
-        null_payload = (
-            write_csv_header(output, schema, sink, encoding, limit)
-            if isinstance(sink, CsvSink) and encoding is not None
-            else 0
-        )
+    with ExitStack() as stack:
+        csv_output, ndjson = None, None
+        if isinstance(sink, CsvSink):
+            csv_output = open_csv_output(path, schema, sink, limit)
+            stack.callback(csv_output.close)
+        else:
+            ndjson = NdjsonOutput(stack.enter_context(path.open("wb")), limit)
+        columns = tuple(schema.items())
         escaping = (
             tuple(
                 escape_text(cs.by_name(name).as_expr()).alias(name)
@@ -714,32 +641,24 @@ def write_text(
             nonlocal rows
             if validate is not None:
                 batch = validate(batch)
-            values = encoded(batch, schema, csv=isinstance(sink, CsvSink))
-            if isinstance(sink, CsvSink):
+            values = encoded(batch, schema, csv=csv_output is not None)
+            if csv_output is not None:
                 if escaping:
                     values = values.with_columns(escaping)
-                collisions = values.select((pl.all() == sink.null_marker).any()).row(0)
-                for name, hit in zip(schema, collisions, strict=True):
-                    if hit:
-                        raise ValueError(
-                            f"CSV output column {name!r} ({schema[name]}): "
-                            "value collides with the configured null marker"
-                        )
-                check_csv_record_sizes(values, null_payload, rows, legacy_encoding, limit)
-                values.write_csv(
-                    output,
-                    include_header=False,
-                    separator=sink.delimiter,
-                    null_value=sink.null_marker,
-                    line_terminator="\r\n",
-                    quote_style="always",
-                )
+                # Preserve the morsel's error priority across all its columns.
+                collision = csv_output.write(values.rechunk().__arrow_c_stream__())
+                if collision is not None:
+                    name, dtype = columns[collision]
+                    raise ValueError(
+                        f"CSV output column {name!r} ({dtype}): "
+                        "value collides with the configured null marker"
+                    )
             elif ndjson is not None:
                 ndjson.write_batch(values)
             rows += batch.height
 
         # Consume streaming morsels without gathering them into fixed row-count batches.
         frame.sink_batches(write, engine="streaming", lazy=False)
-        if transcoder is not None:
-            transcoder.finish()
+        if csv_output is not None:
+            csv_output.finish()
     return rows
