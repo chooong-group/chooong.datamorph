@@ -22,6 +22,7 @@ from chooong.datamorph import (
     PipelineAbort,
     PipelineConfig,
     ResourceLimitError,
+    SchemaError,
     SourceError,
     SourceErrorCode,
     SourceRecordError,
@@ -70,7 +71,17 @@ FIXTURES: Final = Path(__file__).parent / "fixtures" / "formats"
 def test_spreadsheet_csv_export(tmp_path: Path, delimiter: str, enabled: bool) -> None:
     source = tmp_path / "source.parquet"
     output = tmp_path / "result.csv"
-    dangerous = ["=1+1", '  +A"\n1', "-7", "@A1", "\tstart", "\rstart", "\nstart", "　＝1"]
+    dangerous = [
+        "=1+1",
+        '  +A"\n1',
+        "-7",
+        "@A1",
+        " \tstart",
+        "\rstart",
+        "\nstart",
+        "　＝1",
+        "\x7ftext",
+    ]
     values = [*dangerous, "plain", None]
     pl.DataFrame({"@label": values, "number": [-7] * len(values)}).write_parquet(source)
     Pipeline(
@@ -89,6 +100,22 @@ def test_spreadsheet_csv_export(tmp_path: Path, delimiter: str, enabled: bool) -
     expected = [f"text: {value}" if enabled else value for value in dangerous]
     assert rows[0] == ["text: @label" if enabled else "@label", "number"]
     assert rows[1:] == [[value, "-7"] for value in (*expected, "plain", r"\N")]
+
+
+def test_spreadsheet_csv_checks_collisions_after_escaping(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.parquet", tmp_path / "output.csv"
+    output.write_bytes(b"previous result")
+    sink = {"format": "csv", "path": output, "spreadsheet_safe": True, "overwrite": True}
+    pl.DataFrame({"=title": ["a"], "text: =title": ["b"]}).write_parquet(source)
+    with pytest.raises(SchemaError, match="duplicate names after escaping"):
+        Pipeline(make_config({"format": "parquet", "path": source}, sink)).compile().run()
+    assert output.read_bytes() == b"previous result"
+
+    pl.DataFrame({"value": ["=1"]}).write_parquet(source)
+    sink["null_marker"] = "text: =1"
+    with pytest.raises(ValueError, match="'value' \\(String\\): value collides"):
+        Pipeline(make_config({"format": "parquet", "path": source}, sink)).compile().run()
+    assert output.read_bytes() == b"previous result"
 
 
 def output_schema(names: tuple[str, ...], dtypes: tuple[str, ...]) -> list[dict[str, str]]:

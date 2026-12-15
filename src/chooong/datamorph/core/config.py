@@ -10,10 +10,10 @@ from chooong.datamorph.core.diagnostics import DiagnosticRule
 from chooong.datamorph.core.errors import ConfigurationError, ErrorContext, ErrorOperation
 from chooong.datamorph.core.plugin_api import Step, StepValidationError
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES, ResourceBudget, limit
-from chooong.datamorph.core.spreadsheet import escape_label
 from chooong.datamorph.rust import (
     PIPELINE_SCHEMA_VERSION,
     first_duplicate_step_id,
+    needs_spreadsheet_escape,
     validate_csv_dialect,
     validate_error_handling,
     validate_local_path,
@@ -165,7 +165,7 @@ class CsvSink(CsvOptions):
     def spreadsheet_null_marker(self) -> Self:
         if self.bom and self.encoding is not CsvEncoding.UTF8:
             raise ValueError("CSV BOM requires UTF-8 output")
-        if self.spreadsheet_safe and escape_label(self.null_marker) != self.null_marker:
+        if self.spreadsheet_safe and needs_spreadsheet_escape(self.null_marker):
             raise ValueError("the CSV null marker starts with an unsafe spreadsheet prefix")
         return self
 

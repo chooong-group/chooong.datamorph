@@ -25,7 +25,7 @@ use crate::config::{
 };
 use crate::config_file::{self, ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
 use crate::csv::{CsvError, CsvReader};
-use crate::csv_output::{CsvWriteError, CsvWriter};
+use crate::csv_output::{self, CsvOutputColumn, CsvOutputFormat, CsvWriteError, CsvWriter};
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
@@ -74,6 +74,11 @@ impl From<CsvDialectError> for PyErr {
 #[pyfunction]
 fn validate_csv_dialect(delimiter: char, null_marker: &str) -> PyResult<()> {
     CsvDialect::validate(delimiter, null_marker).map_err(Into::into)
+}
+
+#[pyfunction]
+fn needs_spreadsheet_escape(value: &str) -> bool {
+    csv_output::needs_spreadsheet_escape(value)
 }
 
 impl From<TextSchemaError> for PyErr {
@@ -1072,6 +1077,15 @@ fn csv_write_error(py: Python<'_>, error: CsvWriteError) -> PyErr {
                 }
             }
         }
+        CsvWriteError::DuplicateLabels => {
+            let failure = PyModule::import(py, "chooong.datamorph.core.errors")
+                .and_then(|module| module.getattr("SchemaError"))
+                .and_then(|class| class.call1((error.to_string(),)));
+            match failure {
+                Ok(value) => PyErr::from_value(value),
+                Err(error) => error,
+            }
+        }
         _ => PyValueError::new_err(error.to_string()),
     }
 }
@@ -1085,18 +1099,29 @@ impl PyCsvOutputWriter {
     fn new(
         py: Python<'_>,
         path: PathBuf,
-        names: Vec<String>,
+        columns: Vec<(String, bool)>,
         dialect: (char, String),
         encoding: &str,
-        bom: bool,
+        spreadsheet_options: (bool, bool),
         limit: usize,
     ) -> PyResult<Self> {
         let dialect = CsvDialect::new(dialect.0, dialect.1)?;
         let encoding = encoding.parse().map_err(PyErr::from)?;
+        let (bom, spreadsheet_safe) = spreadsheet_options;
+        let format = CsvOutputFormat {
+            dialect,
+            encoding,
+            bom,
+            spreadsheet_safe,
+        };
+        let columns: Vec<_> = columns
+            .into_iter()
+            .map(|(name, is_string)| CsvOutputColumn { name, is_string })
+            .collect();
         let file = File::create(&path).map_err(|error| source_io_error(error, Some(&path)))?;
         let output = BufWriter::with_capacity(TEXT_BUFFER_BYTES, file);
         Ok(Self(Some(
-            py.detach(|| CsvWriter::new(output, &names, dialect, encoding, bom, limit))
+            py.detach(|| CsvWriter::new(output, &columns, format, limit))
                 .map_err(|error| csv_write_error(py, error))?,
         )))
     }
@@ -1353,6 +1378,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
+    module.add_function(wrap_pyfunction!(needs_spreadsheet_escape, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
     module.add_function(wrap_pyfunction!(json_structure_fits, module)?)?;
     module.add_function(wrap_pyfunction!(validate_local_path, module)?)?;

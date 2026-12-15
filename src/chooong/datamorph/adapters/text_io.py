@@ -61,7 +61,6 @@ from chooong.datamorph.core.schema import (
     encode_scalar,
     valid_name,
 )
-from chooong.datamorph.core.spreadsheet import escape_label, escape_text
 from chooong.datamorph.rust import (
     FLAT_TEXT_DTYPES,
     CsvOutputWriter,
@@ -571,11 +570,13 @@ def encoded(batch: pl.DataFrame, schema: pl.Schema, *, csv: bool) -> pl.DataFram
 
 
 def open_csv_output(path: Path, schema: pl.Schema, sink: CsvSink, limit: int) -> CsvOutputWriter:
-    names = [escape_label(name) if sink.spreadsheet_safe else name for name in schema]
-    if len(set(names)) != len(names):
-        raise SchemaError("spreadsheet-safe CSV header contains duplicate names after escaping")
     return CsvOutputWriter(
-        path, names, (sink.delimiter, sink.null_marker), sink.encoding, sink.bom, limit
+        path,
+        [(name, dtype == pl.String) for name, dtype in schema.items()],
+        (sink.delimiter, sink.null_marker),
+        sink.encoding,
+        (sink.bom, sink.spreadsheet_safe),
+        limit,
     )
 
 
@@ -627,15 +628,6 @@ def write_text(
         else:
             ndjson = NdjsonOutput(stack.enter_context(path.open("wb")), limit)
         columns = tuple(schema.items())
-        escaping = (
-            tuple(
-                escape_text(cs.by_name(name).as_expr()).alias(name)
-                for name, dtype in schema.items()
-                if dtype == pl.String
-            )
-            if isinstance(sink, CsvSink) and sink.spreadsheet_safe
-            else ()
-        )
 
         def write(batch: pl.DataFrame) -> None:
             nonlocal rows
@@ -643,8 +635,6 @@ def write_text(
                 batch = validate(batch)
             values = encoded(batch, schema, csv=csv_output is not None)
             if csv_output is not None:
-                if escaping:
-                    values = values.with_columns(escaping)
                 # Preserve the morsel's error priority across all its columns.
                 collision = csv_output.write(values.rechunk().__arrow_c_stream__())
                 if collision is not None:
