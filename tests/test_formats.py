@@ -1226,6 +1226,30 @@ def test_plugin_parameter_budget_counts_root_and_parameter_values(tmp_path: Path
     assert read_json(output) == [{"value": 7}]
 
 
+def test_ndjson_decodes_escaped_keys_before_checking_duplicates(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.ndjson", tmp_path / "result.ndjson"
+    output.write_bytes(b"previous result")
+    header = '{"count\\u0022":7,"v\\u0061lue":"one\\n\\ud83d\\ude00"}\n'
+    source.write_text(header + '{"value":"first","valu\\u0065":"duplicate"}\n', encoding="utf-8")
+    config = make_config(
+        {
+            "format": "ndjson",
+            "path": source,
+            "schema": output_schema(("value", 'count"'), ("String", "UInt64")),
+        },
+        {"format": "ndjson", "path": output, "overwrite": True},
+    )
+    with pytest.raises(SourceRecordError, match="duplicate key") as error:
+        Pipeline(config).compile().run()
+    assert error.value.code is SourceErrorCode.STRUCTURE_INVALID
+    assert error.value.record_index == 1
+    assert output.read_bytes() == b"previous result"
+
+    source.write_text(header, encoding="utf-8")
+    assert Pipeline(config).compile().run().output_rows == 1
+    assert read_json(output) == [{"value": "one\n😀", 'count"': 7}]
+
+
 @pytest.mark.parametrize(
     ("format", "content"),
     [

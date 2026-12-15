@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Buffer, Callable, Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -75,7 +74,6 @@ from chooong.datamorph.rust import (
 MISSING = object()
 MAX_U32_ROWS: Final = 2**32 - 1
 FLAT_NATIVE_TYPES: Final = frozenset(FLAT_TEXT_DTYPES)
-PLAIN_JSON_KEY: Final = re.compile(r'[^"\\\x00-\x1f]+')
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,9 +348,7 @@ class TextReader:
                 return None
             dialect = (self.source.delimiter, self.source.null_marker)
         else:
-            if len(self.columns) >= decoder.nodes or any(
-                PLAIN_JSON_KEY.fullmatch(column.name) is None for column in self.columns
-            ):
+            if len(self.columns) >= decoder.nodes:
                 return None
             dialect = None
         return FlatTextReader(self.path, schema, limit, dialect)

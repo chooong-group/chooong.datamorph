@@ -3,12 +3,15 @@
 //! Return a byte offset at the first record that needs the general-purpose
 //! decoder. Emit only complete records in each Arrow batch.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::str;
 
+use memchr::memchr2;
 use polars_arrow::array::{
     Array, BinaryViewArray, BooleanArray, MutableBinaryViewArray, MutableBooleanArray,
     MutablePrimitiveArray, PrimitiveArray, StructArray, Utf8ViewArray,
@@ -74,23 +77,23 @@ impl ColumnType {
         }
     }
 
-    fn parse(self, field: &str, csv: bool) -> Option<Value<'_>> {
+    fn parse(self, field: Cow<'_, str>, csv: bool) -> Option<Value<'_>> {
         let syntax = if csv {
             IntegerSyntax::Csv
         } else {
             IntegerSyntax::Json
         };
         match self {
-            Self::Int64 if integer_form(field, syntax) => field.parse().ok().map(Value::Int64),
-            Self::UInt64 if integer_form(field, syntax) => field.parse().ok().map(Value::UInt64),
+            Self::Int64 if integer_form(&field, syntax) => field.parse().ok().map(Value::Int64),
+            Self::UInt64 if integer_form(&field, syntax) => field.parse().ok().map(Value::UInt64),
             Self::Int64 | Self::UInt64 => None,
             Self::String => Some(Value::String(field)),
-            Self::Boolean => parse_boolean(field).ok().map(Value::Boolean),
+            Self::Boolean => parse_boolean(&field).ok().map(Value::Boolean),
             Self::Date => {
-                let days = i32::try_from(parse_date(field).ok()?).ok()?;
+                let days = i32::try_from(parse_date(&field).ok()?).ok()?;
                 Some(Value::Date(days))
             }
-            Self::Binary => decode_binary(field).ok().map(Value::Binary),
+            Self::Binary => decode_binary(&field).ok().map(Value::Binary),
         }
     }
 }
@@ -102,8 +105,9 @@ struct Column {
 }
 
 enum Value<'a> {
+    Missing,
     Null,
-    String(&'a str),
+    String(Cow<'a, str>),
     Int64(i64),
     UInt64(u64),
     Boolean(bool),
@@ -168,7 +172,13 @@ pub enum Format {
 }
 
 impl Format {
-    fn parse<'a>(&self, line: &'a str, columns: &[Column], row: &mut Vec<Value<'a>>) -> Option<()> {
+    fn parse<'a>(
+        &self,
+        line: &'a str,
+        columns: &[Column],
+        positions: &HashMap<String, usize>,
+        row: &mut Vec<Value<'a>>,
+    ) -> Option<()> {
         match self {
             Self::Csv(dialect) => {
                 let line = csv_line(line)?;
@@ -178,7 +188,7 @@ impl Format {
                     row.push(if field == dialect.null_marker() {
                         Value::Null
                     } else {
-                        column.kind.parse(field, true)?
+                        column.kind.parse(Cow::Borrowed(field), true)?
                     });
                 }
                 fields.next().is_none().then_some(())
@@ -189,14 +199,15 @@ impl Format {
                     if index > 0 {
                         rest = json_space(rest).strip_prefix(',')?;
                     }
-                    rest = json_space(rest).strip_prefix(&column.key)?;
-                    rest = json_space(json_space(rest).strip_prefix(':')?);
-                    let (value, tail) = json_value(rest, column.kind)?;
+                    rest = json_space(rest);
+                    let Some(after_key) = rest.strip_prefix(&column.key) else {
+                        return reordered_json(rest, columns, positions, row);
+                    };
+                    let (value, tail) = json_member_value(after_key, column.kind)?;
                     row.push(value);
                     rest = tail;
                 }
-                let tail = json_space(rest).strip_prefix('}')?;
-                json_space(tail).is_empty().then_some(())
+                end_json_object(rest)
             }
         }
     }
@@ -221,6 +232,53 @@ fn json_space(data: &str) -> &str {
     data.trim_start_matches([' ', '\t', '\n', '\r'])
 }
 
+fn end_json_object(rest: &str) -> Option<()> {
+    let tail = json_space(rest).strip_prefix('}')?;
+    json_space(tail).is_empty().then_some(())
+}
+
+fn reordered_json<'a>(
+    mut rest: &'a str,
+    columns: &[Column],
+    positions: &HashMap<String, usize>,
+    row: &mut Vec<Value<'a>>,
+) -> Option<()> {
+    let offset = row.len();
+    row.resize_with(columns.len(), || Value::Missing);
+    for member in offset..columns.len() {
+        if member > offset {
+            rest = json_space(json_space(rest).strip_prefix(',')?);
+        }
+        let (key, tail) = json_string(rest)?;
+        let &index = positions.get(key.as_ref())?;
+        if !matches!(row[index], Value::Missing) {
+            return None;
+        }
+        let (value, tail) = json_member_value(tail, columns[index].kind)?;
+        row[index] = value;
+        rest = tail;
+    }
+    end_json_object(rest)
+}
+
+fn json_string(data: &str) -> Option<(Cow<'_, str>, &str)> {
+    let body = data.strip_prefix('"')?;
+    let index = memchr2(b'"', b'\\', body.as_bytes())?;
+    let (value, tail) = body.split_at(index);
+    if let Some(tail) = tail.strip_prefix('"') {
+        return (!value.bytes().any(|byte| byte < 0x20)).then_some((Cow::Borrowed(value), tail));
+    }
+    // Let serde decode escapes and surrogate pairs. A surrogate without its
+    // pair needs the general-purpose reader to preserve Python's field error.
+    let mut stream = serde_json::Deserializer::from_str(data).into_iter::<String>();
+    let value = stream.next()?.ok()?;
+    Some((Cow::Owned(value), &data[stream.byte_offset()..]))
+}
+
+fn json_member_value(data: &str, kind: ColumnType) -> Option<(Value<'_>, &str)> {
+    json_value(json_space(json_space(data).strip_prefix(':')?), kind)
+}
+
 fn json_value(data: &str, kind: ColumnType) -> Option<(Value<'_>, &str)> {
     if let Some(tail) = data.strip_prefix("null") {
         return Some((Value::Null, tail));
@@ -229,27 +287,21 @@ fn json_value(data: &str, kind: ColumnType) -> Option<(Value<'_>, &str)> {
         kind,
         ColumnType::String | ColumnType::Date | ColumnType::Binary
     ) {
-        let body = data.strip_prefix('"')?;
-        let end = body.find(['"', '\\'])?;
-        let (value, tail) = body.split_at(end);
-        if !value.bytes().any(|b| b < 0x20) {
-            let tail = tail.strip_prefix('"')?;
-            return Some((kind.parse(value, false)?, tail));
-        }
-        return None;
+        let (value, tail) = json_string(data)?;
+        return Some((kind.parse(value, false)?, tail));
     }
     if matches!(kind, ColumnType::Boolean) {
         let end = data
             .find(|character: char| !character.is_ascii_lowercase())
             .unwrap_or(data.len());
         let (value, tail) = data.split_at(end);
-        return Some((kind.parse(value, false)?, tail));
+        return Some((kind.parse(Cow::Borrowed(value), false)?, tail));
     }
     let end = data
         .find(|c: char| !c.is_ascii_digit() && c != '-')
         .unwrap_or(data.len());
     let (value, tail) = data.split_at(end);
-    Some((kind.parse(value, false)?, tail))
+    Some((kind.parse(Cow::Borrowed(value), false)?, tail))
 }
 
 #[derive(Debug)]
@@ -292,6 +344,7 @@ impl From<io::Error> for FlatTextError {
 pub struct FlatTextReader {
     file: BufReader<File>,
     columns: Vec<Column>,
+    positions: HashMap<String, usize>,
     format: Format,
     buffer: Vec<u8>,
     limit: usize,
@@ -310,18 +363,28 @@ impl FlatTextReader {
         if limit == 0 || limit > MAX_TEXT_RECORD_BYTES {
             return Err(FlatTextError::InvalidSchemaOrRecordLimit);
         }
-        let columns = schema
+        let columns: Vec<_> = schema
             .into_columns()
             .into_iter()
             .map(|(name, kind)| {
-                let key = format!("\"{name}\"");
+                let key = serde_json::to_string(&name).expect("JSON serialization of a string");
                 Column { name, key, kind }
             })
             .collect();
+        let positions = if matches!(format, Format::Ndjson) {
+            columns
+                .iter()
+                .enumerate()
+                .map(|(index, column)| (column.name.clone(), index))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let file = BufReader::with_capacity(TEXT_BUFFER_BYTES, File::open(path)?);
         let mut reader = Self {
             file,
             columns,
+            positions,
             format,
             buffer: Vec::new(),
             limit,
@@ -422,7 +485,11 @@ impl FlatTextReader {
             return false;
         };
         let mut row = Vec::with_capacity(builders.len());
-        if self.format.parse(line, &self.columns, &mut row).is_none() {
+        if self
+            .format
+            .parse(line, &self.columns, &self.positions, &mut row)
+            .is_none()
+        {
             return false;
         }
         for (builder, value) in builders.iter_mut().zip(row) {
@@ -437,16 +504,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flat_json_requires_complete_ordered_objects_and_integer_tokens() {
+    fn flat_json_requires_complete_objects_and_integer_tokens() {
         let columns = [Column {
             name: "value".into(),
             key: "\"value\"".into(),
             kind: ColumnType::Int64,
         }];
+        let positions = HashMap::from([("value".into(), 0)]);
         let mut row = Vec::new();
         assert!(
             Format::Ndjson
-                .parse(" {\"value\": -9223372036854775808}\n", &columns, &mut row)
+                .parse(
+                    " {\"value\": -9223372036854775808}\n",
+                    &columns,
+                    &positions,
+                    &mut row
+                )
                 .is_some()
         );
         assert!(matches!(row.as_slice(), [Value::Int64(i64::MIN)]));
@@ -458,7 +531,51 @@ mod tests {
             "{\"spare\":0,\"value\":1}",
         ] {
             row.clear();
-            assert!(Format::Ndjson.parse(invalid, &columns, &mut row).is_none());
+            assert!(
+                Format::Ndjson
+                    .parse(invalid, &columns, &positions, &mut row)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn flat_json_reorders_decoded_keys_and_rejects_repeated_members() {
+        let columns = [
+            Column {
+                name: "value".into(),
+                key: "\"value\"".into(),
+                kind: ColumnType::String,
+            },
+            Column {
+                name: "count\"".into(),
+                key: "\"count\\\"\"".into(),
+                kind: ColumnType::UInt64,
+            },
+        ];
+        let positions = HashMap::from([("value".into(), 0), ("count\"".into(), 1)]);
+        let line = r#"{"count\u0022":7,"v\u0061lue":"one\n\uD83D\uDE00"}"#;
+        let mut row = Vec::new();
+        assert!(
+            Format::Ndjson
+                .parse(line, &columns, &positions, &mut row)
+                .is_some()
+        );
+        assert!(
+            matches!(row.as_slice(), [Value::String(value), Value::UInt64(7)] if value == "one\n😀")
+        );
+
+        for invalid in [
+            r#"{"value":"first","valu\u0065":"duplicate"}"#,
+            r#"{"count\u0022":7}"#,
+            r#"{"count\u0022":7,"value":"\uD800"}"#,
+        ] {
+            row.clear();
+            assert!(
+                Format::Ndjson
+                    .parse(invalid, &columns, &positions, &mut row)
+                    .is_none()
+            );
         }
     }
 }
