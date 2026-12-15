@@ -14,7 +14,6 @@ MAX_JSON_DEPTH: Final[int]
 MAX_JSON_NODES: Final[int]
 MAX_TEXT_RECORD_BYTES: Final[int]
 MAX_TEXT_BATCH_BYTES: Final[int]
-FLAT_TEXT_DTYPES: Final[list[str]]
 PARQUET_ROW_GROUP_ROWS: Final[int]
 PARQUET_ROW_GROUP_BYTES: Final[int]
 PLUGIN_API_VERSION: Final[int]
@@ -196,9 +195,10 @@ class NdjsonOutputBudget:
     def validate(self, data: bytes) -> tuple[int, str] | None: ...
 
 class FlatTextReader:
-    def __init__(
-        self, path: Path, schema: list[tuple[str, str]], limit: int, csv: tuple[str, str] | None
-    ) -> None: ...
+    @staticmethod
+    def for_schema(
+        path: Path, schema: list[tuple[str, str]], limit: int, csv: tuple[str, str] | None
+    ) -> FlatTextReader | None: ...
     @property
     def resume_offset(self) -> int | None: ...
     def read(self, rows: int, bytes: int) -> TextBatch | None: ...

@@ -1300,31 +1300,30 @@ impl From<FlatTextError> for PyErr {
 
 #[pymethods]
 impl FlatTextReader {
-    #[new]
-    fn new(
+    #[staticmethod]
+    fn for_schema(
         path: PathBuf,
         schema: Vec<(String, String)>,
         limit: usize,
         csv: Option<(char, String)>,
-    ) -> PyResult<Self> {
-        let schema = schema
+    ) -> PyResult<Option<Self>> {
+        let Some(schema) = schema
             .into_iter()
-            .map(|(name, dtype)| {
-                let kind = ColumnType::from_name(&dtype)
-                    .ok_or_else(|| PyValueError::new_err("unsupported flat text type"))?;
-                Ok((name, kind))
-            })
-            .collect::<PyResult<_>>()?;
+            .map(|(name, dtype)| ColumnType::from_name(&dtype).map(|kind| (name, kind)))
+            .collect::<Option<_>>()
+        else {
+            return Ok(None);
+        };
         let format = match csv {
             Some((delimiter, null_marker)) => Format::Csv(CsvDialect::new(delimiter, null_marker)?),
             None => Format::Ndjson,
         };
-        Ok(Self(text::FlatTextReader::open(
+        Ok(Some(Self(text::FlatTextReader::open(
             &path,
             TextSchema::new(schema)?,
             limit,
             format,
-        )?))
+        )?)))
     }
 
     #[getter]
@@ -1348,7 +1347,6 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAX_JSON_NODES", MAX_JSON_NODES)?;
     module.add("MAX_TEXT_RECORD_BYTES", MAX_TEXT_RECORD_BYTES)?;
     module.add("MAX_TEXT_BATCH_BYTES", MAX_TEXT_BATCH_BYTES)?;
-    module.add("FLAT_TEXT_DTYPES", ColumnType::ALL.map(ColumnType::as_str))?;
     module.add("PARQUET_ROW_GROUP_ROWS", ROW_GROUP_ROWS)?;
     module.add("PARQUET_ROW_GROUP_BYTES", ROW_GROUP_BYTES)?;
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;

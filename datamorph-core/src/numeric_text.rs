@@ -149,6 +149,26 @@ impl<'a> FixedPoint<'a> {
             fraction,
         })
     }
+
+    /// Convert the validated spelling to the signed Arrow decimal coefficient.
+    pub fn coefficient(&self, scale: u32) -> Option<i128> {
+        let fraction_digits = u32::try_from(self.fraction.len()).ok()?;
+        let whole = self.whole.parse::<i128>().ok()?;
+        let fraction = if self.fraction.is_empty() {
+            0
+        } else {
+            self.fraction.parse::<i128>().ok()?
+        };
+        let scaled_whole = whole.checked_mul(10_i128.checked_pow(scale)?)?;
+        let scaled_fraction =
+            fraction.checked_mul(10_i128.checked_pow(scale.checked_sub(fraction_digits)?)?)?;
+        let coefficient = scaled_whole.checked_add(scaled_fraction)?;
+        Some(if self.negative {
+            -coefficient
+        } else {
+            coefficient
+        })
+    }
 }
 
 impl fmt::Display for FixedPoint<'_> {

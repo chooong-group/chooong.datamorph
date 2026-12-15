@@ -519,6 +519,47 @@ def test_typed_text_prefix_and_bad_record_keep_the_same_row_order(
     ]
 
 
+@pytest.mark.parametrize("source_format", TEXT)
+def test_text_temporal_and_decimal_columns_keep_exact_storage(
+    tmp_path: Path, source_format: str
+) -> None:
+    source, output = tmp_path / "input", tmp_path / "output.parquet"
+    schema = output_schema(
+        ("clock", "elapsed", "timestamp", "amount", "empty"),
+        ("Time", "Duration(ns)", "Datetime(ns, Europe/Berlin)", "Decimal(38,4)", "Null"),
+    )
+    if source_format == "csv":
+        data = (
+            "clock,elapsed,timestamp,amount,empty\n"
+            f"23:59:59.999999999,-1,{OFFSET_VALUE},{AMOUNT},\\N\n"
+        )
+    else:
+        data = (
+            '{"clock":"23:59:59.999999999","elapsed":-1,'
+            f'"timestamp":"{OFFSET_VALUE}","amount":"{AMOUNT}","empty":null}}\n'
+        )
+    source.write_text(data, encoding="utf-8")
+    config = make_config(
+        {"format": source_format, "path": source, "schema": schema},
+        {"format": "parquet", "path": output},
+    )
+    assert Pipeline(config).compile().run().output_rows == 1
+    result = pl.read_parquet(output)
+    assert tuple(result.schema.dtypes()) == (
+        pl.Time(),
+        pl.Duration("ns"),
+        pl.Datetime("ns", "Europe/Berlin"),
+        pl.Decimal(38, 4),
+        pl.Null(),
+    )
+    assert result.select(pl.col("clock", "elapsed", "timestamp").to_physical()).row(0) == (
+        86_399_999_999_999,
+        -1,
+        NS_VALUES[0],
+    )
+    assert result.select("amount", "empty").row(0) == (Decimal(AMOUNT), None)
+
+
 def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Path) -> None:
     source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
     source.write_bytes(

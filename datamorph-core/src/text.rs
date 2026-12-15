@@ -14,87 +14,132 @@ use std::str;
 use memchr::memchr2;
 use polars_arrow::array::{
     Array, BinaryViewArray, BooleanArray, MutableBinaryViewArray, MutableBooleanArray,
-    MutablePrimitiveArray, PrimitiveArray, StructArray, Utf8ViewArray,
+    MutablePrimitiveArray, NullArray, PrimitiveArray, StructArray, Utf8ViewArray,
 };
-use polars_arrow::datatypes::{ArrowDataType, Field};
+use polars_arrow::datatypes::{ArrowDataType, Field, TimeUnit as ArrowTimeUnit};
 
 use crate::config::{CsvDialect, TextSchema};
-use crate::dtypes::Scalar;
+use crate::dtypes::{Dtype, Scalar, TimeUnit};
 use crate::ndjson::read_bounded_line;
-use crate::numeric_text::{IntegerSyntax, integer_form};
+use crate::numeric_text::{FixedPoint, IntegerSyntax, integer_form};
 use crate::parquet::ROW_GROUP_ROWS;
 use crate::scalar_text::{decode_binary, parse_boolean};
-use crate::temporal::parse_date;
+use crate::temporal::{OffsetPolicy, parse_date, parse_time, parse_timestamp};
 
 pub const MAX_TEXT_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_TEXT_BATCH_BYTES: usize = 2 * MAX_TEXT_RECORD_BYTES;
 pub(crate) const TEXT_BUFFER_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ColumnType {
     String,
     Int64,
     UInt64,
     Boolean,
     Date,
+    Time,
+    Datetime(TimeUnit, Option<String>),
+    Duration(TimeUnit),
+    Decimal { precision: u8, scale: u8 },
     Binary,
+    Null,
 }
 
 impl ColumnType {
-    pub const ALL: [Self; 6] = [
-        Self::String,
-        Self::Int64,
-        Self::UInt64,
-        Self::Boolean,
-        Self::Date,
-        Self::Binary,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        let scalar = match self {
-            Self::String => Scalar::String,
-            Self::Int64 => Scalar::Int64,
-            Self::UInt64 => Scalar::UInt64,
-            Self::Boolean => Scalar::Boolean,
-            Self::Date => Scalar::Date,
-            Self::Binary => Scalar::Binary,
-        };
-        scalar.as_str()
-    }
-
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+        match name.parse().ok()? {
+            Dtype::Scalar(Scalar::String) => Some(Self::String),
+            Dtype::Scalar(Scalar::Int64) => Some(Self::Int64),
+            Dtype::Scalar(Scalar::UInt64) => Some(Self::UInt64),
+            Dtype::Scalar(Scalar::Boolean) => Some(Self::Boolean),
+            Dtype::Scalar(Scalar::Date) => Some(Self::Date),
+            Dtype::Scalar(Scalar::Time) => Some(Self::Time),
+            Dtype::Scalar(Scalar::Binary) => Some(Self::Binary),
+            Dtype::Scalar(Scalar::Null) => Some(Self::Null),
+            Dtype::Datetime { unit, zone } => Some(Self::Datetime(unit, zone)),
+            Dtype::Duration(unit) => Some(Self::Duration(unit)),
+            Dtype::Decimal { precision, scale } => Some(Self::Decimal { precision, scale }),
+            _ => None,
+        }
     }
 
-    fn dtype(self) -> ArrowDataType {
+    fn dtype(&self) -> ArrowDataType {
         match self {
             Self::String => ArrowDataType::Utf8View,
             Self::Int64 => ArrowDataType::Int64,
             Self::UInt64 => ArrowDataType::UInt64,
             Self::Boolean => ArrowDataType::Boolean,
             Self::Date => ArrowDataType::Date32,
+            Self::Time => ArrowDataType::Time64(ArrowTimeUnit::Nanosecond),
+            Self::Datetime(unit, zone) => {
+                ArrowDataType::Timestamp(arrow_time_unit(*unit), zone.as_deref().map(Into::into))
+            }
+            Self::Duration(unit) => ArrowDataType::Duration(arrow_time_unit(*unit)),
+            Self::Decimal { precision, scale } => {
+                ArrowDataType::Decimal((*precision).into(), (*scale).into())
+            }
             Self::Binary => ArrowDataType::BinaryView,
+            Self::Null => ArrowDataType::Null,
         }
     }
 
-    fn parse(self, field: Cow<'_, str>, csv: bool) -> Option<Value<'_>> {
+    fn json_string_value(&self) -> bool {
+        matches!(
+            self,
+            Self::String
+                | Self::Date
+                | Self::Time
+                | Self::Datetime(..)
+                | Self::Decimal { .. }
+                | Self::Binary
+        )
+    }
+
+    fn parse<'a>(&self, field: Cow<'a, str>, csv: bool) -> Option<Value<'a>> {
         let syntax = if csv {
             IntegerSyntax::Csv
         } else {
             IntegerSyntax::Json
         };
         match self {
-            Self::Int64 if integer_form(&field, syntax) => field.parse().ok().map(Value::Int64),
+            Self::Int64 | Self::Duration(_) if integer_form(&field, syntax) => {
+                field.parse().ok().map(Value::Int64)
+            }
             Self::UInt64 if integer_form(&field, syntax) => field.parse().ok().map(Value::UInt64),
-            Self::Int64 | Self::UInt64 => None,
+            Self::Int64 | Self::UInt64 | Self::Duration(_) | Self::Null => None,
             Self::String => Some(Value::String(field)),
             Self::Boolean => parse_boolean(&field).ok().map(Value::Boolean),
             Self::Date => {
                 let days = i32::try_from(parse_date(&field).ok()?).ok()?;
                 Some(Value::Date(days))
             }
+            Self::Time => parse_time(&field).ok().map(Value::Int64),
+            Self::Datetime(unit, zone) => {
+                let policy = if zone.is_some() {
+                    OffsetPolicy::Required
+                } else {
+                    OffsetPolicy::Forbidden
+                };
+                parse_timestamp(&field, *unit, policy)
+                    .ok()
+                    .map(Value::Int64)
+            }
+            Self::Decimal { precision, scale } => {
+                FixedPoint::parse(&field, (*precision).into(), (*scale).into(), false)
+                    .ok()?
+                    .coefficient((*scale).into())
+                    .map(Value::Decimal)
+            }
             Self::Binary => decode_binary(&field).ok().map(Value::Binary),
         }
+    }
+}
+
+fn arrow_time_unit(unit: TimeUnit) -> ArrowTimeUnit {
+    match unit {
+        TimeUnit::Milliseconds => ArrowTimeUnit::Millisecond,
+        TimeUnit::Microseconds => ArrowTimeUnit::Microsecond,
+        TimeUnit::Nanoseconds => ArrowTimeUnit::Nanosecond,
     }
 }
 
@@ -112,27 +157,35 @@ enum Value<'a> {
     UInt64(u64),
     Boolean(bool),
     Date(i32),
+    Decimal(i128),
     Binary(Vec<u8>),
 }
 
 enum Values {
     String(MutableBinaryViewArray<str>),
-    Int64(MutablePrimitiveArray<i64>),
+    Int64(MutablePrimitiveArray<i64>, ArrowDataType),
     UInt64(MutablePrimitiveArray<u64>),
     Boolean(MutableBooleanArray),
     Date(MutablePrimitiveArray<i32>),
+    Decimal(MutablePrimitiveArray<i128>, ArrowDataType),
     Binary(MutableBinaryViewArray<[u8]>),
+    Null(usize),
 }
 
 impl Values {
-    fn new(kind: ColumnType) -> Self {
+    fn new(kind: &ColumnType) -> Self {
         match kind {
             ColumnType::String => Self::String(MutableBinaryViewArray::new()),
-            ColumnType::Int64 => Self::Int64(MutablePrimitiveArray::new()),
+            ColumnType::Int64
+            | ColumnType::Time
+            | ColumnType::Datetime(..)
+            | ColumnType::Duration(_) => Self::Int64(MutablePrimitiveArray::new(), kind.dtype()),
             ColumnType::UInt64 => Self::UInt64(MutablePrimitiveArray::new()),
             ColumnType::Boolean => Self::Boolean(MutableBooleanArray::new()),
             ColumnType::Date => Self::Date(MutablePrimitiveArray::new()),
+            ColumnType::Decimal { .. } => Self::Decimal(MutablePrimitiveArray::new(), kind.dtype()),
             ColumnType::Binary => Self::Binary(MutableBinaryViewArray::new()),
+            ColumnType::Null => Self::Null(0),
         }
     }
 
@@ -140,16 +193,19 @@ impl Values {
         match (self, value) {
             (Self::String(values), Value::String(value)) => values.push_value(value),
             (Self::String(values), Value::Null) => values.push_null(),
-            (Self::Int64(values), Value::Int64(value)) => values.push(Some(value)),
-            (Self::Int64(values), Value::Null) => values.push(None),
+            (Self::Int64(values, _), Value::Int64(value)) => values.push(Some(value)),
+            (Self::Int64(values, _), Value::Null) => values.push(None),
             (Self::UInt64(values), Value::UInt64(value)) => values.push(Some(value)),
             (Self::UInt64(values), Value::Null) => values.push(None),
             (Self::Boolean(values), Value::Boolean(value)) => values.push(Some(value)),
             (Self::Boolean(values), Value::Null) => values.push(None),
             (Self::Date(values), Value::Date(value)) => values.push(Some(value)),
             (Self::Date(values), Value::Null) => values.push(None),
+            (Self::Decimal(values, _), Value::Decimal(value)) => values.push(Some(value)),
+            (Self::Decimal(values, _), Value::Null) => values.push(None),
             (Self::Binary(values), Value::Binary(value)) => values.push_value(&value),
             (Self::Binary(values), Value::Null) => values.push_null(),
+            (Self::Null(count), Value::Null) => *count += 1,
             _ => unreachable!("value and builder are selected by the same column"),
         }
     }
@@ -157,11 +213,13 @@ impl Values {
     fn finish(self) -> Box<dyn Array> {
         match self {
             Self::String(values) => Box::new(Utf8ViewArray::from(values)),
-            Self::Int64(values) => Box::new(PrimitiveArray::from(values)),
+            Self::Int64(values, dtype) => Box::new(PrimitiveArray::from(values).to(dtype)),
             Self::UInt64(values) => Box::new(PrimitiveArray::from(values)),
             Self::Boolean(values) => Box::new(BooleanArray::from(values)),
             Self::Date(values) => Box::new(PrimitiveArray::from(values).to(ArrowDataType::Date32)),
+            Self::Decimal(values, dtype) => Box::new(PrimitiveArray::from(values).to(dtype)),
             Self::Binary(values) => Box::new(BinaryViewArray::from(values)),
+            Self::Null(count) => Box::new(NullArray::new(ArrowDataType::Null, count)),
         }
     }
 }
@@ -203,7 +261,7 @@ impl Format {
                     let Some(after_key) = rest.strip_prefix(&column.key) else {
                         return reordered_json(rest, columns, positions, row);
                     };
-                    let (value, tail) = json_member_value(after_key, column.kind)?;
+                    let (value, tail) = json_member_value(after_key, &column.kind)?;
                     row.push(value);
                     rest = tail;
                 }
@@ -254,7 +312,7 @@ fn reordered_json<'a>(
         if !matches!(row[index], Value::Missing) {
             return None;
         }
-        let (value, tail) = json_member_value(tail, columns[index].kind)?;
+        let (value, tail) = json_member_value(tail, &columns[index].kind)?;
         row[index] = value;
         rest = tail;
     }
@@ -275,18 +333,15 @@ fn json_string(data: &str) -> Option<(Cow<'_, str>, &str)> {
     Some((Cow::Owned(value), &data[stream.byte_offset()..]))
 }
 
-fn json_member_value(data: &str, kind: ColumnType) -> Option<(Value<'_>, &str)> {
+fn json_member_value<'a>(data: &'a str, kind: &ColumnType) -> Option<(Value<'a>, &'a str)> {
     json_value(json_space(json_space(data).strip_prefix(':')?), kind)
 }
 
-fn json_value(data: &str, kind: ColumnType) -> Option<(Value<'_>, &str)> {
+fn json_value<'a>(data: &'a str, kind: &ColumnType) -> Option<(Value<'a>, &'a str)> {
     if let Some(tail) = data.strip_prefix("null") {
         return Some((Value::Null, tail));
     }
-    if matches!(
-        kind,
-        ColumnType::String | ColumnType::Date | ColumnType::Binary
-    ) {
+    if kind.json_string_value() {
         let (value, tail) = json_string(data)?;
         return Some((kind.parse(value, false)?, tail));
     }
@@ -445,7 +500,7 @@ impl FlatTextReader {
         let mut builders: Vec<_> = self
             .columns
             .iter()
-            .map(|column| Values::new(column.kind))
+            .map(|column| Values::new(&column.kind))
             .collect();
         let mut count = 0;
         let mut size = 0;

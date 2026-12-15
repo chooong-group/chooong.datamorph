@@ -61,7 +61,6 @@ from chooong.datamorph.core.schema import (
     valid_name,
 )
 from chooong.datamorph.rust import (
-    FLAT_TEXT_DTYPES,
     CsvOutputWriter,
     CsvRecordReader,
     FlatTextReader,
@@ -73,7 +72,6 @@ from chooong.datamorph.rust import (
 
 MISSING = object()
 MAX_U32_ROWS: Final = 2**32 - 1
-FLAT_NATIVE_TYPES: Final = frozenset(FLAT_TEXT_DTYPES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,9 +338,6 @@ class TextReader:
         return row
 
     def native_reader(self, limit: int, decoder: JsonRecords) -> FlatTextReader | None:
-        schema = [(column.name, str(column.dtype)) for column in self.columns]
-        if any(dtype not in FLAT_NATIVE_TYPES for _, dtype in schema):
-            return None
         if isinstance(self.source, CsvSource):
             if self.source.encoding is not CsvEncoding.UTF8:
                 return None
@@ -351,7 +346,8 @@ class TextReader:
             if len(self.columns) >= decoder.nodes:
                 return None
             dialect = None
-        return FlatTextReader(self.path, schema, limit, dialect)
+        schema = [(column.name, column.dtype) for column in self.source.columns]
+        return FlatTextReader.for_schema(self.path, schema, limit, dialect)
 
     def batches(
         self,
