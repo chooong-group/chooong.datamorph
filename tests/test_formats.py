@@ -1177,7 +1177,7 @@ def test_reject_budgets_leave_data_and_diagnostics_in_place(
             },
             "sink": {"format": "ndjson", "path": output, "overwrite": True},
             "steps": [],
-            "execution": {"budgets": {budget: maximum}},
+            "execution": {"budgets": {budget: maximum, "max_record_bytes": 16}},
             "error_handling": {
                 "action": "reject_row",
                 "sink": {"format": "ndjson", "path": error, "overwrite": True},

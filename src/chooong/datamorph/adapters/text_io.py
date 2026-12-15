@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import count
@@ -570,6 +570,16 @@ def open_csv_output(path: Path, schema: pl.Schema, sink: CsvSink, limit: int) ->
     )
 
 
+@contextmanager
+def open_ndjson_output(path: Path, limit: int | None) -> Iterator[NdjsonOutputWriter]:
+    writer = NdjsonOutputWriter(path, limit)
+    try:
+        yield writer
+        writer.finish()
+    finally:
+        writer.close()
+
+
 def write_text(
     frame: pl.LazyFrame,
     path: Path,
@@ -587,8 +597,7 @@ def write_text(
             csv_output = open_csv_output(path, schema, sink, limit)
             stack.callback(csv_output.close)
         else:
-            ndjson = NdjsonOutputWriter(path, limit)
-            stack.callback(ndjson.close)
+            ndjson = stack.enter_context(open_ndjson_output(path, limit))
         columns = tuple(schema.items())
 
         def write(batch: pl.DataFrame) -> None:
@@ -613,6 +622,4 @@ def write_text(
         frame.sink_batches(write, engine="streaming", lazy=False)
         if csv_output is not None:
             csv_output.finish()
-        elif ndjson is not None:
-            ndjson.finish()
     return rows

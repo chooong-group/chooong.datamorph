@@ -5,19 +5,18 @@ import sys
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
-from typing import Literal
 from unittest.mock import Mock, patch
 
 import polars as pl
 import pytest
-from polars.exceptions import PolarsError
 from pydantic import BaseModel
 
 from chooong.datamorph import (
+    DataMorphIOError,
     ExecutionPlan,
     ExecutionReport,
     PartialPublicationError,
@@ -393,15 +392,18 @@ def test_error_writer_failure_leaves_existing_targets(
     input(source, [0, 1])
     output.write_bytes(b"existing output")
     error.write_bytes(b"existing error")
-    sink = pl.LazyFrame.sink_ndjson
+    stage = ExecutionPlan.stage
 
-    def fail_write(frame: pl.LazyFrame, path: Path, *, engine: Literal["streaming"]) -> None:
-        path.mkdir()
-        sink(frame, path, engine=engine)
+    def stage_with_directory(stack: ExitStack, parent: Path) -> Path:
+        path = stage(stack, parent)
+        (path / "errors.ndjson").mkdir()
+        return path
 
-    monkeypatch.setattr(pl.LazyFrame, "sink_ndjson", fail_write)
-    with pytest.raises((OSError, PolarsError)):
+    monkeypatch.setattr(ExecutionPlan, "stage", staticmethod(stage_with_directory))
+    with pytest.raises(DataMorphIOError) as failure:
         build_pipeline(source, output, error, overwrite=True).compile().run()
+    assert (failure.value.code, failure.value.errno) == ("IO_ERROR", errno.EIO)
+    assert isinstance(failure.value.__cause__, IsADirectoryError)
     assert output.read_bytes() == b"existing output"
     assert error.read_bytes() == b"existing error"
     assert set(tmp_path.iterdir()) == {source, output, error}

@@ -147,12 +147,12 @@ impl From<io::Error> for NdjsonWriteError {
 /// Write normalized JSON values using the same encoder as Polars' NDJSON sink.
 pub struct NdjsonWriter<W> {
     output: W,
-    limit: usize,
+    limit: Option<usize>,
     record_index: u64,
 }
 
 impl<W: Write> NdjsonWriter<W> {
-    pub fn new(output: W, limit: usize) -> Self {
+    pub fn new(output: W, limit: Option<usize>) -> Self {
         Self {
             output,
             limit,
@@ -166,10 +166,12 @@ impl<W: Write> NdjsonWriter<W> {
         }
         let mut records = new_serializer(batch, 0, batch.len());
         while let Some(record) = records.next() {
-            if record.len() >= self.limit {
+            if let Some(limit) = self.limit
+                && record.len() >= limit
+            {
                 return Err(NdjsonWriteError::Limit(NdjsonOutputLimit {
                     record_index: self.record_index,
-                    limit: self.limit,
+                    limit,
                 }));
             }
             self.output.write_all(record)?;
@@ -243,7 +245,7 @@ mod tests {
             let column = Utf8ViewArray::from_slice([Some(value)]);
             StructArray::new(dtype.clone(), 1, vec![Box::new(column)], None)
         };
-        let mut writer = NdjsonWriter::new(Vec::new(), 11);
+        let mut writer = NdjsonWriter::new(Vec::new(), Some(11));
         writer.write_batch(&batch("\n")).unwrap();
         assert!(matches!(
             writer.write_batch(&batch("雪")),

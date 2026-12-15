@@ -1291,7 +1291,8 @@ struct PyNdjsonOutputWriter(Option<NdjsonWriter<BufWriter<File>>>);
 #[pymethods]
 impl PyNdjsonOutputWriter {
     #[new]
-    fn new(path: PathBuf, limit: usize) -> PyResult<Self> {
+    #[pyo3(signature = (path, limit))]
+    fn new(path: PathBuf, limit: Option<usize>) -> PyResult<Self> {
         let file = File::create(&path).map_err(|error| source_io_error(error, Some(&path)))?;
         Ok(Self(Some(NdjsonWriter::new(
             BufWriter::with_capacity(TEXT_BUFFER_BYTES, file),

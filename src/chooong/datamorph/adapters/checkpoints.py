@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -18,7 +18,9 @@ from chooong.datamorph.adapters.parquet import (
     write_parquet,
 )
 from chooong.datamorph.adapters.resources import RunBudget
+from chooong.datamorph.adapters.text_io import open_ndjson_output
 from chooong.datamorph.core.config import ErrorFormat
+from chooong.datamorph.core.errors import DataMorphError
 from chooong.datamorph.core.reject import (
     ERROR_SCHEMA,
     BoundIssue,
@@ -36,7 +38,26 @@ class Diagnostics:
 
     def write(self, frame: pl.LazyFrame) -> None:
         if self.format is ErrorFormat.NDJSON:
-            frame.sink_ndjson(self.path, engine="streaming")
+            try:
+                with open_ndjson_output(self.path, None) as writer:
+                    frame.sink_batches(
+                        lambda batch: writer.write(batch.__arrow_c_stream__()),
+                        engine="streaming",
+                        lazy=False,
+                    )
+            except OSError as cause:
+                if isinstance(cause, DataMorphError):
+                    raise
+                # The previous Polars sink supplied a message-only OSError.
+                directory = isinstance(cause, IsADirectoryError)
+                if not directory:
+                    with suppress(OSError):
+                        directory = self.path.is_dir()
+                if directory:
+                    raise IsADirectoryError(
+                        f"expected a file path; '{self.path}' is a directory"
+                    ) from cause
+                raise type(cause)(str(cause)) from cause
         else:
             write_parquet(frame, self.path)
         self.path.chmod(0o600)
