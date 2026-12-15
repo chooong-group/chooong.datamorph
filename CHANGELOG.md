@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- Serialize CSV and NDJSON results in Rust with the existing file formats and
+  record limits. Decode more flat text records directly into Arrow batches,
+  including fixed-point and nanosecond values.
+
 ## 0.1.0
 
 ### Added

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Buffer, Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
 from decimal import Decimal
-from io import BufferedIOBase
 from itertools import count
 from pathlib import Path
-from typing import BinaryIO, Final, NoReturn, cast
+from typing import Final, NoReturn
 
 import polars as pl
 import polars.selectors as cs
@@ -33,7 +32,6 @@ from chooong.datamorph.core.diagnostics import DiagnosticPolicy
 from chooong.datamorph.core.errors import (
     DataMorphError,
     ErrorOperation,
-    OutputLimitError,
     ResourceLimitError,
     SchemaError,
     SourceErrorCode,
@@ -64,7 +62,7 @@ from chooong.datamorph.rust import (
     CsvOutputWriter,
     CsvRecordReader,
     FlatTextReader,
-    NdjsonOutputBudget,
+    NdjsonOutputWriter,
     NdjsonRecordReader,
     TextInvalidEncoding,
     TextRecordLimit,
@@ -572,35 +570,6 @@ def open_csv_output(path: Path, schema: pl.Schema, sink: CsvSink, limit: int) ->
     )
 
 
-class NdjsonOutput(BufferedIOBase):
-    """Check the encoder's actual UTF-8 bytes before forwarding them to staging."""
-
-    def __init__(self, file: BinaryIO, limit: int) -> None:
-        self.file = file
-        self.budget = NdjsonOutputBudget(limit)
-        self.failure: OutputLimitError | None = None
-
-    def writable(self) -> bool:
-        return True
-
-    def write(self, b: Buffer, /) -> int:
-        data = bytes(b)
-        failure = self.budget.validate(data)
-        if failure is not None:
-            record_index, message = failure
-            self.failure = OutputLimitError(message, record_index)
-            raise self.failure
-        return self.file.write(data)
-
-    def write_batch(self, values: pl.DataFrame) -> None:
-        try:
-            values.write_ndjson(cast(BinaryIO, self))
-        except OSError as cause:
-            if self.failure is not None and self.failure is not cause:
-                raise self.failure from cause
-            raise
-
-
 def write_text(
     frame: pl.LazyFrame,
     path: Path,
@@ -618,7 +587,8 @@ def write_text(
             csv_output = open_csv_output(path, schema, sink, limit)
             stack.callback(csv_output.close)
         else:
-            ndjson = NdjsonOutput(stack.enter_context(path.open("wb")), limit)
+            ndjson = NdjsonOutputWriter(path, limit)
+            stack.callback(ndjson.close)
         columns = tuple(schema.items())
 
         def write(batch: pl.DataFrame) -> None:
@@ -636,11 +606,13 @@ def write_text(
                         "value collides with the configured null marker"
                     )
             elif ndjson is not None:
-                ndjson.write_batch(values)
+                ndjson.write(values.__arrow_c_stream__())
             rows += batch.height
 
         # Consume streaming morsels without gathering them into fixed row-count batches.
         frame.sink_batches(write, engine="streaming", lazy=False)
         if csv_output is not None:
             csv_output.finish()
+        elif ndjson is not None:
+            ndjson.finish()
     return rows

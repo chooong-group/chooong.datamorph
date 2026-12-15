@@ -819,6 +819,16 @@ def test_ndjson_output_record_byte_limit(
     assert pl.read_parquet(result)["value"].to_list() == ["first", value]
 
 
+def test_ndjson_sink_preserves_float16_spelling_from_parquet(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.parquet", tmp_path / "output.ndjson"
+    pl.DataFrame({"half": pl.Series([1.25, -0.0, None], dtype=pl.Float16)}).write_parquet(source)
+    config = make_config(
+        {"format": "parquet", "path": source}, {"format": "ndjson", "path": output}
+    )
+    assert Pipeline(config).compile().run().output_rows == 3
+    assert output.read_bytes() == b'{"half":1.25}\n{"half":-0.0}\n{"half":null}\n'
+
+
 @pytest.mark.parametrize("reject", [False, True])
 def test_text_to_parquet_across_different_row_group_widths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject: bool

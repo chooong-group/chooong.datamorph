@@ -31,7 +31,7 @@ use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
 use crate::filesystem::{self, CommitMode};
 use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES};
-use crate::ndjson::{NdjsonError, NdjsonLines};
+use crate::ndjson::{NdjsonError, NdjsonLines, NdjsonWriteError, NdjsonWriter};
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
@@ -1060,13 +1060,7 @@ fn csv_write_error(py: Python<'_>, error: CsvWriteError) -> PyErr {
     match error {
         CsvWriteError::Io(error) => source_io_error(error, None),
         CsvWriteError::RecordLimit { record_index, .. } => {
-            let failure = PyModule::import(py, "chooong.datamorph.core.errors")
-                .and_then(|module| module.getattr("OutputLimitError"))
-                .and_then(|class| class.call1((error.to_string(), record_index)));
-            match failure {
-                Ok(value) => PyErr::from_value(value),
-                Err(error) => error,
-            }
+            output_limit_error(py, error.to_string(), record_index)
         }
         CsvWriteError::Unencodable { encoding, value } => {
             // The Python codec supplies the exact UnicodeEncodeError and its span.
@@ -1088,6 +1082,42 @@ fn csv_write_error(py: Python<'_>, error: CsvWriteError) -> PyErr {
         }
         _ => PyValueError::new_err(error.to_string()),
     }
+}
+
+fn output_limit_error(py: Python<'_>, message: String, record_index: Option<u64>) -> PyErr {
+    let failure = PyModule::import(py, "chooong.datamorph.core.errors")
+        .and_then(|module| module.getattr("OutputLimitError"))
+        .and_then(|class| class.call1((message, record_index)));
+    match failure {
+        Ok(value) => PyErr::from_value(value),
+        Err(error) => error,
+    }
+}
+
+fn arrow_batches(
+    capsule: &Bound<'_, PyCapsule>,
+) -> PyResult<impl Iterator<Item = PyResult<Box<dyn Array>>>> {
+    let pointer = capsule
+        .pointer_checked(Some(c"arrow_array_stream"))?
+        .cast::<ArrowArrayStream>();
+    // SAFETY: Polars provides an owned Arrow stream. Moving it leaves an empty
+    // stream for the capsule destructor and the reader releases the original.
+    let stream = unsafe { pointer.as_ptr().replace(ArrowArrayStream::empty()) };
+    // SAFETY: the source is the Arrow stream exported by the Polars DataFrame.
+    let mut reader = unsafe { ArrowArrayStreamReader::try_new(Box::new(stream)) }
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    Ok(std::iter::from_fn(move || {
+        // SAFETY: Polars yields Arrow arrays that match the stream's schema.
+        unsafe { reader.next() }
+            .map(|array| array.map_err(|error| PyValueError::new_err(error.to_string())))
+    }))
+}
+
+fn arrow_struct(array: &dyn Array) -> PyResult<&StructArray> {
+    array
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .ok_or_else(|| PyValueError::new_err("text output requires an Arrow struct batch"))
 }
 
 #[pyclass(module = "chooong.datamorph.rust", name = "CsvOutputWriter")]
@@ -1132,24 +1162,9 @@ impl PyCsvOutputWriter {
             .0
             .as_mut()
             .ok_or_else(|| PyValueError::new_err("CSV output writer is closed"))?;
-        let pointer = capsule
-            .pointer_checked(Some(c"arrow_array_stream"))?
-            .cast::<ArrowArrayStream>();
-        // SAFETY: Polars provides an owned Arrow stream. Moving it leaves an empty
-        // stream for the capsule destructor and the reader releases the original.
-        let stream = unsafe { pointer.as_ptr().replace(ArrowArrayStream::empty()) };
-        // SAFETY: the source is the Arrow stream exported by the Polars DataFrame.
-        let mut reader = unsafe { ArrowArrayStreamReader::try_new(Box::new(stream)) }
-            .map_err(|error| PyValueError::new_err(error.to_string()))?;
-        // SAFETY: Polars yields Arrow arrays that match the stream's schema.
-        while let Some(array) = unsafe { reader.next() } {
-            let array = array.map_err(|error| PyValueError::new_err(error.to_string()))?;
-            let batch = array
-                .as_any()
-                .downcast_ref::<StructArray>()
-                .ok_or_else(|| {
-                    PyValueError::new_err("CSV output requires an Arrow struct batch")
-                })?;
+        for array in arrow_batches(capsule)? {
+            let array = array?;
+            let batch = arrow_struct(array.as_ref())?;
             match py.detach(|| writer.write_batch(batch)) {
                 Ok(()) => (),
                 Err(CsvWriteError::NullCollision(column)) => return Ok(Some(column)),
@@ -1270,21 +1285,53 @@ impl NdjsonRecordReader {
     }
 }
 
-#[pyclass(module = "chooong.datamorph.rust")]
-struct NdjsonOutputBudget(crate::ndjson::NdjsonOutputBudget);
+#[pyclass(module = "chooong.datamorph.rust", name = "NdjsonOutputWriter")]
+struct PyNdjsonOutputWriter(Option<NdjsonWriter<BufWriter<File>>>);
 
 #[pymethods]
-impl NdjsonOutputBudget {
+impl PyNdjsonOutputWriter {
     #[new]
-    fn new(limit: usize) -> Self {
-        Self(crate::ndjson::NdjsonOutputBudget::new(limit))
+    fn new(path: PathBuf, limit: usize) -> PyResult<Self> {
+        let file = File::create(&path).map_err(|error| source_io_error(error, Some(&path)))?;
+        Ok(Self(Some(NdjsonWriter::new(
+            BufWriter::with_capacity(TEXT_BUFFER_BYTES, file),
+            limit,
+        ))))
     }
 
-    fn validate(&mut self, data: &[u8]) -> Option<(u64, String)> {
-        self.0
-            .validate(data)
-            .err()
-            .map(|error| (error.record_index, error.to_string()))
+    fn write(&mut self, capsule: &Bound<'_, PyCapsule>) -> PyResult<()> {
+        let py = capsule.py();
+        let writer = self
+            .0
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("NDJSON output writer is closed"))?;
+        for array in arrow_batches(capsule)? {
+            let array = array?;
+            let batch = arrow_struct(array.as_ref())?;
+            py.detach(|| writer.write_batch(batch))
+                .map_err(|error| match error {
+                    NdjsonWriteError::Io(error) => source_io_error(error, None),
+                    NdjsonWriteError::Limit(error) => {
+                        output_limit_error(py, error.to_string(), Some(error.record_index))
+                    }
+                    NdjsonWriteError::InvalidBatch => PyValueError::new_err(error.to_string()),
+                })?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, py: Python<'_>) -> PyResult<()> {
+        let writer = self
+            .0
+            .take()
+            .ok_or_else(|| PyValueError::new_err("NDJSON output writer is closed"))?;
+        py.detach(|| writer.finish())
+            .map_err(|error| source_io_error(error, None))?;
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
     }
 }
 
@@ -1446,7 +1493,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<CsvRecordReader>()?;
     module.add_class::<PyCsvOutputWriter>()?;
     module.add_class::<NdjsonRecordReader>()?;
-    module.add_class::<NdjsonOutputBudget>()?;
+    module.add_class::<PyNdjsonOutputWriter>()?;
     module.add(
         "TextInvalidEncoding",
         module.py().get_type::<TextInvalidEncoding>(),

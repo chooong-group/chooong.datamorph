@@ -23,6 +23,7 @@ memchr = "=2.8.4"
 polars-arrow = { version = "=0.55.1", default-features = false }
 polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"], optional = true }
 polars-ffi = { version = "=0.55.1", default-features = false, optional = true }
+polars-json = { version = "=0.55.1", default-features = false }
 polars-parquet-format = "=0.1.0"
 pyo3 = { version = "=0.30.1", features = ["abi3-py312"], optional = true }
 serde = "=1.0.230"

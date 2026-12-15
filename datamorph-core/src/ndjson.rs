@@ -1,7 +1,11 @@
 //! Bounded physical records for newline-delimited UTF-8 JSON.
 
 use std::fmt;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, Write};
+
+use polars_arrow::array::{Array, StructArray};
+use polars_arrow::datatypes::ArrowDataType;
+use polars_json::json::write::new_serializer;
 
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -105,46 +109,114 @@ impl fmt::Display for NdjsonOutputLimit {
 
 impl std::error::Error for NdjsonOutputLimit {}
 
-/// Check the encoder's actual bytes before writing a chunk to the staged sink.
-pub struct NdjsonOutputBudget {
+#[derive(Debug)]
+pub enum NdjsonWriteError {
+    Io(io::Error),
+    Limit(NdjsonOutputLimit),
+    InvalidBatch,
+}
+
+impl fmt::Display for NdjsonWriteError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => fmt::Display::fmt(error, formatter),
+            Self::Limit(error) => fmt::Display::fmt(error, formatter),
+            Self::InvalidBatch => {
+                formatter.write_str("NDJSON output requires a normalized Arrow struct batch")
+            }
+        }
+    }
+}
+
+impl std::error::Error for NdjsonWriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Limit(error) => Some(error),
+            Self::InvalidBatch => None,
+        }
+    }
+}
+
+impl From<io::Error> for NdjsonWriteError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Write normalized JSON values using the same encoder as Polars' NDJSON sink.
+pub struct NdjsonWriter<W> {
+    output: W,
     limit: usize,
-    bytes: usize,
     record_index: u64,
 }
 
-impl NdjsonOutputBudget {
-    pub fn new(limit: usize) -> Self {
+impl<W: Write> NdjsonWriter<W> {
+    pub fn new(output: W, limit: usize) -> Self {
         Self {
+            output,
             limit,
-            bytes: 0,
             record_index: 0,
         }
     }
 
-    pub fn validate(&mut self, data: &[u8]) -> Result<(), NdjsonOutputLimit> {
-        let mut bytes = self.bytes;
-        let mut record_index = self.record_index;
-        for line in data.split_inclusive(|byte| *byte == b'\n') {
-            if line.len() > self.limit - bytes {
-                return Err(NdjsonOutputLimit {
-                    record_index,
-                    limit: self.limit,
-                });
-            }
-            bytes += line.len();
-            if line.ends_with(b"\n") {
-                record_index += 1;
-                bytes = 0;
-            }
+    pub fn write_batch(&mut self, batch: &StructArray) -> Result<(), NdjsonWriteError> {
+        if batch.null_count() != 0 || !normalized_json(batch.dtype()) {
+            return Err(NdjsonWriteError::InvalidBatch);
         }
-        self.bytes = bytes;
-        self.record_index = record_index;
+        let mut records = new_serializer(batch, 0, batch.len());
+        while let Some(record) = records.next() {
+            if record.len() >= self.limit {
+                return Err(NdjsonWriteError::Limit(NdjsonOutputLimit {
+                    record_index: self.record_index,
+                    limit: self.limit,
+                }));
+            }
+            self.output.write_all(record)?;
+            self.output.write_all(b"\n")?;
+            self.record_index += 1;
+        }
         Ok(())
+    }
+
+    pub fn finish(mut self) -> io::Result<W> {
+        self.output.flush()?;
+        Ok(self.output)
+    }
+}
+
+fn normalized_json(dtype: &ArrowDataType) -> bool {
+    match dtype {
+        ArrowDataType::Struct(fields) => fields.iter().all(|field| normalized_json(&field.dtype)),
+        ArrowDataType::LargeList(field) | ArrowDataType::FixedSizeList(field, _) => {
+            normalized_json(&field.dtype)
+        }
+        ArrowDataType::Null
+        | ArrowDataType::Boolean
+        | ArrowDataType::Int8
+        | ArrowDataType::Int16
+        | ArrowDataType::Int32
+        | ArrowDataType::Int64
+        | ArrowDataType::Int128
+        | ArrowDataType::UInt8
+        | ArrowDataType::UInt16
+        | ArrowDataType::UInt32
+        | ArrowDataType::UInt64
+        | ArrowDataType::UInt128
+        | ArrowDataType::Float16
+        | ArrowDataType::Float32
+        | ArrowDataType::Float64
+        | ArrowDataType::Utf8View
+        | ArrowDataType::LargeUtf8 => true,
+        _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use polars_arrow::array::Utf8ViewArray;
+    use polars_arrow::datatypes::Field;
+
     use super::*;
 
     #[test]
@@ -164,15 +236,22 @@ mod tests {
     }
 
     #[test]
-    fn output_budget_counts_the_terminator_across_chunks() {
-        let mut budget = NdjsonOutputBudget::new(4);
-        budget.validate(b"{}\n[").unwrap();
-        let failure = NdjsonOutputLimit {
-            record_index: 1,
-            limit: 4,
+    fn output_budget_counts_serialized_bytes_and_tracks_the_record_across_batches() {
+        let dtype =
+            ArrowDataType::Struct(vec![Field::new("x".into(), ArrowDataType::Utf8View, true)]);
+        let batch = |value: &str| {
+            let column = Utf8ViewArray::from_slice([Some(value)]);
+            StructArray::new(dtype.clone(), 1, vec![Box::new(column)], None)
         };
-        assert_eq!(budget.validate(b"12]\n"), Err(failure));
-        budget.validate(b"1]\n").unwrap();
-        budget.validate(b"null").unwrap();
+        let mut writer = NdjsonWriter::new(Vec::new(), 11);
+        writer.write_batch(&batch("\n")).unwrap();
+        assert!(matches!(
+            writer.write_batch(&batch("雪")),
+            Err(NdjsonWriteError::Limit(NdjsonOutputLimit {
+                record_index: 1,
+                limit: 11
+            }))
+        ));
+        assert_eq!(writer.finish().unwrap(), b"{\"x\":\"\\n\"}\n");
     }
 }
