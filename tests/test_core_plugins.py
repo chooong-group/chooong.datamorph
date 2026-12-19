@@ -61,7 +61,7 @@ def column_step(plugin: str, params: dict[str, object]) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("params", "expected"), [({}, "STRASSE END"), ({"separator": "/"}, "/STRASSE/ END")]
+    ("params", "expected"), [({}, "STRASSE END"), ({"separator": "/"}, "/STRASSE/ END/")]
 )
 def test_text_plugins(tmp_path: Path, params: dict[str, object], expected: str) -> None:
     source = pl.DataFrame(
@@ -80,7 +80,7 @@ def test_text_plugins(tmp_path: Path, params: dict[str, object], expected: str) 
                 "id": "join",
                 "plugin": "core.text.concat",
                 "output": "joined",
-                "params": {"columns": ["*", "upper", "^tail$"], **params},
+                "params": {"columns": ["*", "upper", "^tail$", "*"], **params},
             },
         ],
     )
@@ -94,10 +94,10 @@ def test_text_plugins(tmp_path: Path, params: dict[str, object], expected: str) 
                 "joined",
                 [
                     expected,
-                    f"{separator}IIİ{separator}",
-                    f"{separator}E\u0301{separator}",
+                    f"{separator}IIİ{separator * 2}",
+                    f"{separator}E\u0301{separator * 2}",
                     None,
-                    separator * 2,
+                    separator * 3,
                 ],
             ),
         ),

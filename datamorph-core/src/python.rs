@@ -20,6 +20,7 @@ use pyo3::types::{PyBytes, PyCapsule, PyDict, PyInt, PyIterator, PyList, PyStrin
 
 use crate::calendar::{self, PersianYearError};
 use crate::cgroup::{self, CgroupError, Controller};
+use crate::column_concat::{self, ConcatColumns, ConcatError};
 use crate::column_split;
 use crate::config::{
     self, CsvDialect, CsvDialectError, PIPELINE_SCHEMA_VERSION, TextSchema, TextSchemaError,
@@ -296,6 +297,39 @@ fn bind_struct_field(fields: Vec<String>, name: String) -> Option<usize> {
 fn validate_split_fields(fields: Vec<String>) -> PyResult<()> {
     column_split::validate_split_fields(&fields)
         .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+#[pyfunction]
+fn validate_concat_columns(
+    py: Python<'_>,
+    schema: Vec<(String, Option<String>)>,
+    columns: Vec<String>,
+) -> PyResult<()> {
+    let fields = schema
+        .iter()
+        .map(|(name, dtype)| (name.as_str(), dtype.is_none()));
+    match ConcatColumns::bind(fields, columns) {
+        Ok(_) => Ok(()),
+        Err(ConcatError::MissingColumn(name)) => {
+            let quoted = PyString::new(py, &name).repr()?;
+            Err(PyValueError::new_err(format!(
+                "params.columns: missing input column {}",
+                quoted.to_str()?,
+            )))
+        }
+        Err(ConcatError::InvalidType(name)) => {
+            let dtype = schema
+                .iter()
+                .find_map(|(column, dtype)| (column == &name).then_some(dtype.as_deref()).flatten())
+                .expect("invalid type belongs to a schema field");
+            let quoted = PyString::new(py, &name).repr()?;
+            Err(PyValueError::new_err(format!(
+                "input column {} requires String, got {dtype}",
+                quoted.to_str()?,
+            )))
+        }
+        Err(error) => Err(PyValueError::new_err(error.to_string())),
+    }
 }
 
 #[pyclass(module = "chooong.datamorph.rust", name = "InternalNames")]
@@ -1538,6 +1572,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
     module.add("COLUMN_SELECT_ID", projection::SELECT_ID)?;
     module.add("COLUMN_RENAME_ID", projection::RENAME_ID)?;
+    module.add("TEXT_CONCAT_ID", column_concat::CONCAT_ID)?;
     module.add("COLUMN_SPLIT_ID", column_split::SPLIT_ID)?;
     module.add("MIN_SPLIT_FIELDS", column_split::MIN_FIELDS)?;
     module.add("MAX_SPLIT_FIELDS", column_split::MAX_FIELDS)?;
@@ -1579,6 +1614,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(bind_column_rename, module)?)?;
     module.add_function(wrap_pyfunction!(bind_struct_field, module)?)?;
     module.add_function(wrap_pyfunction!(validate_split_fields, module)?)?;
+    module.add_function(wrap_pyfunction!(validate_concat_columns, module)?)?;
     module.add_function(wrap_pyfunction!(validation_keys, module)?)?;
     module.add_function(wrap_pyfunction!(decode_validation_key, module)?)?;
     module.add_function(wrap_pyfunction!(plan_checkpoints, module)?)?;

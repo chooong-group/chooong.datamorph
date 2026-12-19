@@ -25,6 +25,7 @@ from chooong.datamorph.plugins.common import (
     check_pattern,
     expression_manifest,
 )
+from chooong.datamorph.rust import TEXT_CONCAT_ID, validate_concat_columns
 
 
 class ConcatParams(ColumnsParams):
@@ -42,11 +43,13 @@ def upper(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResult:
 def concat(
     inputs: Mapping[str, pl.Expr], params: ConcatParams, schema: pl.Schema
 ) -> ExpressionResult:
-    for name in params.columns:
-        if name not in schema:
-            raise PluginBindingError(f"params.columns: missing input column {name!r}")
-        if schema[name] != pl.String:
-            raise PluginBindingError(f"input column {name!r} requires String, got {schema[name]}")
+    try:
+        validate_concat_columns(
+            [(name, None if dtype == pl.String else str(dtype)) for name, dtype in schema.items()],
+            params.columns,
+        )
+    except ValueError as exc:
+        raise PluginBindingError(str(exc)) from None
     try:
         separator = string(params.separator)
     except ValueError as exc:
@@ -98,7 +101,7 @@ PLUGINS = (
         expression_manifest("core.text.upper", NoParams, input_dtypes=STRING_INPUT), upper
     ),
     SchemaExpressionPlugin(
-        expression_manifest("core.text.concat", ConcatParams, input_roles=()), concat
+        expression_manifest(TEXT_CONCAT_ID, ConcatParams, input_roles=()), concat
     ),
     ExpressionPlugin(
         expression_manifest("core.text.lower", NoParams, input_dtypes=STRING_INPUT), lower
