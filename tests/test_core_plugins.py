@@ -398,6 +398,33 @@ def test_abort_keeps_pending_required_mask_through_rename_and_select(tmp_path: P
     assert set(tmp_path.iterdir()) == {config.source.path, target}
 
 
+def test_required_after_normalize_rejects_only_nulls_and_exact_markers(tmp_path: Path) -> None:
+    pl.DataFrame({"value": ["N/A", "n/a", "N/A ", "", None]}).write_parquet(
+        tmp_path / "input.parquet"
+    )
+    config = make_config(
+        tmp_path,
+        [
+            value_step("core.null.normalize", {"values": ["N/A", "N/A"]}),
+            value_step("core.validate.required"),
+        ],
+        reject=True,
+    )
+    settings = config.model_dump(mode="json")
+    settings["error_handling"] = {
+        "action": "reject_row",
+        "sink": {"format": "ndjson", "path": str(tmp_path / "errors.ndjson")},
+    }
+    report = Pipeline(PipelineConfig.model_validate(settings)).compile().run()
+    assert pl.read_parquet(report.output_file)["value"].to_list() == ["n/a", "N/A ", ""]
+    assert report.error_counts_by_code == {"REQUIRED_VALUE_MISSING": 2}
+    assert report.error_file is not None
+    assert pl.read_ndjson(report.error_file).select("record_index", "message").rows() == [
+        (0, "Required value is null"),
+        (4, "Required value is null"),
+    ]
+
+
 def test_regional_decimal_validates_syntax_and_scale(tmp_path: Path) -> None:
     values = [
         " +000.000.001,2300 ",

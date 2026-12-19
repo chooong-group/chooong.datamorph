@@ -37,6 +37,7 @@ use crate::json_record::{self, JsonValue};
 use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES};
 use crate::mapping;
 use crate::ndjson::{NdjsonError, NdjsonLines, NdjsonWriteError, NdjsonWriter};
+use crate::nulls;
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
@@ -1582,6 +1583,13 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEXT_REPLACE_ID", REPLACE_ID)?;
     module.add("MAPPING_REPLACE_ID", mapping::MAPPING_REPLACE_ID)?;
     module.add("LOOKUP_ID", mapping::LOOKUP_ID)?;
+    module.add("NULL_NORMALIZE_ID", nulls::NULL_NORMALIZE_ID)?;
+    module.add("REQUIRED_ID", nulls::REQUIRED_ID)?;
+    module.add("REQUIRED_VALUE_MISSING", nulls::REQUIRED_VALUE_MISSING)?;
+    module.add(
+        "REQUIRED_VALUE_MISSING_MESSAGE",
+        nulls::REQUIRED_VALUE_MISSING_MESSAGE,
+    )?;
     module.add("LOOKUP_KEY_UNKNOWN", mapping::LOOKUP_KEY_UNKNOWN)?;
     module.add(
         "LOOKUP_KEY_UNKNOWN_MESSAGE",

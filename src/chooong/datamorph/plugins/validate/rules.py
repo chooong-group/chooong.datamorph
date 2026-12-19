@@ -24,6 +24,11 @@ from chooong.datamorph.plugins.common import (
     expression_manifest,
 )
 from chooong.datamorph.plugins.number.literals import DType, number
+from chooong.datamorph.rust import (
+    REQUIRED_ID,
+    REQUIRED_VALUE_MISSING,
+    REQUIRED_VALUE_MISSING_MESSAGE,
+)
 
 
 class RangeParams(Params):
@@ -43,8 +48,8 @@ def required(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResul
         source,
         source,
         source.is_null(),
-        IssueCode.REQUIRED_VALUE_MISSING,
-        "Required value is null",
+        REQUIRED_VALUE_MISSING,
+        REQUIRED_VALUE_MISSING_MESSAGE,
     )
 
 
@@ -145,16 +150,13 @@ def compare(
 
 
 class IssueCode(StrEnum):
-    REQUIRED_VALUE_MISSING = "REQUIRED_VALUE_MISSING"
     VALUE_OUT_OF_RANGE = "VALUE_OUT_OF_RANGE"
     REGEX_MISMATCH = "REGEX_MISMATCH"
     COMPARISON_FAILED = "COMPARISON_FAILED"
 
 
 PLUGINS = (
-    ExpressionPlugin(
-        expression_manifest("core.validate.required", NoParams, emits_issues=True), required
-    ),
+    ExpressionPlugin(expression_manifest(REQUIRED_ID, NoParams, emits_issues=True), required),
     SchemaExpressionPlugin(
         expression_manifest("core.validate.range", RangeParams, emits_issues=True), range
     ),

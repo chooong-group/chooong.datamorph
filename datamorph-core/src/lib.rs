@@ -17,6 +17,7 @@ pub mod json_record;
 pub mod json_structure;
 pub mod mapping;
 pub mod ndjson;
+pub mod nulls;
 pub mod numeric_text;
 pub mod parquet;
 #[cfg(unix)]
