@@ -35,6 +35,7 @@ use crate::filesystem::{self, CommitMode};
 use crate::issue_masks::MaskCounts;
 use crate::json_record::{self, JsonValue};
 use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES};
+use crate::mapping;
 use crate::ndjson::{NdjsonError, NdjsonLines, NdjsonWriteError, NdjsonWriter};
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
@@ -1579,6 +1580,13 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEXT_LOWER_ID", TextTransform::Lower.plugin_id())?;
     module.add("TEXT_NORMALIZE_ID", NORMALIZE_ID)?;
     module.add("TEXT_REPLACE_ID", REPLACE_ID)?;
+    module.add("MAPPING_REPLACE_ID", mapping::MAPPING_REPLACE_ID)?;
+    module.add("LOOKUP_ID", mapping::LOOKUP_ID)?;
+    module.add("LOOKUP_KEY_UNKNOWN", mapping::LOOKUP_KEY_UNKNOWN)?;
+    module.add(
+        "LOOKUP_KEY_UNKNOWN_MESSAGE",
+        mapping::LOOKUP_KEY_UNKNOWN_MESSAGE,
+    )?;
     module.add("COLUMN_SPLIT_ID", column_split::SPLIT_ID)?;
     module.add("MIN_SPLIT_FIELDS", column_split::MIN_FIELDS)?;
     module.add("MAX_SPLIT_FIELDS", column_split::MAX_FIELDS)?;

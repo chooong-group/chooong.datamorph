@@ -1,7 +1,6 @@
 """Exact replacement and versioned reference lookup."""
 
 from collections.abc import Mapping
-from enum import StrEnum
 from typing import Annotated
 
 import polars as pl
@@ -19,6 +18,12 @@ from chooong.datamorph.plugins.common import (
     Params,
     checked,
     expression_manifest,
+)
+from chooong.datamorph.rust import (
+    LOOKUP_ID,
+    LOOKUP_KEY_UNKNOWN,
+    LOOKUP_KEY_UNKNOWN_MESSAGE,
+    MAPPING_REPLACE_ID,
 )
 
 
@@ -48,24 +53,18 @@ def lookup(inputs: Mapping[str, pl.Expr], params: LookupParams) -> ExpressionRes
         source,
         value,
         source.is_not_null() & value.is_null(),
-        IssueCode.LOOKUP_KEY_UNKNOWN,
-        "Key is absent from the configured reference data",
+        LOOKUP_KEY_UNKNOWN,
+        LOOKUP_KEY_UNKNOWN_MESSAGE,
     )
-
-
-class IssueCode(StrEnum):
-    LOOKUP_KEY_UNKNOWN = "LOOKUP_KEY_UNKNOWN"
 
 
 PLUGINS = (
     ExpressionPlugin(
-        expression_manifest("core.mapping.replace", MappingParams, input_dtypes=STRING_INPUT),
+        expression_manifest(MAPPING_REPLACE_ID, MappingParams, input_dtypes=STRING_INPUT),
         replace_mapping,
     ),
     ExpressionPlugin(
-        expression_manifest(
-            "core.lookup", LookupParams, input_dtypes=STRING_INPUT, emits_issues=True
-        ),
+        expression_manifest(LOOKUP_ID, LookupParams, input_dtypes=STRING_INPUT, emits_issues=True),
         lookup,
     ),
 )

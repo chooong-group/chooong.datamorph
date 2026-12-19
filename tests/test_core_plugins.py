@@ -588,7 +588,7 @@ def test_timezone_localize_dst_policies_preserve_nanoseconds(
 
 
 def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -> None:
-    pl.DataFrame({"value": ["A-01", "xyz", "N/A", "B-00", None]}).write_parquet(
+    pl.DataFrame({"value": ["A-01", "xyz", "N/A", "B-00", "C-00", None]}).write_parquet(
         tmp_path / "input.parquet"
     )
     config = make_config(
@@ -597,7 +597,9 @@ def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -
             value_step("core.null.normalize", {"values": ["N/A"]}),
             value_step("core.validate.regex", {"pattern": r"\A[A-Z]-[0-9]{2}\z"}),
             value_step(
-                "core.lookup", {"version": "2026-12", "mapping": {"A-01": "4711"}}, output="sku"
+                "core.lookup",
+                {"version": "2026-12", "mapping": {"A-01": "4711", "C-00": ""}},
+                output="sku",
             ),
         ],
         reject=True,
@@ -608,13 +610,14 @@ def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -
         "sink": {"format": "ndjson", "path": str(tmp_path / "errors.ndjson")},
     }
     report = Pipeline(PipelineConfig.model_validate(settings)).compile().run()
-    assert pl.read_parquet(report.output_file)["sku"].to_list() == ["4711", None, None]
+    assert pl.read_parquet(report.output_file)["sku"].to_list() == ["4711", None, "", None]
     assert report.rejected_rows == report.error_count == 2
     events = pl.read_ndjson(tmp_path / "errors.ndjson")
     assert events.select("record_index", "code", "field").rows() == [
         (1, "REGEX_MISMATCH", "value"),
         (3, "LOOKUP_KEY_UNKNOWN", "value"),
     ]
+    assert events["message"][1] == "Key is absent from the configured reference data"
 
 
 @pytest.mark.parametrize(
