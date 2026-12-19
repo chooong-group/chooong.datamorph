@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from itertools import count
 from pathlib import Path
+from sys import maxsize
 from typing import Final, NoReturn
 
 import polars as pl
@@ -66,6 +67,7 @@ from chooong.datamorph.rust import (
     NdjsonRecordReader,
     TextInvalidEncoding,
     TextRecordLimit,
+    try_decode_json_record,
 )
 
 MISSING = object()
@@ -151,11 +153,14 @@ class JsonRecords:
             json.JSONDecoder(
                 object_pairs_hook=json_object, parse_constant=invalid_constant, parse_float=Decimal
             ),
-            budget.max_json_depth or MAX_JSON_DEPTH,
-            budget.max_json_nodes or MAX_JSON_NODES,
+            min(budget.max_json_depth or MAX_JSON_DEPTH, maxsize),
+            min(budget.max_json_nodes or MAX_JSON_NODES, maxsize),
         )
 
     def decode(self, data: str) -> object:
+        native = try_decode_json_record(data, self.depth, self.nodes, Decimal)
+        if native is not None:
+            return native
         value: object = self.decoder.decode(data)
         # A flat object has one root node and one scalar node per key.
         if (

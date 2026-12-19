@@ -11,7 +11,6 @@ use std::io::{self, BufReader, Seek, SeekFrom};
 use std::path::Path;
 use std::str::{self, FromStr};
 
-use memchr::memchr2;
 use polars_arrow::array::{
     Array, BinaryViewArray, BooleanArray, MutableBinaryViewArray, MutableBooleanArray,
     MutablePrimitiveArray, NullArray, PrimitiveArray, StructArray, Utf8ViewArray,
@@ -21,6 +20,7 @@ use polars_arrow::datatypes::{ArrowDataType, Field, TimeUnit as ArrowTimeUnit};
 use crate::config::{CsvDialect, TextSchema};
 use crate::csv::{CsvEncoding, CsvError, CsvReader, CsvRecord};
 use crate::dtypes::{Dtype, Scalar, TimeUnit};
+use crate::json_record::{json_space, json_string};
 use crate::ndjson::read_bounded_line;
 use crate::numeric_text::{FixedPoint, NumberSyntax, finite_float, integer_form, narrow_float};
 use crate::parquet::ROW_GROUP_ROWS;
@@ -416,10 +416,6 @@ fn csv_field(field: &str) -> Option<&str> {
     (!field.contains('"')).then_some(field)
 }
 
-fn json_space(data: &str) -> &str {
-    data.trim_start_matches([' ', '\t', '\n', '\r'])
-}
-
 fn end_json_object(rest: &str) -> Option<()> {
     let tail = json_space(rest).strip_prefix('}')?;
     json_space(tail).is_empty().then_some(())
@@ -447,20 +443,6 @@ fn reordered_json<'a>(
         rest = tail;
     }
     end_json_object(rest)
-}
-
-fn json_string(data: &str) -> Option<(Cow<'_, str>, &str)> {
-    let body = data.strip_prefix('"')?;
-    let index = memchr2(b'"', b'\\', body.as_bytes())?;
-    let (value, tail) = body.split_at(index);
-    if let Some(tail) = tail.strip_prefix('"') {
-        return (!value.bytes().any(|byte| byte < 0x20)).then_some((Cow::Borrowed(value), tail));
-    }
-    // Let serde decode escapes and surrogate pairs. A surrogate without its
-    // pair needs the general-purpose reader to preserve Python's field error.
-    let mut stream = serde_json::Deserializer::from_str(data).into_iter::<String>();
-    let value = stream.next()?.ok()?;
-    Some((Cow::Owned(value), &data[stream.byte_offset()..]))
 }
 
 fn json_member_value<'a>(data: &'a str, kind: &ColumnType) -> Option<(Value<'a>, &'a str)> {

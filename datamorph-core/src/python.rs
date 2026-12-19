@@ -31,6 +31,7 @@ use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
 use crate::filesystem::{self, CommitMode};
 use crate::issue_masks::MaskCounts;
+use crate::json_record::{self, JsonValue};
 use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES};
 use crate::ndjson::{NdjsonError, NdjsonLines, NdjsonWriteError, NdjsonWriter};
 use crate::numeric_text::{
@@ -132,6 +133,55 @@ fn json_structure_fits(
         }
     }
     Ok(true)
+}
+
+#[pyfunction]
+fn try_decode_json_record<'py>(
+    py: Python<'py>,
+    data: &str,
+    max_depth: usize,
+    max_nodes: usize,
+    decimal: &Bound<'py, PyAny>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    // Keep the Python decoder's error precedence, wording and lone-surrogate
+    // behavior on records the native decoder cannot represent or admit.
+    let Ok(value) = json_record::decode(data, max_depth, max_nodes) else {
+        return Ok(None);
+    };
+    json_to_python(py, value, decimal).map(Some)
+}
+
+fn json_to_python<'py>(
+    py: Python<'py>,
+    value: JsonValue<'_>,
+    decimal: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match value {
+        JsonValue::Null => Ok(py.None().into_bound(py)),
+        JsonValue::Boolean(value) => Ok(value.into_pyobject(py)?.to_owned().into_any()),
+        JsonValue::String(value) => Ok(PyString::new(py, &value).into_any()),
+        JsonValue::Number(number) if number.integer => {
+            if let Ok(value) = number.text.parse::<i64>() {
+                return Ok(value.into_pyobject(py)?.into_any());
+            }
+            py.get_type::<PyInt>().call1((number.text,))
+        }
+        JsonValue::Number(number) => decimal.call1((number.text,)),
+        JsonValue::Array(items) => {
+            let values = PyList::empty(py);
+            for item in items {
+                values.append(json_to_python(py, item, decimal)?)?;
+            }
+            Ok(values.into_any())
+        }
+        JsonValue::Object(members) => {
+            let values = PyDict::new(py);
+            for (key, item) in members {
+                values.set_item(key.as_ref(), json_to_python(py, item, decimal)?)?;
+            }
+            Ok(values.into_any())
+        }
+    }
 }
 
 #[pyfunction]
@@ -1503,6 +1553,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(needs_spreadsheet_escape, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
     module.add_function(wrap_pyfunction!(json_structure_fits, module)?)?;
+    module.add_function(wrap_pyfunction!(try_decode_json_record, module)?)?;
     module.add_function(wrap_pyfunction!(validate_local_path, module)?)?;
     module.add_function(wrap_pyfunction!(validate_artifact_name, module)?)?;
     module.add_function(wrap_pyfunction!(first_duplicate_step_id, module)?)?;

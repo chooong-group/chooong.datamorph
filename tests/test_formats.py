@@ -1095,6 +1095,33 @@ def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_pa
         assert actual.equals(table)
 
 
+@pytest.mark.parametrize("source_format", TEXT)
+def test_nested_json_preserves_numbers_and_escaped_keys(tmp_path: Path, source_format: str) -> None:
+    source, output = tmp_path / "input", tmp_path / "output.parquet"
+    maximum = 2**128 - 1
+    value = rf'{{"ratio":5e-324,"\u0069d":{maximum},"flag":true}}'
+    if source_format == "csv":
+        with source.open("w", encoding="utf-8", newline="") as stream:
+            csv.writer(stream).writerows([["value"], [value]])
+    else:
+        source.write_text(f'{{"value":{value}}}\n', encoding="utf-8")
+    config = make_config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": output_schema(
+                ("value",), ('Struct({"id":"UInt128","ratio":"Float64","flag":"Boolean"})',)
+            ),
+            **({"nested": "json"} if source_format == "csv" else {}),
+        },
+        {"format": "parquet", "path": output, "wide_integers": "string"},
+    )
+    assert Pipeline(config).compile().run().output_rows == 1
+    assert pl.read_parquet(output).rows() == [
+        ({"id": str(maximum), "ratio": float.fromhex("0x1p-1074"), "flag": True},)
+    ]
+
+
 def test_ndjson_preserves_nanosecond_timestamp_range(tmp_path: Path) -> None:
     source = tmp_path / "input.ndjson"
     source.write_text(
