@@ -28,6 +28,8 @@ from chooong.datamorph.plugins.common import (
 from chooong.datamorph.rust import (
     TEXT_CONCAT_ID,
     TEXT_LOWER_ID,
+    TEXT_NORMALIZE_ID,
+    TEXT_REPLACE_ID,
     TEXT_STRIP_ID,
     TEXT_UPPER_ID,
     validate_concat_columns,
@@ -113,10 +115,10 @@ PLUGINS = (
         expression_manifest(TEXT_LOWER_ID, NoParams, input_dtypes=STRING_INPUT), lower
     ),
     ExpressionPlugin(
-        expression_manifest("core.text.normalize", NormalizeParams, input_dtypes=STRING_INPUT),
+        expression_manifest(TEXT_NORMALIZE_ID, NormalizeParams, input_dtypes=STRING_INPUT),
         normalize,
     ),
     ExpressionPlugin(
-        expression_manifest("core.text.replace", ReplaceParams, input_dtypes=STRING_INPUT), replace
+        expression_manifest(TEXT_REPLACE_ID, ReplaceParams, input_dtypes=STRING_INPUT), replace
     ),
 )

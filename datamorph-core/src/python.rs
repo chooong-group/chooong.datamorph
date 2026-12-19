@@ -58,7 +58,7 @@ use crate::text::{
     self, ColumnType, FlatTextError, Format, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES,
     TEXT_BUFFER_BYTES,
 };
-use crate::text_transform::TextTransform;
+use crate::text_transform::{NORMALIZE_ID, REPLACE_ID, TextTransform};
 #[cfg(unix)]
 use crate::workspace;
 
@@ -1577,6 +1577,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEXT_STRIP_ID", TextTransform::Strip.plugin_id())?;
     module.add("TEXT_UPPER_ID", TextTransform::Upper.plugin_id())?;
     module.add("TEXT_LOWER_ID", TextTransform::Lower.plugin_id())?;
+    module.add("TEXT_NORMALIZE_ID", NORMALIZE_ID)?;
+    module.add("TEXT_REPLACE_ID", REPLACE_ID)?;
     module.add("COLUMN_SPLIT_ID", column_split::SPLIT_ID)?;
     module.add("MIN_SPLIT_FIELDS", column_split::MIN_FIELDS)?;
     module.add("MAX_SPLIT_FIELDS", column_split::MAX_FIELDS)?;
