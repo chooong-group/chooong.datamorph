@@ -11,8 +11,14 @@ import pytest
 
 
 def cli(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    binary = os.environ.get("DATAMORPH_TEST_CLI")
+    command = (
+        [str(Path(binary).resolve(strict=True))]
+        if binary
+        else [sys.executable, "-I", "-m", "chooong.datamorph"]
+    )
     return subprocess.run(
-        [sys.executable, "-I", "-m", "chooong.datamorph", *args],
+        [*command, *args],
         cwd=path,
         capture_output=True,
         text=True,
@@ -137,6 +143,28 @@ def test_configuration_errors_do_not_echo_input_values(orders: Path) -> None:
     missing = cli(orders.parent, "run", "missing.json")
     assert missing.returncode == 2
     assert json.loads(missing.stderr)["error"]["code"] == "FILE_NOT_FOUND"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX named pipes")
+def test_cli_rejects_configuration_fifo_without_waiting_for_a_writer(tmp_path: Path) -> None:
+    config = tmp_path / "pipeline.json"
+    os.mkfifo(config)
+    result = cli(tmp_path, "validate", config.name)
+    assert result.returncode == 2
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "CONFIGURATION_ERROR"
+    assert error["message"] == "the configuration or command could not be used"
+
+
+def test_cli_rejects_an_oversized_key_before_loading_plugins(tmp_path: Path) -> None:
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 4097)
+    result = cli(
+        tmp_path, "plugins", "inspect", "core.cast", "--pseudonymization-key-file", key.name
+    )
+    assert result.returncode == 2
+    assert json.loads(result.stderr)["error"]["code"] == "RESOURCE_LIMIT"
+    assert "xxxxx" not in result.stderr
 
 
 @pytest.mark.parametrize(

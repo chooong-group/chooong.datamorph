@@ -46,8 +46,9 @@ an `ExecutionReport` with row counts and output paths. The
 To use generic EDIFACT pipeline steps offline, supply a local UNECE directory
 to the registry. See the [EDIFACT setup](integrations/tax-geo-industry/README.md#edifact-pipeline-steps).
 
-The core defines typed configuration and plugin contracts. The pipeline
-connects them to local file and process adapters.
+The Python API compiles and runs the pipeline with Polars. The Rust module
+handles CSV and NDJSON result encoding, parts of text decoding, resource
+checks and local file publication.
 [Plugin authoring](docs/plugins.md) covers registration, third-party approval
 and execution backends. [Contributing](CONTRIBUTING.md) covers the checkout,
 build tools and checks. [Benchmarks](docs/benchmarks.md) cover throughput and

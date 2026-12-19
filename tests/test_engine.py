@@ -20,6 +20,7 @@ from chooong.datamorph import (
     PipelineAbort,
     PipelineConfig,
 )
+from chooong.datamorph.adapters import filesystem
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
     ExpressionPlugin,
@@ -33,6 +34,7 @@ from chooong.datamorph.plugins import (
     Step,
     StepValidationError,
 )
+from chooong.datamorph.rust import commit_staged_file
 
 
 def config(
@@ -80,7 +82,7 @@ def test_json_pipeline_preserves_order_values_and_names(tmp_path: Path, output: 
     explanation = plan.explain()
     assert all(text in explanation for text in ("scan", "trim", "parse", "streaming", "sink"))
     assert "abort on issue" in explanation
-    assert "checkpoint" not in explanation
+    assert "checkpoint" not in explanation.replace(str(tmp_path), "")
     assert set(tmp_path.iterdir()) == {source}
 
     report = plan.run()
@@ -247,21 +249,19 @@ def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str) -> Non
 
 
 def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import os
-
     sources = [tmp_path / f"source_{value}.parquet" for value in (1, 2)]
     sink = tmp_path / "output.parquet"
     for value, source in enumerate(sources, start=1):
         pl.DataFrame({"menge": [str(value)]}).write_parquet(source)
     plans = [Pipeline(config(source, sink)).compile() for source in sources]
     ready = Barrier(2)
-    original_link = os.link
 
-    def link(source: Path, target: Path) -> None:
+    def commit(source: Path, target: Path, replace: bool) -> None:
         ready.wait(timeout=10)
-        original_link(source, target)
+        assert not replace
+        commit_staged_file(source, target, replace)
 
-    monkeypatch.setattr(os, "link", link)
+    monkeypatch.setattr(filesystem, "commit_staged_file", commit)
     with ThreadPoolExecutor(2) as pool:
         results = [pool.submit(plan.run) for plan in plans]
         winners = [index for index, result in enumerate(results) if result.exception() is None]

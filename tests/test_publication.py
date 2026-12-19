@@ -23,9 +23,11 @@ from chooong.datamorph import (
     recover_publication,
 )
 from chooong.datamorph import pipeline as engine
+from chooong.datamorph.adapters import filesystem
 from chooong.datamorph.adapters.checkpoints import Diagnostics
 from chooong.datamorph.adapters.generation import sync_directory
 from chooong.datamorph.adapters.resources import RunBudget
+from chooong.datamorph.rust import commit_staged_file
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
 
@@ -131,14 +133,13 @@ def test_directory_sync_error_after_commit_preserves_visible_generation(
 
 
 def interrupted_publish(parent: Path) -> None:
-    original = Path.replace
-
-    def interrupt(staged: Path, target: Path) -> Path:
+    def interrupt(staged: Path, target: Path, replace: bool) -> None:
         if target == parent / "latest.json":
+            assert replace
             os.kill(os.getpid(), signal.SIGKILL)
-        return original(staged, target)
+        commit_staged_file(staged, target, replace)
 
-    with patch.object(Path, "replace", interrupt):
+    with patch.object(filesystem, "commit_staged_file", interrupt):
         compile_plan(parent, overwrite=True).run()
 
 

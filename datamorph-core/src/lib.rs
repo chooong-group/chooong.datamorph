@@ -1,36 +1,41 @@
-//! Native module for the DataMorph package.
+//! Native DataMorph components and optional CPython bindings.
 
-use icu_calendar::Date;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
-use pyo3::prelude::*;
+pub mod calendar;
+pub mod cgroup;
+pub mod column_concat;
+pub mod column_split;
+pub mod config;
+pub mod config_file;
+pub mod csv;
+pub mod csv_output;
+pub mod diagnostics;
+pub mod dtypes;
+pub mod file_digest;
+pub mod filesystem;
+pub mod issue_masks;
+pub mod json_record;
+pub mod json_structure;
+pub mod ndjson;
+pub mod numeric_text;
+pub mod parquet;
+#[cfg(unix)]
+pub mod path_policy;
+pub mod planning;
+pub mod plugin_contract;
+pub mod projection;
+#[cfg(unix)]
+pub mod publication;
+pub mod reference;
+pub mod registry;
+pub mod run_budget;
+pub mod scalar_text;
+pub mod temporal;
+pub mod text;
+pub mod text_transform;
+#[cfg(unix)]
+pub mod workspace;
 
+#[cfg(feature = "python")]
 mod expression;
-mod parquet;
-mod text;
-
-/// Return Persian New Year boundaries as Polars Date physical values.
-#[pyfunction]
-fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
-    if first_year == 0 || first_year > last_year || last_year > 9_377 {
-        return Err(PyValueError::new_err("invalid Persian year range"));
-    }
-    let epoch = Date::try_new_gregorian(1970, 1, 1)
-        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?
-        .to_rata_die();
-    // Include the start of the following year to bound the final supported year.
-    (i32::from(first_year)..=i32::from(last_year) + 1)
-        .map(|year| {
-            let day = Date::try_new_persian(year, 1, 1)
-                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-            i32::try_from(day.to_rata_die() - epoch)
-                .map_err(|error| PyRuntimeError::new_err(error.to_string()))
-        })
-        .collect()
-}
-
-#[pymodule]
-fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
-    module.add_class::<parquet::ParquetParts>()?;
-    module.add_class::<text::FlatTextReader>()
-}
+#[cfg(feature = "python")]
+mod python;

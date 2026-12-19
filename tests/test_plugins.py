@@ -1,5 +1,6 @@
 """Public contract tests using real Polars plans and entry point loading."""
 
+import gc
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -10,6 +11,7 @@ from pathlib import Path
 from sys import modules
 from types import ModuleType
 from typing import cast
+from weakref import ReferenceType, ref
 
 import polars as pl
 import pytest
@@ -294,6 +296,36 @@ def test_missing_apply_and_duplicate_internal_id() -> None:
         PluginRegistry([QUANTITY, QUANTITY])
 
 
+def test_registry_resolves_unicode_id_and_preserves_registration_order() -> None:
+    plugin_id = "example.数量"
+    plugin = replace(QUANTITY, manifest=replace(QUANTITY.manifest, name=plugin_id))
+    registry = PluginRegistry([plugin, PROJECTION])
+    assert tuple(registry.registered_plugins) == (plugin_id, PROJECTION.manifest.name)
+    assert registry.registered_plugins[plugin_id] is plugin
+    assert registry.manifest(plugin_id) is plugin.manifest
+    step = Step.model_validate_json(STEP_JSON.replace(QUANTITY_ID, plugin_id))
+    assert registry.resolve(step).manifest is plugin.manifest
+
+
+def test_registry_releases_python_plugin_reference_cycles() -> None:
+    class Callback:
+        registry: PluginRegistry
+
+        def __call__(
+            self, inputs: Mapping[str, pl.Expr], params: QuantityParams
+        ) -> ExpressionResult:
+            return build_quantity(inputs, params)
+
+    def create_cycle() -> ReferenceType[Callback]:
+        callback = Callback()
+        callback.registry = PluginRegistry([replace(QUANTITY, build=callback)])
+        return ref(callback)
+
+    reference = create_cycle()
+    gc.collect()
+    assert reference() is None
+
+
 def test_technical_error_preserves_cause() -> None:
     cause = RuntimeError("could not construct expression")
 
@@ -374,14 +406,21 @@ TRUST = {"datamorph-test": "1.0"}
 
 
 class FixtureDistribution(Distribution):
-    def __init__(self, definition: str, package: str, version: str) -> None:
+    def __init__(self, definition: str, package: str, version: str | None) -> None:
         self.definition = definition
         self.package = package
         self.release = version
 
+    @property
+    def version(self) -> str:
+        if self.release is None:
+            raise KeyError("Version")
+        return self.release
+
     def read_text(self, filename: str) -> str | None:
         if filename == "METADATA":
-            return f"Name: {self.package}\nVersion: {self.release}\n"
+            version = "" if self.release is None else f"Version: {self.release}\n"
+            return f"Name: {self.package}\n{version}"
         if filename == "entry_points.txt":
             return self.definition
         return None
@@ -395,7 +434,7 @@ def entry(
     target: str = "datamorph_fixture_plugin:plugin",
     *,
     package: str = "datamorph-test",
-    version: str = "1.0",
+    version: str | None = "1.0",
 ) -> EntryPoint:
     dist = FixtureDistribution(f"[{ENTRY_POINT_GROUP}]\n{name} = {target}\n", package, version)
     return dist.entry_points[name]
@@ -437,13 +476,36 @@ def test_matching_entry_id_is_insufficient_for_in_process_execution(
     with pytest.raises(PluginRegistrationError, match="version"):
         PluginRegistry(allowed_external_ids={QUANTITY_ID}, trusted_distributions=TRUST)
     assert not calls
-    entries[-1] = entry(QUANTITY_ID)
+    entries[-1] = entry(QUANTITY_ID, package="DataMorph._Test")
     registry = PluginRegistry(allowed_external_ids={QUANTITY_ID}, trusted_distributions=TRUST)
     assert registry.manifest(QUANTITY_ID).api_version == PLUGIN_API_VERSION
     origin = registry.distribution(QUANTITY_ID)
     assert origin is not None
     assert (origin.name, origin.version) == ("datamorph-test", "1.0")
     assert calls == [QUANTITY_ID]
+
+
+def test_colliding_package_pins_fail_before_loading_a_plugin(
+    entry_points_fixture: tuple[list[EntryPoint], list[str]],
+) -> None:
+    entries, calls = entry_points_fixture
+    entries.append(entry(QUANTITY_ID))
+    with pytest.raises(PluginRegistrationError, match="distinct distributions"):
+        PluginRegistry(
+            allowed_external_ids={QUANTITY_ID},
+            trusted_distributions={"datamorph_test": "1.0", "DataMorph-Test": "2.0"},
+        )
+    assert not calls
+
+
+def test_missing_installed_version_rejects_plugin_before_loading(
+    entry_points_fixture: tuple[list[EntryPoint], list[str]],
+) -> None:
+    entries, calls = entry_points_fixture
+    entries.append(entry(QUANTITY_ID, version=None))
+    with pytest.raises(PluginRegistrationError, match="installed version"):
+        PluginRegistry(allowed_external_ids={QUANTITY_ID}, trusted_distributions=TRUST)
+    assert not calls
 
 
 def test_pipeline_combines_core_and_approved_plugin(

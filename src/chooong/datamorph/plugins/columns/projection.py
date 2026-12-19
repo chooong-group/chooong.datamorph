@@ -1,6 +1,6 @@
 """Core projections with a fixed, row-preserving execution path."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Annotated
@@ -21,6 +21,12 @@ from chooong.datamorph.core.plugin_api import (
     step_label,
 )
 from chooong.datamorph.plugins.common import ColumnsParams, Params, expression_manifest
+from chooong.datamorph.rust import (
+    COLUMN_RENAME_ID,
+    COLUMN_SELECT_ID,
+    bind_column_rename,
+    bind_column_select,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,12 +38,6 @@ class Column:
         return cs.by_name(self.source).as_expr().alias(self.target)
 
 
-def check_sources(names: Iterable[str], schema: pl.Schema) -> None:
-    missing = [name for name in names if name not in schema]
-    if missing:
-        raise PluginBindingError(f"missing column(s) {missing}")
-
-
 @dataclass(frozen=True, slots=True)
 class Select:
     columns: tuple[str, ...]
@@ -47,10 +47,11 @@ class Select:
         return self.columns
 
     def bind(self, schema: pl.Schema) -> tuple[Column, ...]:
-        if len(set(self.columns)) != len(self.columns):
-            raise PluginBindingError("params.columns contains duplicate names")
-        check_sources(self.columns, schema)
-        return tuple(Column(name, name) for name in self.columns)
+        try:
+            columns = bind_column_select(list(schema), list(self.columns))
+        except ValueError as exc:
+            raise PluginBindingError(str(exc)) from None
+        return tuple(Column(source, target) for source, target in columns)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,13 +63,11 @@ class Rename:
         return tuple(self.mapping.values())
 
     def bind(self, schema: pl.Schema) -> tuple[Column, ...]:
-        check_sources(self.mapping, schema)
-        targets = set(self.targets)
-        if len(targets) != len(self.mapping):
-            raise PluginBindingError("params.mapping contains duplicate targets")
-        if collisions := sorted(targets.intersection(schema).difference(self.mapping)):
-            raise PluginBindingError(f"rename targets collide with untouched columns {collisions}")
-        return tuple(Column(name, self.mapping.get(name, name)) for name in schema)
+        try:
+            columns = bind_column_rename(list(schema), list(self.mapping.items()))
+        except ValueError as exc:
+            raise PluginBindingError(str(exc)) from None
+        return tuple(Column(source, target) for source, target in columns)
 
 
 type ColumnOperation = Select | Rename
@@ -115,13 +114,13 @@ def rename(params: RenameParams) -> Rename:
 PLUGINS = (
     ColumnPlugin(
         expression_manifest(
-            "core.columns.select", ColumnsParams, kind=PluginKind.PIPELINE, input_roles=()
+            COLUMN_SELECT_ID, ColumnsParams, kind=PluginKind.PIPELINE, input_roles=()
         ),
         select,
     ),
     ColumnPlugin(
         expression_manifest(
-            "core.columns.rename", RenameParams, kind=PluginKind.PIPELINE, input_roles=()
+            COLUMN_RENAME_ID, RenameParams, kind=PluginKind.PIPELINE, input_roles=()
         ),
         rename,
     ),

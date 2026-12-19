@@ -1,0 +1,162 @@
+//! Deadlines and artifact accounting for a single execution.
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+#[derive(Default)]
+pub struct RunLimits {
+    pub wall_seconds: Option<u128>,
+    pub scratch_bytes: Option<u128>,
+    pub output_bytes: Option<u128>,
+    pub errors: Option<u128>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetItem {
+    Scratch,
+    Output,
+    Diagnostics,
+}
+
+#[derive(Debug)]
+pub enum RunBudgetError {
+    Deadline(u128),
+    Limit { item: BudgetItem, maximum: u128 },
+    Stat { path: PathBuf, error: io::Error },
+}
+
+impl fmt::Display for RunBudgetError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Deadline(seconds) => {
+                write!(formatter, "pipeline exceeded its {seconds}-second deadline")
+            }
+            Self::Stat { error, .. } => fmt::Display::fmt(error, formatter),
+            Self::Limit { item, maximum } => {
+                let label = match item {
+                    BudgetItem::Scratch => "checkpoint and fragment bytes",
+                    BudgetItem::Output => "serialized output bytes",
+                    BudgetItem::Diagnostics => "diagnostic event count",
+                };
+                write!(formatter, "{label} exceeds the budget of {maximum}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RunBudgetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Stat { error, .. } => Some(error),
+            _ => None,
+        }
+    }
+}
+
+pub struct RunBudget {
+    limits: RunLimits,
+    started: Instant,
+}
+
+impl RunBudget {
+    pub fn start(limits: RunLimits) -> Self {
+        Self {
+            limits,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn deadline(&self) -> Result<(), RunBudgetError> {
+        if let Some(seconds) = self.limits.wall_seconds
+            && u128::from(self.started.elapsed().as_secs()) >= seconds
+        {
+            return Err(RunBudgetError::Deadline(seconds));
+        }
+        Ok(())
+    }
+
+    /// Account for checkpoint and fragment paths after checking the deadline.
+    pub fn scratch(&self, files: &[PathBuf]) -> Result<(), RunBudgetError> {
+        check_files(files, self.limits.scratch_bytes, BudgetItem::Scratch)
+    }
+
+    pub fn errors(&self, count: u128) -> Result<(), RunBudgetError> {
+        check_limit(count, self.limits.errors, BudgetItem::Diagnostics)
+    }
+
+    pub fn outputs(&self, files: &[PathBuf]) -> Result<(), RunBudgetError> {
+        self.deadline()?;
+        check_files(files, self.limits.output_bytes, BudgetItem::Output)
+    }
+}
+
+fn check_files(
+    files: &[PathBuf],
+    maximum: Option<u128>,
+    item: BudgetItem,
+) -> Result<(), RunBudgetError> {
+    if maximum.is_none() {
+        return Ok(());
+    }
+    let mut size = 0;
+    for path in files {
+        size += u128::from(file_bytes(path)?);
+    }
+    check_limit(size, maximum, item)
+}
+
+fn file_bytes(path: &Path) -> Result<u64, RunBudgetError> {
+    fs::metadata(path)
+        .map(|metadata| metadata.len())
+        .map_err(|error| RunBudgetError::Stat {
+            path: path.to_owned(),
+            error,
+        })
+}
+
+fn check_limit(
+    observed: u128,
+    maximum: Option<u128>,
+    item: BudgetItem,
+) -> Result<(), RunBudgetError> {
+    if let Some(maximum) = maximum
+        && observed > maximum
+    {
+        return Err(RunBudgetError::Limit { item, maximum });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn checks_deadline_before_stat_and_skips_unbudgeted_artifacts() {
+        let limits = RunLimits {
+            wall_seconds: Some(1),
+            output_bytes: Some(1),
+            ..RunLimits::default()
+        };
+        let elapsed = Duration::from_secs(2);
+        let budget = RunBudget {
+            limits,
+            started: Instant::now().checked_sub(elapsed).unwrap(),
+        };
+        let paths = [PathBuf::new()];
+        assert!(matches!(
+            budget.outputs(&paths),
+            Err(RunBudgetError::Deadline(1))
+        ));
+        assert!(
+            RunBudget::start(RunLimits::default())
+                .outputs(&paths)
+                .is_ok()
+        );
+    }
+}

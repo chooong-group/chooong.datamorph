@@ -6,6 +6,7 @@ import csv
 import hashlib
 import hmac
 import json
+import math
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -22,6 +23,7 @@ from chooong.datamorph import (
     PipelineAbort,
     PipelineConfig,
     ResourceLimitError,
+    SchemaError,
     SourceError,
     SourceErrorCode,
     SourceRecordError,
@@ -70,7 +72,17 @@ FIXTURES: Final = Path(__file__).parent / "fixtures" / "formats"
 def test_spreadsheet_csv_export(tmp_path: Path, delimiter: str, enabled: bool) -> None:
     source = tmp_path / "source.parquet"
     output = tmp_path / "result.csv"
-    dangerous = ["=1+1", '  +A"\n1', "-7", "@A1", "\tstart", "\rstart", "\nstart", "　＝1"]
+    dangerous = [
+        "=1+1",
+        '  +A"\n1',
+        "-7",
+        "@A1",
+        " \tstart",
+        "\rstart",
+        "\nstart",
+        "　＝1",
+        "\x7ftext",
+    ]
     values = [*dangerous, "plain", None]
     pl.DataFrame({"@label": values, "number": [-7] * len(values)}).write_parquet(source)
     Pipeline(
@@ -89,6 +101,22 @@ def test_spreadsheet_csv_export(tmp_path: Path, delimiter: str, enabled: bool) -
     expected = [f"text: {value}" if enabled else value for value in dangerous]
     assert rows[0] == ["text: @label" if enabled else "@label", "number"]
     assert rows[1:] == [[value, "-7"] for value in (*expected, "plain", r"\N")]
+
+
+def test_spreadsheet_csv_checks_collisions_after_escaping(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.parquet", tmp_path / "output.csv"
+    output.write_bytes(b"previous result")
+    sink = {"format": "csv", "path": output, "spreadsheet_safe": True, "overwrite": True}
+    pl.DataFrame({"=title": ["a"], "text: =title": ["b"]}).write_parquet(source)
+    with pytest.raises(SchemaError, match="duplicate names after escaping"):
+        Pipeline(make_config({"format": "parquet", "path": source}, sink)).compile().run()
+    assert output.read_bytes() == b"previous result"
+
+    pl.DataFrame({"value": ["=1"]}).write_parquet(source)
+    sink["null_marker"] = "text: =1"
+    with pytest.raises(ValueError, match="'value' \\(String\\): value collides"):
+        Pipeline(make_config({"format": "parquet", "path": source}, sink)).compile().run()
+    assert output.read_bytes() == b"previous result"
 
 
 def output_schema(names: tuple[str, ...], dtypes: tuple[str, ...]) -> list[dict[str, str]]:
@@ -322,6 +350,28 @@ def test_csv_null_marker_collision_aborts_publication(
     assert set(tmp_path.iterdir()) == {source, output, error}
 
 
+def test_legacy_csv_output_keeps_distinct_header_and_row_encoding_errors(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.ndjson", tmp_path / "output.csv"
+    output.write_bytes(b"previous result")
+    sink = {"format": "csv", "path": output, "encoding": "windows-1252", "overwrite": True}
+    source.write_text('{"雪":"ok"}\n', encoding="utf-8")
+    source_config: dict[str, object] = {
+        "format": "ndjson",
+        "path": source,
+        "schema": output_schema(("雪",), ("String",)),
+    }
+    with pytest.raises(UnicodeEncodeError) as header:
+        Pipeline(make_config(source_config, sink)).compile().run()
+    assert (header.value.start, header.value.end) == (0, 1)
+    assert output.read_bytes() == b"previous result"
+
+    source.write_text('{"value":"a雪😀b"}\n', encoding="utf-8")
+    source_config["schema"] = output_schema(("value",), ("String",))
+    with pytest.raises(TypeError, match="takes exactly 5 arguments"):
+        Pipeline(make_config(source_config, sink)).compile().run()
+    assert output.read_bytes() == b"previous result"
+
+
 @pytest.mark.parametrize(
     ("source_format", "data", "sink_format"),
     [
@@ -429,6 +479,173 @@ def test_source_rejects_bad_fields_before_pipeline_steps(
     assert [event["raw_value"] for event in events] == (
         ["private", "maybe", "xx"] if include_raw else [None] * 3
     )
+
+
+@pytest.mark.parametrize("source_format", TEXT)
+def test_typed_text_prefix_and_bad_record_keep_the_same_row_order(
+    tmp_path: Path, source_format: str
+) -> None:
+    source = tmp_path / "input"
+    output = tmp_path / "output.parquet"
+    error = tmp_path / "errors.ndjson"
+    if source_format == "csv":
+        source.write_bytes(
+            b"active,day,blob\r\ntrue,1969-12-31,YQ==\r\n"
+            b"false,1900-02-29,YR==\r\nfalse,2000-02-29,\r\n"
+        )
+    else:
+        source.write_bytes(
+            b'{"active":true,"day":"1969-12-31","blob":"YQ=="}\n'
+            b'{"active":false,"day":"1900-02-29","blob":"YR=="}\n'
+            b'{"blob":"","day":"2000-02-29","active":false}\n'
+        )
+    config = make_config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": output_schema(("active", "day", "blob"), ("Boolean", "Date", "Binary")),
+        },
+        {"format": "parquet", "path": output},
+        error=error,
+    )
+    report = Pipeline(config).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows) == (3, 2, 1)
+    rows = pl.read_parquet(output)
+    assert tuple(rows.schema.dtypes()) == (pl.Boolean(), pl.Date(), pl.Binary())
+    assert rows.rows() == [(True, date(1969, 12, 31), b"a"), (False, date(2000, 2, 29), b"")]
+    events = read_json(error)
+    assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
+        (1, "day", "SOURCE_VALUE_INVALID"),
+        (1, "blob", "SOURCE_VALUE_INVALID"),
+    ]
+
+
+@pytest.mark.parametrize("source_format", TEXT)
+def test_text_temporal_and_decimal_columns_keep_exact_storage(
+    tmp_path: Path, source_format: str
+) -> None:
+    source, output = tmp_path / "input", tmp_path / "output.parquet"
+    schema = output_schema(
+        ("clock", "elapsed", "timestamp", "amount", "empty"),
+        ("Time", "Duration(ns)", "Datetime(ns, Europe/Berlin)", "Decimal(38,4)", "Null"),
+    )
+    if source_format == "csv":
+        data = (
+            "clock,elapsed,timestamp,amount,empty\n"
+            f"23:59:59.999999999,-1,{OFFSET_VALUE},{AMOUNT},\\N\n"
+        )
+    else:
+        data = (
+            '{"clock":"23:59:59.999999999","elapsed":-1,'
+            f'"timestamp":"{OFFSET_VALUE}","amount":"{AMOUNT}","empty":null}}\n'
+        )
+    source.write_text(data, encoding="utf-8")
+    config = make_config(
+        {"format": source_format, "path": source, "schema": schema},
+        {"format": "parquet", "path": output},
+    )
+    assert Pipeline(config).compile().run().output_rows == 1
+    result = pl.read_parquet(output)
+    assert tuple(result.schema.dtypes()) == (
+        pl.Time(),
+        pl.Duration("ns"),
+        pl.Datetime("ns", "Europe/Berlin"),
+        pl.Decimal(38, 4),
+        pl.Null(),
+    )
+    assert result.select(pl.col("clock", "elapsed", "timestamp").to_physical()).row(0) == (
+        86_399_999_999_999,
+        -1,
+        NS_VALUES[0],
+    )
+    assert result.select("amount", "empty").row(0) == (Decimal(AMOUNT), None)
+
+
+@pytest.mark.parametrize("source_format", TEXT)
+def test_text_integer_widths_preserve_bounds_through_ndjson_output(
+    tmp_path: Path, source_format: str
+) -> None:
+    source, output, error = (
+        tmp_path / name for name in ("input", "output.ndjson", "errors.ndjson")
+    )
+    widths = (8, 16, 32, 64, 128)
+    dtypes = tuple(f"{family}{bits}" for family in ("Int", "UInt") for bits in widths)
+    names = tuple(dtype.lower() for dtype in dtypes)
+    zero = "-00" if source_format == "csv" else "-0"
+    minimum = tuple(str(-(1 << (bits - 1))) for bits in widths) + (zero,) * len(widths)
+    maximum = tuple(str((1 << (bits - 1)) - 1) for bits in widths) + tuple(
+        str((1 << bits) - 1) for bits in widths
+    )
+    outside = ("128", *maximum[1:-1], str(1 << 128))
+    records = (minimum, maximum, outside)
+    if source_format == "csv":
+        source.write_text("\n".join(",".join(row) for row in (names, *records)), encoding="utf-8")
+    else:
+        source.write_text(
+            "".join(
+                "{"
+                + ",".join(f'"{name}":{cell}' for name, cell in zip(names, row, strict=True))
+                + "}\n"
+                for row in records
+            ),
+            encoding="utf-8",
+        )
+    config = make_config(
+        {"format": source_format, "path": source, "schema": output_schema(names, dtypes)},
+        {"format": "ndjson", "path": output},
+        error=error,
+    )
+    report = Pipeline(config).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows) == (3, 2, 1)
+    assert read_json(output) == [
+        dict(zip(names, map(int, row), strict=True)) for row in (minimum, maximum)
+    ]
+    events = read_json(error)
+    assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
+        (2, "int8", "SOURCE_VALUE_INVALID"),
+        (2, "uint128", "SOURCE_VALUE_INVALID"),
+    ]
+
+
+@pytest.mark.parametrize("source_format", TEXT)
+def test_text_floats_preserve_subnormal_values_and_reject_underflow(
+    tmp_path: Path, source_format: str
+) -> None:
+    source, output, error = (tmp_path / name for name in ("input", "result.parquet", "error"))
+    if source_format == "csv":
+        data = "narrow,wide\r\n-0,-0.0\r\n8e-46,5e-324\r\n7e-46,1e-500\r\n1,2\r\n"
+    else:
+        data = (
+            '{"narrow":-0,"wide":-0.0}\n{"narrow":8e-46,"wide":5e-324}\n'
+            '{"narrow":7e-46,"wide":1e-500}\n{"narrow":1,"wide":2}\n'
+        )
+    source.write_bytes(data.encode())
+    config = make_config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": output_schema(("narrow", "wide"), ("Float32", "Float64")),
+        },
+        {"format": "parquet", "path": output},
+        error=error,
+    )
+    report = Pipeline(config).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows) == (4, 3, 1)
+    table = pl.read_parquet(output)
+    assert tuple(table.schema.dtypes()) == (pl.Float32(), pl.Float64())
+    assert table.rows() == [
+        (0.0, 0.0),
+        (float.fromhex("0x1p-149"), float.fromhex("0x1p-1074")),
+        (1.0, 2.0),
+    ]
+    narrow, wide = table.row(0)
+    assert math.copysign(1, narrow) == (-1 if source_format == "csv" else 1)
+    assert math.copysign(1, wide) == -1
+    events = read_json(error)
+    assert [(event["record_index"], event["field"], event["code"]) for event in events] == [
+        (2, "narrow", "SOURCE_VALUE_INVALID"),
+        (2, "wide", "SOURCE_VALUE_INVALID"),
+    ]
 
 
 def test_diagnostic_value_policies_cover_source_and_plugin_rejects(tmp_path: Path) -> None:
@@ -590,14 +807,16 @@ def test_csv_multiline_record_byte_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_byte: int
 ) -> None:
     source, output = tmp_path / "input.csv", tmp_path / "output.parquet"
-    value = 'München\r\n"quoted"\n雪\rlast'
+    header = "\ufeffvalue\r\n".encode()
+    prefix = "München"
+    # Put the first CRLF inside a quoted field across the source's 64 KiB read boundary.
+    padding = "x" * (64 * 1024 - len(header) - len(f'"{prefix}\r'.encode()))
+    value = f'{prefix}{padding}\r\n"quoted"\n雪\rlast'
     escaped = value.replace('"', '""')
     row = f'"{escaped}"\r\n'.encode()
     limit = len(row) - extra_byte
     monkeypatch.setattr(text_io, "MAX_TEXT_RECORD_BYTES", limit)
-    # The header CRLF straddles the buffer boundary.
-    monkeypatch.setattr(text_io, "CSV_READ_BYTES", len(b"value\r"))
-    source.write_bytes(b"value\r\n" + row + b"next\r")
+    source.write_bytes(header + row + b"next\r")
     config = make_config(
         {"format": "csv", "path": source, "schema": output_schema(("value",), ("String",))},
         {"format": "parquet", "path": output},
@@ -686,6 +905,16 @@ def test_ndjson_output_record_byte_limit(
     roundtrip = Pipeline(make_config(options, {"format": "parquet", "path": result})).compile()
     assert roundtrip.run().output_rows == 2
     assert pl.read_parquet(result)["value"].to_list() == ["first", value]
+
+
+def test_ndjson_sink_preserves_float16_spelling_from_parquet(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.parquet", tmp_path / "output.ndjson"
+    pl.DataFrame({"half": pl.Series([1.25, -0.0, None], dtype=pl.Float16)}).write_parquet(source)
+    config = make_config(
+        {"format": "parquet", "path": source}, {"format": "ndjson", "path": output}
+    )
+    assert Pipeline(config).compile().run().output_rows == 3
+    assert output.read_bytes() == b'{"half":1.25}\n{"half":-0.0}\n{"half":null}\n'
 
 
 @pytest.mark.parametrize("reject", [False, True])
@@ -815,8 +1044,10 @@ def test_invalid_csv_dialect(tmp_path: Path, options: dict[str, str]) -> None:
 
 def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_path: Path) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "output"
-    dtype = pl.List(pl.Struct({"amount": pl.Decimal(38, 4)}))
-    table = pl.Series("values", [[{"amount": Decimal(AMOUNT)}], None], dtype=dtype).to_frame()
+    dtype = pl.List(pl.Struct({"reference": pl.String, "amount": pl.Decimal(38, 4)}))
+    table = pl.Series(
+        "values", [[{"reference": "order", "amount": Decimal(AMOUNT)}], None], dtype=dtype
+    ).to_frame()
     table.write_parquet(source)
     config = make_config(
         {"format": "parquet", "path": source}, {"format": "parquet", "path": output}
@@ -843,7 +1074,9 @@ def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_pa
         text_source: dict[str, object] = {
             "format": target_format,
             "path": text_report.output_file,
-            "schema": output_schema(("values",), ('List(Struct({"amount":"Decimal(38,4)"}))',)),
+            "schema": output_schema(
+                ("values",), ('List(Struct({"reference":"String","amount":"Decimal(38,4)"}))',)
+            ),
         }
         if target_format == "csv":
             text_source["nested"] = "json"
@@ -857,7 +1090,56 @@ def test_parquet_and_ndjson_preserve_nested_values_with_explicit_csv_mode(tmp_pa
             .compile()
             .run()
         )
-        assert pl.read_parquet(roundtrip.output_file).equals(table)
+        actual = pl.read_parquet(roundtrip.output_file)
+        assert actual.schema == table.schema
+        assert actual.equals(table)
+
+
+@pytest.mark.parametrize("source_format", TEXT)
+def test_nested_json_preserves_numbers_and_escaped_keys(tmp_path: Path, source_format: str) -> None:
+    source, output = tmp_path / "input", tmp_path / "output.parquet"
+    maximum = 2**128 - 1
+    value = rf'{{"ratio":5e-324,"\u0069d":{maximum},"flag":true}}'
+    if source_format == "csv":
+        with source.open("w", encoding="utf-8", newline="") as stream:
+            csv.writer(stream).writerows([["value"], [value]])
+    else:
+        source.write_text(f'{{"value":{value}}}\n', encoding="utf-8")
+    config = make_config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": output_schema(
+                ("value",), ('Struct({"id":"UInt128","ratio":"Float64","flag":"Boolean"})',)
+            ),
+            **({"nested": "json"} if source_format == "csv" else {}),
+        },
+        {"format": "parquet", "path": output, "wide_integers": "string"},
+    )
+    assert Pipeline(config).compile().run().output_rows == 1
+    assert pl.read_parquet(output).rows() == [
+        ({"id": str(maximum), "ratio": float.fromhex("0x1p-1074"), "flag": True},)
+    ]
+
+
+def test_ndjson_preserves_nanosecond_timestamp_range(tmp_path: Path) -> None:
+    source = tmp_path / "input.ndjson"
+    source.write_text(
+        '{"value":"1677-09-21T00:12:43.145224192Z"}\n{"value":"2262-04-11T23:47:16.854775807Z"}\n',
+        encoding="utf-8",
+    )
+    config = make_config(
+        {
+            "format": "ndjson",
+            "path": source,
+            "schema": output_schema(("value",), ("Datetime(ns,UTC)",)),
+        },
+        {"format": "parquet", "path": tmp_path / "out.parquet"},
+    )
+    report = Pipeline(config).compile().run()
+    result = pl.read_parquet(report.output_file)
+    assert result.schema["value"] == pl.Datetime("ns", "UTC")
+    assert result["value"].cast(pl.Int64).to_list() == [-(2**63), 2**63 - 1]
 
 
 def test_text_timestamp_outside_iso_year_range(tmp_path: Path) -> None:
@@ -953,6 +1235,14 @@ def test_csv_windows1252_roundtrip_and_utf8_bom(tmp_path: Path) -> None:
     Pipeline(back).compile().run()
     assert pl.read_parquet(output).row(0) == ("Région €", 1.25)
 
+    encoded = tmp_path / "windows-1252.csv"
+    legacy = make_config(
+        {"format": "parquet", "path": output},
+        {"format": "csv", "path": encoded, "encoding": "windows-1252", "delimiter": ";"},
+    )
+    Pipeline(legacy).compile().run()
+    assert encoded.read_bytes() == b'"value";"ratio"\r\n"R\xe9gion \x80";"1.25"\r\n'
+
 
 def test_output_budget_leaves_previous_result_in_place(tmp_path: Path) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "result.ndjson"
@@ -975,6 +1265,45 @@ def test_output_budget_leaves_previous_result_in_place(tmp_path: Path) -> None:
         Pipeline(cfg).compile().run()
     assert output.read_bytes() == b"prior result"
     assert not list(tmp_path.glob(".datamorph-run-*"))
+
+
+@pytest.mark.parametrize(
+    ("budget", "maximum", "message"),
+    [
+        ("max_scratch_bytes", 1, "checkpoint and fragment bytes"),
+        ("max_errors", 0, "diagnostic event count"),
+        ("max_output_bytes", 14, "serialized output bytes"),
+    ],
+)
+def test_reject_budgets_leave_data_and_diagnostics_in_place(
+    tmp_path: Path, budget: str, maximum: int, message: str
+) -> None:
+    source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
+    source.write_text('{"id":1}\n{"id":"bad"}\n', encoding="utf-8")
+    output.write_bytes(b"previous result")
+    error.write_bytes(b"previous diagnostics")
+    config = PipelineConfig.model_validate(
+        {
+            "schema_version": 1,
+            "source": {
+                "format": "ndjson",
+                "path": source,
+                "schema": output_schema(("id",), ("UInt64",)),
+            },
+            "sink": {"format": "ndjson", "path": output, "overwrite": True},
+            "steps": [],
+            "execution": {"budgets": {budget: maximum, "max_record_bytes": 16}},
+            "error_handling": {
+                "action": "reject_row",
+                "sink": {"format": "ndjson", "path": error, "overwrite": True},
+            },
+        }
+    )
+    with pytest.raises(ResourceLimitError, match=f"{message} exceeds the budget of {maximum}"):
+        Pipeline(config).compile().run()
+    assert output.read_bytes() == b"previous result"
+    assert error.read_bytes() == b"previous diagnostics"
+    assert set(tmp_path.iterdir()) == {source, output, error}
 
 
 def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) -> None:
@@ -1009,9 +1338,16 @@ def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) ->
     assert [(event["record_index"], event["field"]) for event in read_json(error)] == [(64, "id")]
 
 
-def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("unused", "budget", "limit"), [("0", "max_json_nodes", 3), ("[]", "max_json_depth", 1)]
+)
+def test_ndjson_structure_budget_applies_before_ignoring_unknown_fields(
+    tmp_path: Path, unused: str, budget: str, limit: int
+) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "output.ndjson"
-    source.write_text('{"value":"ok","unused":0}\n{"value":"ok","unused":[0]}\n', encoding="utf-8")
+    source.write_text(
+        '{"value":"ok","unused":' + unused + '}\n{"value":"ok","unused":[0]}\n', encoding="utf-8"
+    )
     config = PipelineConfig.model_validate(
         {
             "schema_version": 1,
@@ -1023,7 +1359,7 @@ def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Pat
             },
             "sink": {"format": "ndjson", "path": output},
             "steps": [],
-            "execution": {"budgets": {"max_json_nodes": 3}},
+            "execution": {"budgets": {budget: limit}},
         }
     )
     with pytest.raises(SourceRecordError, match="depth or node budget") as error:
@@ -1031,6 +1367,53 @@ def test_ndjson_node_budget_applies_before_ignoring_unknown_fields(tmp_path: Pat
     assert error.value.code is SourceErrorCode.RESOURCE_LIMIT
     assert error.value.record_index == 1
     assert not output.exists()
+
+
+def test_plugin_parameter_budget_counts_root_and_parameter_values(tmp_path: Path) -> None:
+    source, output = tmp_path / "input", tmp_path / "output"
+    source.write_text('{"value":"7"}\n', encoding="utf-8")
+    raw: dict[str, object] = {
+        "schema_version": 1,
+        "source": {
+            "format": "ndjson",
+            "path": source,
+            "schema": output_schema(("value",), ("String",)),
+        },
+        "sink": {"format": "ndjson", "path": output},
+        "steps": [CAST],
+        "execution": {"budgets": {"max_parameter_items": 2}},
+    }
+    with pytest.raises(ResourceLimitError, match="plugin parameters exceed"):
+        Pipeline(PipelineConfig.model_validate(raw)).compile()
+    assert not output.exists()
+
+    raw["execution"] = {"budgets": {"max_parameter_items": 3, "max_json_depth": 10**30}}
+    Pipeline(PipelineConfig.model_validate(raw)).compile().run()
+    assert read_json(output) == [{"value": 7}]
+
+
+def test_ndjson_decodes_escaped_keys_before_checking_duplicates(tmp_path: Path) -> None:
+    source, output = tmp_path / "input.ndjson", tmp_path / "result.ndjson"
+    output.write_bytes(b"previous result")
+    header = '{"count\\u0022":7,"v\\u0061lue":"one\\n\\ud83d\\ude00"}\n'
+    source.write_text(header + '{"value":"first","valu\\u0065":"duplicate"}\n', encoding="utf-8")
+    config = make_config(
+        {
+            "format": "ndjson",
+            "path": source,
+            "schema": output_schema(("value", 'count"'), ("String", "UInt64")),
+        },
+        {"format": "ndjson", "path": output, "overwrite": True},
+    )
+    with pytest.raises(SourceRecordError, match="duplicate key") as error:
+        Pipeline(config).compile().run()
+    assert error.value.code is SourceErrorCode.STRUCTURE_INVALID
+    assert error.value.record_index == 1
+    assert output.read_bytes() == b"previous result"
+
+    source.write_text(header, encoding="utf-8")
+    assert Pipeline(config).compile().run().output_rows == 1
+    assert read_json(output) == [{"value": "one\n😀", 'count"': 7}]
 
 
 @pytest.mark.parametrize(

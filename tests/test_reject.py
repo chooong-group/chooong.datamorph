@@ -5,19 +5,18 @@ import sys
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
-from typing import Literal
 from unittest.mock import Mock, patch
 
 import polars as pl
 import pytest
-from polars.exceptions import PolarsError
 from pydantic import BaseModel
 
 from chooong.datamorph import (
+    DataMorphIOError,
     ExecutionPlan,
     ExecutionReport,
     PartialPublicationError,
@@ -40,6 +39,7 @@ from chooong.datamorph.plugins import (
     PluginRegistry,
     StepValidationError,
 )
+from chooong.datamorph.rust import commit_staged_file
 
 if sys.platform == "win32":
     from multiprocessing.connection import PipeConnection as Pipe
@@ -392,15 +392,18 @@ def test_error_writer_failure_leaves_existing_targets(
     input(source, [0, 1])
     output.write_bytes(b"existing output")
     error.write_bytes(b"existing error")
-    sink = pl.LazyFrame.sink_ndjson
+    stage = ExecutionPlan.stage
 
-    def fail_write(frame: pl.LazyFrame, path: Path, *, engine: Literal["streaming"]) -> None:
-        path.mkdir()
-        sink(frame, path, engine=engine)
+    def stage_with_directory(stack: ExitStack, parent: Path) -> Path:
+        path = stage(stack, parent)
+        (path / "errors.ndjson").mkdir()
+        return path
 
-    monkeypatch.setattr(pl.LazyFrame, "sink_ndjson", fail_write)
-    with pytest.raises((OSError, PolarsError)):
+    monkeypatch.setattr(ExecutionPlan, "stage", staticmethod(stage_with_directory))
+    with pytest.raises(DataMorphIOError) as failure:
         build_pipeline(source, output, error, overwrite=True).compile().run()
+    assert (failure.value.code, failure.value.errno) == ("IO_ERROR", errno.EIO)
+    assert isinstance(failure.value.__cause__, IsADirectoryError)
     assert output.read_bytes() == b"existing output"
     assert error.read_bytes() == b"existing error"
     assert set(tmp_path.iterdir()) == {source, output, error}
@@ -414,17 +417,17 @@ def test_second_publication_race_keeps_both_actual_artifacts(
     )
     input(source, [0, 1])
     plan = build_pipeline(source, output, error).compile()
-    link = os.link
 
-    def commit(staged: Path, target: Path) -> None:
+    def commit(staged: Path, target: Path, replace: bool) -> None:
         if target == output:
             # Both private writers have closed when the first link starts.
             events = next(tmp_path.glob(".datamorph-*/errors.parquet"))
             assert len(keys(read_events(events))) == 2
             error.write_bytes(b"racing writer")
-        link(staged, target)
+        assert not replace
+        commit_staged_file(staged, target, replace)
 
-    monkeypatch.setattr(os, "link", commit)
+    monkeypatch.setattr(filesystem, "commit_staged_file", commit)
     with pytest.raises(PartialPublicationError) as exc:
         plan.run()
     assert exc.value.output_file == output
@@ -544,15 +547,13 @@ def test_free_case_variant_targets_follow_directory_semantics(
 
 
 def publish_child(source: Path, output: Path, channel: Pipe, *, hold: bool) -> None:
-    # These hooks fire around the real platform lock. Path.replace is only
-    # entered after the lock and version check have succeeded.
-    replace = Path.replace
-
-    def pause_replace(staged: Path, target: Path) -> Path:
+    # The atomic commit is reached after the real lock and version check.
+    def pause_replace(staged: Path, target: Path, replace: bool) -> None:
+        assert replace
         channel.send("acquired")
         if not channel.poll(20) or channel.recv() != "publish":
             raise RuntimeError("parent did not permit publication")
-        return replace(staged, target)
+        commit_staged_file(staged, target, replace)
 
     @contextmanager
     def competing_lock(directory: Path) -> Iterator[None]:
@@ -561,7 +562,7 @@ def publish_child(source: Path, output: Path, channel: Pipe, *, hold: bool) -> N
             yield
 
     hook = (
-        patch.object(Path, "replace", pause_replace)
+        patch.object(filesystem, "commit_staged_file", pause_replace)
         if hold
         else patch.object(filesystem, "publication_lock", competing_lock)
     )

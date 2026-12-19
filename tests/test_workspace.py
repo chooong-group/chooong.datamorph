@@ -55,3 +55,23 @@ def test_retention_and_signal_handler(tmp_path: Path) -> None:
     with pytest.raises(RunInterrupted, match="SIGTERM"), cancel_on_sigterm():
         signal.raise_signal(signal.SIGTERM)
     assert signal.getsignal(signal.SIGTERM) is previous
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX workspace locks")
+def test_cleanup_ignores_workspaces_with_linked_ownership_markers(tmp_path: Path) -> None:
+    directory = tmp_path.resolve()
+    marked = directory / "foreign"
+    marked.mkdir(mode=0o700)
+    with hold_workspace(marked):
+        pass
+    owner = marked / ".owner"
+    symlink = directory / ".datamorph-run-symlink0"
+    hardlink = directory / ".datamorph-run-hardlink"
+    symlink.mkdir(mode=0o700)
+    hardlink.mkdir(mode=0o700)
+    (symlink / ".owner").symlink_to(owner)
+    (hardlink / ".owner").hardlink_to(owner)
+
+    assert cleanup_workspaces(directory, min_age_seconds=0) == ()
+    assert (symlink / ".owner").is_symlink()
+    assert (hardlink / ".owner").samefile(owner)

@@ -2,11 +2,11 @@
 
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from enum import Enum, auto
+from enum import StrEnum
 from pathlib import Path
-from typing import Never
+from typing import Never, Self
 
 import polars as pl
 import polars.selectors as cs
@@ -18,7 +18,9 @@ from chooong.datamorph.adapters.parquet import (
     write_parquet,
 )
 from chooong.datamorph.adapters.resources import RunBudget
+from chooong.datamorph.adapters.text_io import open_ndjson_output
 from chooong.datamorph.core.config import ErrorFormat
+from chooong.datamorph.core.errors import DataMorphError
 from chooong.datamorph.core.reject import (
     ERROR_SCHEMA,
     BoundIssue,
@@ -26,6 +28,7 @@ from chooong.datamorph.core.reject import (
     CompiledSource,
     CompiledStep,
 )
+from chooong.datamorph.rust import CheckpointStage, plan_checkpoints
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +38,26 @@ class Diagnostics:
 
     def write(self, frame: pl.LazyFrame) -> None:
         if self.format is ErrorFormat.NDJSON:
-            frame.sink_ndjson(self.path, engine="streaming")
+            try:
+                with open_ndjson_output(self.path, None) as writer:
+                    frame.sink_batches(
+                        lambda batch: writer.write(batch.__arrow_c_stream__()),
+                        engine="streaming",
+                        lazy=False,
+                    )
+            except OSError as cause:
+                if isinstance(cause, DataMorphError):
+                    raise
+                # The previous Polars sink supplied a message-only OSError.
+                directory = isinstance(cause, IsADirectoryError)
+                if not directory:
+                    with suppress(OSError):
+                        directory = self.path.is_dir()
+                if directory:
+                    raise IsADirectoryError(
+                        f"expected a file path; '{self.path}' is a directory"
+                    ) from cause
+                raise type(cause)(str(cause)) from cause
         else:
             write_parquet(frame, self.path)
         self.path.chmod(0o600)
@@ -49,11 +71,11 @@ class Rejections:
     duplicate_rows_removed: int
 
 
-class DiagnosticRoute(Enum):
-    DISABLED = auto()
-    EMPTY = auto()
-    DIRECT = auto()
-    FRAGMENTS = auto()
+class DiagnosticRoute(StrEnum):
+    DISABLED = "disabled"
+    EMPTY = "empty"
+    DIRECT = "direct"
+    FRAGMENTS = "fragments"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +83,13 @@ class RejectStage:
     step: CompiledStep
     checkpoint: str | None = None
     fragment: str | None = None
+    direct_result: bool = False
+
+    @classmethod
+    def bind(cls, step: CompiledStep, checkpoint: CheckpointStage | None) -> Self:
+        if checkpoint is None:
+            return cls(step)
+        return cls(step, checkpoint.checkpoint, checkpoint.fragment, checkpoint.direct_result)
 
     def explain_checkpoint(self, *, partitioned: bool) -> tuple[str, ...]:
         if partitioned:
@@ -135,32 +164,21 @@ class RejectPlan:
     partition_checkpoints: bool = False
     stream_last: bool = False
 
-    def stages(self) -> Iterator[RejectStage]:
-        for number, step in enumerate(self.steps):
-            if step.issues:
-                yield RejectStage(step, f"step-{number}.parquet", f"step-{number}-errors.parquet")
-            else:
-                yield RejectStage(step)
-
-    def direct_result(self, stage: RejectStage) -> bool:
-        return self.stream_last and stage.step is self.steps[-1]
-
-    def diagnostic_route(self, *, enabled: bool) -> DiagnosticRoute:
-        if not enabled:
-            return DiagnosticRoute.DISABLED
-        checkpoints = sum(bool(step.issues) for step in self.steps)
-        if checkpoints == 0:
-            return DiagnosticRoute.EMPTY
-        if checkpoints == 1:
-            return DiagnosticRoute.DIRECT
-        return DiagnosticRoute.FRAGMENTS
+    def stages(self, *, diagnostics: bool) -> tuple[DiagnosticRoute, Iterator[RejectStage]]:
+        route, checkpoints = plan_checkpoints(
+            [bool(step.issues) for step in self.steps], diagnostics, self.stream_last
+        )
+        return DiagnosticRoute(route), (
+            RejectStage.bind(step, checkpoint)
+            for step, checkpoint in zip(self.steps, checkpoints, strict=True)
+        )
 
     def explain(self, output: Path, label: str, diagnostics: Diagnostics | None) -> str:
-        route = self.diagnostic_route(enabled=diagnostics is not None)
+        route, stages = self.stages(diagnostics=diagnostics is not None)
         lines = ["Planned logical I/O (physical device traffic is measured separately)"]
         if self.removes_duplicates:
             lines.append("  Count original source rows for duplicate-removal reporting")
-        for stage in self.stages():
+        for stage in stages:
             lines.append(f"  Evaluate step {stage.step.id!r}")
             if stage.checkpoint is not None:
                 lines.extend(self.explain_stage(stage))
@@ -181,7 +199,7 @@ class RejectPlan:
         return "\n".join(lines)
 
     def explain_stage(self, stage: RejectStage) -> tuple[str, ...]:
-        if self.direct_result(stage):
+        if stage.direct_result:
             return (
                 "    Stream valid rows directly to the result sink",
                 "    Stage matching and null masks separately for validation",
@@ -203,14 +221,14 @@ class RejectPlan:
         budget: RunBudget,
     ) -> Rejections:
         frame = self.source
-        route = self.diagnostic_route(enabled=diagnostics is not None)
+        route, stages = self.stages(diagnostics=diagnostics is not None)
         checkpoint_path: Path | None = None
         fragments: list[Path] = []
         by_code: Counter[str] = Counter()
         rejected_rows = 0
         source_rows = None
         output_rows = None
-        for stage in self.stages():
+        for stage in stages:
             step = stage.step
             frame = step.apply(frame)
             if stage.checkpoint is None:
@@ -261,7 +279,7 @@ class RejectPlan:
     ) -> StageFiles:
         if self.partition_checkpoints:
             checkpoint = Checkpoint(frame, stage.step.issues)
-            direct = self.direct_result(stage)
+            direct = stage.direct_result
             with partitioned(checkpoint, path, self.index) as partition:
                 if direct:
                     rows = write_result(frame, output, partition.valid)

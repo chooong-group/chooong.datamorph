@@ -9,6 +9,7 @@ import polars as pl
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from chooong.datamorph.core.errors import ConfigurationError
+from chooong.datamorph.rust import validate_diagnostic_domain
 
 RAW_VALUE_CHARS: Final = 256
 MIN_KEY_BYTES: Final = 32
@@ -32,8 +33,7 @@ class DiagnosticRule(BaseModel):
 
     @model_validator(mode="after")
     def validate_domain(self) -> Self:
-        if (self.action is DiagnosticAction.PSEUDONYMIZE) != (self.domain is not None):
-            raise ValueError("a domain is required exclusively for diagnostic pseudonymization")
+        validate_diagnostic_domain(self.action, self.domain)
         return self
 
 
