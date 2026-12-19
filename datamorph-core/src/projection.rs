@@ -1,15 +1,17 @@
-//! Ordered, row-preserving column selection and simultaneous renaming.
+//! Row-preserving column projection and struct field extraction.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 
-use polars_arrow::array::StructArray;
-use polars_arrow::datatypes::ArrowDataType;
+use polars_arrow::array::{Array, StructArray};
+use polars_arrow::compute::utils::combine_validities_and;
+use polars_arrow::datatypes::{ArrowDataType, PhysicalType};
 
 use crate::config::first_duplicate;
 
 pub const SELECT_ID: &str = "core.columns.select";
 pub const RENAME_ID: &str = "core.columns.rename";
+pub const STRUCT_FIELD_ID: &str = "core.struct.field";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ProjectionError {
@@ -20,6 +22,7 @@ pub enum ProjectionError {
     UntouchedCollisions(Vec<String>),
     SchemaChanged,
     InvalidBatch,
+    NullableUnionField,
 }
 
 impl fmt::Display for ProjectionError {
@@ -41,6 +44,9 @@ impl fmt::Display for ProjectionError {
                 formatter.write_str("projection input columns changed after binding")
             }
             Self::InvalidBatch => formatter.write_str("invalid projection batch"),
+            Self::NullableUnionField => {
+                formatter.write_str("cannot propagate struct nulls to an Arrow union field")
+            }
         }
     }
 }
@@ -163,12 +169,79 @@ impl Projection {
     }
 }
 
+/// A literal field bound to an ordered Struct schema.
+pub struct StructField {
+    name: String,
+    index: usize,
+}
+
+impl StructField {
+    pub fn bind<'a>(mut fields: impl Iterator<Item = &'a str>, name: String) -> Option<Self> {
+        let index = fields.position(|field| field == name)?;
+        Some(Self { name, index })
+    }
+
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Share the child's buffers and propagate any nulls from its parent.
+    pub fn apply(&self, source: &StructArray) -> Result<Box<dyn Array>, ProjectionError> {
+        source
+            .fields()
+            .get(self.index)
+            .filter(|field| field.name.as_str() == self.name)
+            .ok_or(ProjectionError::SchemaChanged)?;
+        let child = &source.values()[self.index];
+        let Some(parent) = source
+            .validity()
+            .filter(|validity| validity.unset_bits() > 0)
+        else {
+            return Ok(child.clone());
+        };
+        if child.dtype().to_physical_type() == PhysicalType::Union {
+            return Err(ProjectionError::NullableUnionField);
+        }
+        Ok(child.with_validity(combine_validities_and(Some(parent), child.validity())))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use polars_arrow::array::PrimitiveArray;
     use polars_arrow::datatypes::Field;
 
     use super::*;
+
+    #[test]
+    fn extracts_a_literal_field_and_combines_parent_and_child_nulls() {
+        let source = StructArray::new(
+            ArrowDataType::Struct(vec![
+                Field::new("other".into(), ArrowDataType::Int64, true),
+                Field::new("^id$".into(), ArrowDataType::Int64, true),
+            ]),
+            3,
+            vec![
+                Box::new(PrimitiveArray::from([Some(8_i64), Some(9), Some(10)])),
+                Box::new(PrimitiveArray::from([None, Some(2_i64), Some(3)])),
+            ],
+            Some([true, false, true].into_iter().collect()),
+        );
+        let bind = |name| StructField::bind(["other", "^id$"].into_iter(), name);
+        assert!(bind("id".into()).is_none());
+        let field = bind("^id$".into()).unwrap();
+        let output = field.apply(&source).unwrap();
+        assert_eq!(
+            output.as_ref(),
+            &PrimitiveArray::from([None, None, Some(3_i64)]) as &dyn Array
+        );
+        assert!(matches!(
+            StructField::bind(["^id$", "other"].into_iter(), "^id$".into())
+                .unwrap()
+                .apply(&source),
+            Err(ProjectionError::SchemaChanged)
+        ));
+    }
 
     #[test]
     fn projects_arrow_buffers_and_renames_simultaneously() {

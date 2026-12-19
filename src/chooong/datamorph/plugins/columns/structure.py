@@ -20,6 +20,7 @@ from chooong.datamorph.plugins.common import (
     Params,
     expression_manifest,
 )
+from chooong.datamorph.rust import STRUCT_FIELD_ID, bind_struct_field
 
 
 class SplitParams(Params):
@@ -50,14 +51,14 @@ def struct_field(
 ) -> ExpressionResult:
     source = inputs[VALUE]
     dtype = schema[source.meta.output_name()]
-    if not isinstance(dtype, pl.Struct) or params.field not in dtype.to_schema():
+    fields = [field.name for field in dtype.fields] if isinstance(dtype, pl.Struct) else []
+    index = bind_struct_field(fields, params.field)
+    if index is None:
         raise PluginBindingError(f"input must be a Struct with field {params.field!r}")
     if params.field == "*" or (params.field.startswith("^") and params.field.endswith("$")):
         # Polars expands wildcard fields even after resolving an index.
-        names = {field.name: f"field_{index}" for index, field in enumerate(dtype.fields)}
-        return ExpressionResult(
-            source.struct.rename_fields(list(names.values())).struct.field(names[params.field])
-        )
+        names = [f"field_{position}" for position in range(len(fields))]
+        return ExpressionResult(source.struct.rename_fields(names).struct.field(names[index]))
     return ExpressionResult(source.struct.field(params.field))
 
 
@@ -65,5 +66,5 @@ PLUGINS = (
     ExpressionPlugin(
         expression_manifest("core.columns.split", SplitParams, input_dtypes=STRING_INPUT), split
     ),
-    SchemaExpressionPlugin(expression_manifest("core.struct.field", FieldParams), struct_field),
+    SchemaExpressionPlugin(expression_manifest(STRUCT_FIELD_ID, FieldParams), struct_field),
 )

@@ -44,7 +44,7 @@ use crate::planning::{
     self, CheckpointLayout, InvalidValidationKey, ValidationIssue, ValidationKeys,
 };
 use crate::plugin_contract::{self, InputRoleError, PLUGIN_API_VERSION, PluginKind};
-use crate::projection::{self, Projection, ProjectionError};
+use crate::projection::{self, Projection, ProjectionError, StructField};
 #[cfg(unix)]
 use crate::publication::{self, PublicationReadError};
 use crate::reference;
@@ -284,6 +284,11 @@ fn bind_column_rename(
         Ok(projection) => Ok(projection.into_columns().collect()),
         Err(error) => Err(projection_error(py, error)?),
     }
+}
+
+#[pyfunction]
+fn bind_struct_field(fields: Vec<String>, name: String) -> Option<usize> {
+    StructField::bind(fields.iter().map(String::as_str), name).map(|field| field.index())
 }
 
 #[pyclass(module = "chooong.datamorph.rust", name = "InternalNames")]
@@ -1526,6 +1531,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("PLUGIN_API_VERSION", PLUGIN_API_VERSION)?;
     module.add("COLUMN_SELECT_ID", projection::SELECT_ID)?;
     module.add("COLUMN_RENAME_ID", projection::RENAME_ID)?;
+    module.add("STRUCT_FIELD_ID", projection::STRUCT_FIELD_ID)?;
     module.add("INCREMENT_ID", reference::INCREMENT_ID)?;
     module.add("INCREMENT_VALUE_ROLE", reference::INCREMENT_VALUE_ROLE)?;
     module.add(
@@ -1561,6 +1567,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_expression_roles, module)?)?;
     module.add_function(wrap_pyfunction!(bind_column_select, module)?)?;
     module.add_function(wrap_pyfunction!(bind_column_rename, module)?)?;
+    module.add_function(wrap_pyfunction!(bind_struct_field, module)?)?;
     module.add_function(wrap_pyfunction!(validation_keys, module)?)?;
     module.add_function(wrap_pyfunction!(decode_validation_key, module)?)?;
     module.add_function(wrap_pyfunction!(plan_checkpoints, module)?)?;
