@@ -25,7 +25,13 @@ from chooong.datamorph.plugins.common import (
     check_pattern,
     expression_manifest,
 )
-from chooong.datamorph.rust import TEXT_CONCAT_ID, validate_concat_columns
+from chooong.datamorph.rust import (
+    TEXT_CONCAT_ID,
+    TEXT_LOWER_ID,
+    TEXT_STRIP_ID,
+    TEXT_UPPER_ID,
+    validate_concat_columns,
+)
 
 
 class ConcatParams(ColumnsParams):
@@ -95,16 +101,16 @@ def replace(inputs: Mapping[str, pl.Expr], params: ReplaceParams) -> ExpressionR
 
 PLUGINS = (
     ExpressionPlugin(
-        expression_manifest("core.text.strip", NoParams, input_dtypes=STRING_INPUT), strip
+        expression_manifest(TEXT_STRIP_ID, NoParams, input_dtypes=STRING_INPUT), strip
     ),
     ExpressionPlugin(
-        expression_manifest("core.text.upper", NoParams, input_dtypes=STRING_INPUT), upper
+        expression_manifest(TEXT_UPPER_ID, NoParams, input_dtypes=STRING_INPUT), upper
     ),
     SchemaExpressionPlugin(
         expression_manifest(TEXT_CONCAT_ID, ConcatParams, input_roles=()), concat
     ),
     ExpressionPlugin(
-        expression_manifest("core.text.lower", NoParams, input_dtypes=STRING_INPUT), lower
+        expression_manifest(TEXT_LOWER_ID, NoParams, input_dtypes=STRING_INPUT), lower
     ),
     ExpressionPlugin(
         expression_manifest("core.text.normalize", NormalizeParams, input_dtypes=STRING_INPUT),

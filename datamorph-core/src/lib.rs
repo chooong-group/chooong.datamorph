@@ -31,6 +31,7 @@ pub mod run_budget;
 pub mod scalar_text;
 pub mod temporal;
 pub mod text;
+pub mod text_transform;
 #[cfg(unix)]
 pub mod workspace;
 
