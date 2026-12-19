@@ -20,17 +20,25 @@ from chooong.datamorph.plugins.common import (
     Params,
     expression_manifest,
 )
-from chooong.datamorph.rust import STRUCT_FIELD_ID, bind_struct_field
+from chooong.datamorph.rust import (
+    COLUMN_SPLIT_ID,
+    MAX_SPLIT_FIELDS,
+    MIN_SPLIT_FIELDS,
+    STRUCT_FIELD_ID,
+    bind_struct_field,
+    validate_split_fields,
+)
 
 
 class SplitParams(Params):
     separator: Annotated[str, Field(min_length=1)]
-    fields: Annotated[list[Identifier], Field(min_length=2, max_length=256)]
+    fields: Annotated[
+        list[Identifier], Field(min_length=MIN_SPLIT_FIELDS, max_length=MAX_SPLIT_FIELDS)
+    ]
 
     @model_validator(mode="after")
-    def unique_fields(self) -> Self:
-        if len(set(self.fields)) != len(self.fields):
-            raise ValueError("fields must be unique")
+    def valid_fields(self) -> Self:
+        validate_split_fields(self.fields)
         return self
 
 
@@ -64,7 +72,7 @@ def struct_field(
 
 PLUGINS = (
     ExpressionPlugin(
-        expression_manifest("core.columns.split", SplitParams, input_dtypes=STRING_INPUT), split
+        expression_manifest(COLUMN_SPLIT_ID, SplitParams, input_dtypes=STRING_INPUT), split
     ),
     SchemaExpressionPlugin(expression_manifest(STRUCT_FIELD_ID, FieldParams), struct_field),
 )

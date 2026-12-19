@@ -707,25 +707,35 @@ def test_conditional_and_compare_preserve_nulls_and_reject_nan(tmp_path: Path) -
 
 
 def test_split_extracts_literal_fields_and_keeps_unsplit_remainder(tmp_path: Path) -> None:
-    pl.DataFrame({"value": ["A|B|C", "", "A|", None]}).write_parquet(tmp_path / "input.parquet")
+    pl.DataFrame({"value": ["Aβ|β|Cβ|D", "Aβ|", "", "β|B", None]}).write_parquet(
+        tmp_path / "input.parquet"
+    )
     config = make_config(
         tmp_path,
         [
             value_step(
-                "core.columns.split", {"separator": "|", "fields": ["name", "*"]}, output="parts"
+                "core.columns.split",
+                {"separator": "β|", "fields": ["first", "*", "last"]},
+                output="parts",
             ),
             value_step("core.struct.field", {"field": "*"}, column="parts", output="selected"),
         ],
     )
     report = Pipeline(config).compile().run()
     result = pl.read_parquet(report.output_file)
-    assert result["selected"].to_list() == ["B|C", None, "", None]
+    assert result["selected"].to_list() == ["", "", None, "B", None]
     assert result["parts"].to_list() == [
-        {"name": "A", "*": "B|C"},
-        {"name": "", "*": None},
-        {"name": "A", "*": ""},
+        {"first": "A", "*": "", "last": "Cβ|D"},
+        {"first": "A", "*": "", "last": None},
+        {"first": "", "*": None, "last": None},
+        {"first": "", "*": "B", "last": None},
         None,
     ]
+    duplicate = make_config(
+        tmp_path, [value_step("core.columns.split", {"separator": "β|", "fields": ["x", "x"]})]
+    )
+    with pytest.raises(StepValidationError, match="fields must be unique"):
+        Pipeline(duplicate).compile()
 
 
 def test_cast_rejects_overflow_fractions_and_negative_zero(tmp_path: Path) -> None:
