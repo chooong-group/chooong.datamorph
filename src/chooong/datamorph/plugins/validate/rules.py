@@ -25,6 +25,10 @@ from chooong.datamorph.plugins.common import (
 )
 from chooong.datamorph.plugins.number.literals import DType, number
 from chooong.datamorph.rust import (
+    COMPARISON_DTYPE_MISMATCH,
+    COMPARISON_FAILED,
+    COMPARISON_FAILED_MESSAGE,
+    COMPARISON_UNSUPPORTED_DTYPE,
     MISSING_RANGE_BOUNDS_MESSAGE,
     REGEX_MISMATCH,
     REGEX_MISMATCH_MESSAGE,
@@ -32,6 +36,7 @@ from chooong.datamorph.rust import (
     REQUIRED_VALUE_MISSING,
     REQUIRED_VALUE_MISSING_MESSAGE,
     REVERSED_RANGE_BOUNDS_MESSAGE,
+    VALIDATE_COMPARE_ID,
     VALIDATE_RANGE_ID,
     VALIDATE_REGEX_ID,
     VALUE_OUT_OF_RANGE,
@@ -142,9 +147,9 @@ def compare(
     other = inputs["other"]
     dtype = schema[source.meta.output_name()]
     if dtype != schema[other.meta.output_name()]:
-        raise PluginBindingError("value and other must have the same dtype")
+        raise PluginBindingError(COMPARISON_DTYPE_MISMATCH)
     if not (dtype.is_numeric() or dtype.is_temporal() or dtype in (pl.String, pl.Boolean)):
-        raise PluginBindingError("comparison requires numeric, temporal, String or Boolean inputs")
+        raise PluginBindingError(COMPARISON_UNSUPPORTED_DTYPE)
     invalid = ~params.operator.matches(source, other)
     if dtype.is_float():
         invalid |= source.is_nan() | other.is_nan()
@@ -152,13 +157,9 @@ def compare(
         source,
         source,
         (source.is_not_null() & other.is_not_null() & invalid).fill_null(False),
-        IssueCode.COMPARISON_FAILED,
-        "Values fail the configured comparison",
+        COMPARISON_FAILED,
+        COMPARISON_FAILED_MESSAGE,
     )
-
-
-class IssueCode(StrEnum):
-    COMPARISON_FAILED = "COMPARISON_FAILED"
 
 
 PLUGINS = (
@@ -174,7 +175,7 @@ PLUGINS = (
     ),
     SchemaExpressionPlugin(
         expression_manifest(
-            "core.validate.compare",
+            VALIDATE_COMPARE_ID,
             CompareParams,
             input_roles=(VALUE, "other"),
             emits_issues=True,

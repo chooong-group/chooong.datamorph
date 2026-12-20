@@ -38,7 +38,6 @@ use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES}
 use crate::mapping;
 use crate::ndjson::{NdjsonError, NdjsonLines, NdjsonWriteError, NdjsonWriter};
 use crate::nulls;
-use crate::numeric_range;
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
@@ -67,6 +66,7 @@ use crate::text_transform::{
 };
 #[cfg(unix)]
 use crate::workspace;
+use crate::{comparison, numeric_range};
 
 #[pyfunction]
 fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
@@ -1586,6 +1586,20 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEXT_NORMALIZE_ID", NORMALIZE_ID)?;
     module.add("TEXT_REPLACE_ID", REPLACE_ID)?;
     module.add("VALIDATE_REGEX_ID", VALIDATE_REGEX_ID)?;
+    module.add("VALIDATE_COMPARE_ID", comparison::VALIDATE_COMPARE_ID)?;
+    module.add("COMPARISON_FAILED", comparison::COMPARISON_FAILED)?;
+    module.add(
+        "COMPARISON_FAILED_MESSAGE",
+        comparison::COMPARISON_FAILED_MESSAGE,
+    )?;
+    module.add(
+        "COMPARISON_DTYPE_MISMATCH",
+        comparison::COMPARISON_DTYPE_MISMATCH,
+    )?;
+    module.add(
+        "COMPARISON_UNSUPPORTED_DTYPE",
+        comparison::COMPARISON_UNSUPPORTED_DTYPE,
+    )?;
     module.add("VALIDATE_RANGE_ID", numeric_range::VALIDATE_RANGE_ID)?;
     module.add("VALUE_OUT_OF_RANGE", numeric_range::VALUE_OUT_OF_RANGE)?;
     module.add(
