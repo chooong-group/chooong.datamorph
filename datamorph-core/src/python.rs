@@ -1625,6 +1625,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MAPPING_REPLACE_ID", mapping::MAPPING_REPLACE_ID)?;
     module.add("LOOKUP_ID", mapping::LOOKUP_ID)?;
     module.add("NULL_NORMALIZE_ID", nulls::NULL_NORMALIZE_ID)?;
+    module.add("FILL_NULL_ID", nulls::FILL_NULL_ID)?;
     module.add("REQUIRED_ID", nulls::REQUIRED_ID)?;
     module.add("REQUIRED_VALUE_MISSING", nulls::REQUIRED_VALUE_MISSING)?;
     module.add(
