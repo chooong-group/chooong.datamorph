@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use polars_arrow::array::{Array, StructArray};
-use polars_arrow::datatypes::Field;
+use polars_arrow::datatypes::{ArrowDataType, Field};
 use polars_arrow::ffi::{ArrowArrayStream, ArrowArrayStreamReader, export_iterator};
 use pyo3::PyTraverseError;
 use pyo3::create_exception;
@@ -28,6 +28,7 @@ use crate::config::{
 use crate::config_file::{self, ConfigFileError, ConfigurationFile, MAX_CONFIG_BYTES};
 use crate::csv::{CsvEncoding, CsvError, CsvReader};
 use crate::csv_output::{self, CsvOutputColumn, CsvOutputFormat, CsvWriteError, CsvWriter};
+use crate::diagnostics::events;
 use crate::diagnostics::{DiagnosticAction, DiagnosticConfigError, ErrorAction};
 use crate::dtypes::{Dtype, MAX_DECIMAL_PRECISION, Scalar, TimeUnit};
 use crate::file_digest::sha256_hex;
@@ -881,23 +882,42 @@ impl PyRecoveryDirectory {
         )))
     }
 
-    fn open_child(&self, py: Python<'_>, name: PathBuf) -> PyResult<Self> {
-        let directory = self.directory()?;
-        Ok(Self(Some(
-            py.detach(|| directory.open_child(name.as_os_str()))?,
-        )))
-    }
-
     fn read_manifest<'py>(&self, py: Python<'py>, name: PathBuf) -> PyResult<Bound<'py, PyBytes>> {
         let directory = self.directory()?;
         let data = py.detach(|| directory.read_manifest(name.as_os_str()))?;
         Ok(PyBytes::new(py, &data))
     }
 
-    fn fingerprint(&self, py: Python<'_>, name: PathBuf) -> PyResult<(u64, String)> {
+    fn verify_generation(
+        &self,
+        py: Python<'_>,
+        generation: PathBuf,
+        artifacts: Vec<(String, Option<u64>, String)>,
+    ) -> PyResult<()> {
         let directory = self.directory()?;
-        let id = py.detach(|| directory.fingerprint(name.as_os_str()))?;
-        Ok((id.size, id.sha256))
+        let results = py.detach(|| {
+            directory.verify_generation(
+                generation.as_os_str(),
+                artifacts
+                    .iter()
+                    .map(|(name, size, sha256)| publication::RecoveryArtifact {
+                        name,
+                        size: *size,
+                        sha256,
+                    }),
+            )
+        });
+        match results {
+            Ok(()) => Ok(()),
+            Err(publication::RecoveryError::Read(error)) => Err(error.into()),
+            Err(publication::RecoveryError::Integrity(name)) => {
+                let name = PyString::new(py, &name).repr()?;
+                Err(InvalidPublicationFile::new_err(format!(
+                    "committed artifact {} failed integrity verification",
+                    name.to_str()?
+                )))
+            }
+        }
     }
 
     fn close(&mut self) {
@@ -916,8 +936,39 @@ impl PyRecoveryDirectory {
 
 #[cfg(unix)]
 #[pyfunction]
-fn prepare_generation_artifact(py: Python<'_>, path: PathBuf) -> PyResult<(u64, String)> {
-    let id = py.detach(|| publication::prepare_artifact(&path))?;
+fn prepare_publication_permissions(
+    py: Python<'_>,
+    staged: PathBuf,
+    destination: Option<PathBuf>,
+    durable: bool,
+) -> PyResult<()> {
+    py.detach(|| {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&staged)
+            .map_err(|error| source_io_error(error, Some(&staged)))?;
+        if !file.metadata()?.is_file() {
+            return Err(source_io_error(
+                io::Error::from_raw_os_error(libc::EINVAL),
+                Some(&staged),
+            ));
+        }
+        publication::prepare_permissions(&file, &staged, destination.as_deref(), durable)
+            .map_err(|error| source_io_error(error, destination.as_deref().or(Some(&staged))))
+    })
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn stage_generation_artifact(
+    py: Python<'_>,
+    staged: PathBuf,
+    folder: PathBuf,
+    name: String,
+) -> PyResult<(u64, String)> {
+    let id = py.detach(|| publication::stage_artifact(&staged, &folder, &name))?;
     Ok((id.size, id.sha256))
 }
 
@@ -946,6 +997,41 @@ impl PyPublicationLock {
     fn close(&mut self) {
         self.0 = None;
     }
+}
+
+#[cfg(unix)]
+#[pyfunction]
+fn commit_publication_generation(
+    py: Python<'_>,
+    paths: (PathBuf, PathBuf, PathBuf, PathBuf),
+    before_publish: Py<PyAny>,
+    prepare_manifest: Py<PyAny>,
+    sync: Py<PyAny>,
+) -> PyResult<Option<Py<pyo3::exceptions::PyBaseException>>> {
+    let (artifacts, generation, pending_manifest, manifest) = paths;
+    let staged = publication::StagedGeneration {
+        artifacts: &artifacts,
+        generation: &generation,
+        pending_manifest: &pending_manifest,
+        manifest: &manifest,
+    };
+    let outcome = py.detach(|| {
+        staged.publish(
+            || Python::attach(|py| before_publish.call0(py).map(drop)),
+            || {
+                Python::attach(|py| {
+                    let replace = prepare_manifest.call0(py)?.extract::<bool>(py)?;
+                    Ok(if replace {
+                        crate::filesystem::CommitMode::Replace
+                    } else {
+                        crate::filesystem::CommitMode::NoClobber
+                    })
+                })
+            },
+            |path| Python::attach(|py| sync.call1(py, (path,)).map(drop)),
+        )
+    })?;
+    Ok(outcome.err().map(|error: PyErr| error.into_value(py)))
 }
 
 #[cfg(unix)]
@@ -1224,9 +1310,153 @@ fn output_limit_error(py: Python<'_>, message: String, record_index: Option<u64>
     }
 }
 
-fn arrow_batches(
+type DiagnosticRuleInput = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+#[pyclass(module = "chooong.datamorph.rust", name = "CheckpointEvents")]
+struct PyCheckpointEvents(events::DiagnosticEvents);
+
+#[pymethods]
+impl PyCheckpointEvents {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        path: PathBuf,
+        index: String,
+        rules: Vec<DiagnosticRuleInput>,
+    ) -> PyResult<Self> {
+        let rules = rules
+            .into_iter()
+            .map(|(flag, step_id, plugin, code, message, field, raw_value)| {
+                events::DiagnosticRule {
+                    flag,
+                    step_id,
+                    plugin,
+                    code,
+                    message,
+                    field,
+                    raw_value,
+                }
+            })
+            .collect();
+        let events = py
+            .detach(|| events::DiagnosticEvents::open(&path, index, rules))
+            .map_err(checkpoint_event_error)?;
+        Ok(Self(events))
+    }
+
+    fn read(&mut self, py: Python<'_>, maximum: usize) -> PyResult<Option<TextBatch>> {
+        py.detach(|| self.0.read_batch(maximum))
+            .map(|batch| batch.map(TextBatch))
+            .map_err(checkpoint_event_error)
+    }
+}
+
+fn checkpoint_event_error(error: events::EventReadError) -> PyErr {
+    match error {
+        events::EventReadError::Checkpoint(error) => error.into(),
+        error => PyValueError::new_err(error.to_string()),
+    }
+}
+
+impl From<parquet::CheckpointReadError> for PyErr {
+    fn from(error: parquet::CheckpointReadError) -> Self {
+        match error {
+            parquet::CheckpointReadError::Io(error) => source_io_error(error, None),
+            error => PyValueError::new_err(error.to_string()),
+        }
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "CheckpointReader")]
+struct PyCheckpointReader(parquet::CheckpointReader);
+
+#[pymethods]
+impl PyCheckpointReader {
+    #[new]
+    fn new(py: Python<'_>, path: PathBuf) -> PyResult<Self> {
+        Ok(Self(py.detach(|| parquet::CheckpointReader::open(&path))?))
+    }
+
+    fn empty_batch(&self) -> TextBatch {
+        TextBatch(self.0.empty_batch())
+    }
+
+    #[pyo3(signature = (columns=None))]
+    fn read(
+        &mut self,
+        py: Python<'_>,
+        columns: Option<Vec<String>>,
+    ) -> PyResult<Option<TextBatch>> {
+        Ok(py
+            .detach(|| self.0.read_group(columns.as_deref()))?
+            .map(TextBatch))
+    }
+}
+
+impl From<parquet::ParquetWriteError> for PyErr {
+    fn from(error: parquet::ParquetWriteError) -> Self {
+        match error {
+            parquet::ParquetWriteError::Io(error) => source_io_error(error, None),
+            error => PyValueError::new_err(error.to_string()),
+        }
+    }
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "ParquetBatchWriter")]
+struct PyParquetBatchWriter(Option<parquet::ParquetBatchWriter<BufWriter<File>>>);
+
+#[pymethods]
+impl PyParquetBatchWriter {
+    #[new]
+    fn new(path: PathBuf, schema: &Bound<'_, PyCapsule>) -> PyResult<Self> {
+        let stream = arrow_reader(schema)?;
+        let ArrowDataType::Struct(fields) = stream.field().dtype() else {
+            return Err(PyValueError::new_err("expected a Parquet struct schema"));
+        };
+        let file = File::create(&path).map_err(|error| source_io_error(error, Some(&path)))?;
+        let writer = schema
+            .py()
+            .detach(|| parquet::ParquetBatchWriter::new(BufWriter::new(file), fields))?;
+        Ok(Self(Some(writer)))
+    }
+
+    fn write(&mut self, capsule: &Bound<'_, PyCapsule>) -> PyResult<()> {
+        let writer = self
+            .0
+            .as_mut()
+            .ok_or_else(|| PyValueError::new_err("Parquet writer is closed"))?;
+        for array in arrow_batches(capsule)? {
+            let array = array?;
+            let batch = arrow_struct(array.as_ref())?;
+            capsule.py().detach(|| writer.write_group(batch))?;
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, py: Python<'_>) -> PyResult<u64> {
+        let writer = self
+            .0
+            .take()
+            .ok_or_else(|| PyValueError::new_err("Parquet writer is closed"))?;
+        Ok(py.detach(|| writer.finish())?)
+    }
+
+    fn close(&mut self) {
+        self.0 = None;
+    }
+}
+
+fn arrow_reader(
     capsule: &Bound<'_, PyCapsule>,
-) -> PyResult<impl Iterator<Item = PyResult<Box<dyn Array>>>> {
+) -> PyResult<ArrowArrayStreamReader<Box<ArrowArrayStream>>> {
     let pointer = capsule
         .pointer_checked(Some(c"arrow_array_stream"))?
         .cast::<ArrowArrayStream>();
@@ -1234,8 +1464,14 @@ fn arrow_batches(
     // stream for the capsule destructor and the reader releases the original.
     let stream = unsafe { pointer.as_ptr().replace(ArrowArrayStream::empty()) };
     // SAFETY: the source is the Arrow stream exported by the Polars DataFrame.
-    let mut reader = unsafe { ArrowArrayStreamReader::try_new(Box::new(stream)) }
-        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+    unsafe { ArrowArrayStreamReader::try_new(Box::new(stream)) }
+        .map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+fn arrow_batches(
+    capsule: &Bound<'_, PyCapsule>,
+) -> PyResult<impl Iterator<Item = PyResult<Box<dyn Array>>>> {
+    let mut reader = arrow_reader(capsule)?;
     Ok(std::iter::from_fn(move || {
         // SAFETY: Polars yields Arrow arrays that match the stream's schema.
         unsafe { reader.next() }
@@ -1243,11 +1479,57 @@ fn arrow_batches(
     }))
 }
 
+#[pyfunction]
+fn encode_text_batch(
+    capsule: &Bound<'_, PyCapsule>,
+    csv: bool,
+) -> PyResult<(Option<TextBatch>, Option<usize>)> {
+    let py = capsule.py();
+    let mut arrays = arrow_batches(capsule)?;
+    let Some(array) = arrays.next() else {
+        return Ok((None, None));
+    };
+    let array = array?;
+    let batch = arrow_struct(array.as_ref())?;
+    if arrays.next().is_some() {
+        return Ok((None, None));
+    }
+    use text::output::TextEncodingError;
+    match py.detach(|| text::output::encode_batch(batch, csv)) {
+        Ok(encoded) => Ok((Some(TextBatch(encoded)), None)),
+        Err(TextEncodingError::Value(column)) => Ok((None, Some(column))),
+        Err(TextEncodingError::Unsupported) => Ok((None, None)),
+    }
+}
+
 fn arrow_struct(array: &dyn Array) -> PyResult<&StructArray> {
     array
         .as_any()
         .downcast_ref::<StructArray>()
         .ok_or_else(|| PyValueError::new_err("expected an Arrow struct batch"))
+}
+
+#[pyfunction]
+fn partition_checkpoint_batch(
+    capsule: &Bound<'_, PyCapsule>,
+    flags: Vec<String>,
+    columns: Vec<String>,
+    index: String,
+) -> PyResult<Option<(TextBatch, Option<TextBatch>)>> {
+    let py = capsule.py();
+    let mut stream = arrow_batches(capsule)?;
+    let Some(array) = stream.next() else {
+        return Ok(None);
+    };
+    let array = array?;
+    let batch = arrow_struct(array.as_ref())?;
+    if stream.next().is_some() {
+        return Ok(None);
+    }
+    let (valid, rejected) = py
+        .detach(|| crate::issue_masks::partition_checkpoint(batch, &flags, &columns, &index))
+        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
+    Ok(Some((TextBatch(valid), rejected.map(TextBatch))))
 }
 
 #[pyclass(module = "chooong.datamorph.rust", name = "IssueMaskCounts")]
@@ -1506,6 +1788,181 @@ impl PyNdjsonOutputWriter {
     fn close(&mut self) {
         self.0 = None;
     }
+}
+
+#[pyclass(module = "chooong.datamorph.rust", name = "RejectingTextReader")]
+struct PyRejectingTextReader {
+    source: text::source::TextSource<BufReader<File>>,
+    flags: Vec<String>,
+    resume: Option<(u64, u64)>,
+}
+
+impl PyRejectingTextReader {
+    fn open(path: &Path, offset: u64) -> PyResult<BufReader<File>> {
+        let mut file = File::open(path).map_err(|error| source_io_error(error, Some(path)))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|error| source_io_error(error, Some(path)))?;
+        Ok(BufReader::with_capacity(TEXT_BUFFER_BYTES, file))
+    }
+}
+
+#[pymethods]
+impl PyRejectingTextReader {
+    #[staticmethod]
+    fn csv(
+        path: PathBuf,
+        columns: Vec<(String, String, String)>,
+        limit: usize,
+        position: (u64, u64),
+        dialect: (char, String),
+        encoding: &str,
+        json: Option<(usize, usize)>,
+    ) -> PyResult<Option<Self>> {
+        use text::source::{TextSource, TextSourceError, ValueErrors};
+        let (schema, flags) = rejecting_text_schema(columns, json.is_some())?;
+        let Some(schema) = schema else {
+            return Ok(None);
+        };
+        let input = Self::open(&path, position.0)?;
+        let dialect = CsvDialect::new(dialect.0, dialect.1)?;
+        let json = json.map(|(max_depth, max_nodes)| text::JsonCellOptions {
+            max_depth,
+            max_nodes,
+        });
+        let result = TextSource::csv(
+            input,
+            schema,
+            text::source::CsvSourceOptions {
+                dialect,
+                encoding: encoding.parse()?,
+                json,
+            },
+            limit,
+            ValueErrors::RejectRow,
+            text::source::SourcePosition {
+                offset: position.0,
+                index: position.1,
+            },
+        );
+        match result {
+            Ok(source) => Ok(Some(Self {
+                source,
+                flags,
+                resume: None,
+            })),
+            Err(TextSourceError::Csv {
+                cause: CsvError::Io(error),
+                ..
+            }) => Err(source_io_error(error, Some(&path))),
+            Err(_) => Ok(None),
+        }
+    }
+
+    #[staticmethod]
+    fn ndjson(
+        path: PathBuf,
+        columns: Vec<(String, String, String)>,
+        limit: usize,
+        position: (u64, u64),
+        limits: (usize, usize),
+        field_policy: (bool, bool),
+    ) -> PyResult<Option<Self>> {
+        use text::source::{TextSource, ValueErrors};
+        let (schema, flags) = rejecting_text_schema(columns, true)?;
+        let Some(schema) = schema else {
+            return Ok(None);
+        };
+        let input = Self::open(&path, position.0)?;
+        let options = text::NdjsonOptions {
+            limits: text::JsonCellOptions {
+                max_depth: limits.0,
+                max_nodes: limits.1,
+            },
+            missing_fields_error: field_policy.0,
+            ignore_unknown_fields: field_policy.1,
+        };
+        let source = TextSource::ndjson(
+            input,
+            schema,
+            options,
+            limit,
+            ValueErrors::RejectRow,
+            text::source::SourcePosition {
+                offset: position.0,
+                index: position.1,
+            },
+        )
+        .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        Ok(Some(Self {
+            source,
+            flags,
+            resume: None,
+        }))
+    }
+
+    #[getter]
+    fn resume_position(&self) -> Option<(u64, u64)> {
+        self.resume
+    }
+
+    fn read(&mut self, py: Python<'_>, rows: usize, bytes: usize) -> PyResult<Option<TextBatch>> {
+        use polars_arrow::array::BooleanArray;
+        use text::source::{SourceBatch, TextSourceError};
+        let position = self.source.position();
+        let SourceBatch {
+            rows: batch,
+            issues,
+        } = match py.detach(|| self.source.read_batch(rows, bytes)) {
+            Ok(Some(batch)) => batch,
+            Ok(None) => return Ok(None),
+            Err(TextSourceError::Csv {
+                cause: CsvError::Io(error),
+                ..
+            })
+            | Err(TextSourceError::Ndjson {
+                cause: NdjsonError::Io(error),
+                ..
+            }) => {
+                return Err(source_io_error(error, None));
+            }
+            Err(_) => {
+                self.resume = Some((position.offset, position.index));
+                return Ok(None);
+            }
+        };
+        py.detach(|| {
+            let count = batch.len();
+            let mut fields = batch.fields().to_vec();
+            let mut columns = batch.values().to_vec();
+            let mut masks = vec![vec![false; count]; self.flags.len()];
+            for issue in issues {
+                masks[issue.column][(issue.record_index - position.index) as usize] = true;
+            }
+            for (name, mask) in self.flags.iter().zip(masks) {
+                fields.push(Field::new(
+                    name.as_str().into(),
+                    ArrowDataType::Boolean,
+                    true,
+                ));
+                columns.push(BooleanArray::from_slice(mask).boxed());
+            }
+            StructArray::try_new(ArrowDataType::Struct(fields), count, columns, None)
+                .map(TextBatch)
+                .map(Some)
+                .map_err(|error| PyRuntimeError::new_err(error.to_string()))
+        })
+    }
+}
+
+fn rejecting_text_schema(
+    columns: Vec<(String, String, String)>,
+    allow_nested: bool,
+) -> PyResult<(Option<TextSchema<ColumnType>>, Vec<String>)> {
+    let (schema, flags) = columns
+        .into_iter()
+        .map(|(name, dtype, flag)| ((name, dtype), flag))
+        .unzip();
+    Ok((native_text_schema(schema, allow_nested)?, flags))
 }
 
 impl From<FlatTextError> for PyErr {
@@ -1823,6 +2280,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;
     module.add_function(wrap_pyfunction!(json_structure_fits, module)?)?;
     module.add_function(wrap_pyfunction!(try_decode_json_record, module)?)?;
+    module.add_function(wrap_pyfunction!(encode_text_batch, module)?)?;
     module.add_function(wrap_pyfunction!(validate_local_path, module)?)?;
     module.add_function(wrap_pyfunction!(validate_artifact_name, module)?)?;
     module.add_function(wrap_pyfunction!(first_duplicate_step_id, module)?)?;
@@ -1858,8 +2316,10 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
             "InvalidPublicationFile",
             module.py().get_type::<InvalidPublicationFile>(),
         )?;
-        module.add_function(wrap_pyfunction!(prepare_generation_artifact, module)?)?;
+        module.add_function(wrap_pyfunction!(stage_generation_artifact, module)?)?;
+        module.add_function(wrap_pyfunction!(prepare_publication_permissions, module)?)?;
         module.add_function(wrap_pyfunction!(sync_publication_directory, module)?)?;
+        module.add_function(wrap_pyfunction!(commit_publication_generation, module)?)?;
         module.add_function(wrap_pyfunction!(write_publication_manifest, module)?)?;
         module.add_function(wrap_pyfunction!(mark_workspace, module)?)?;
         module.add_function(wrap_pyfunction!(lease_workspace_for_cleanup, module)?)?;
@@ -1888,8 +2348,12 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyCheckpointStage>()?;
     module.add_class::<PyCgroupV2>()?;
     module.add_class::<PyRunBudget>()?;
+    module.add_function(wrap_pyfunction!(partition_checkpoint_batch, module)?)?;
     module.add_class::<PyIssueMaskCounts>()?;
     module.add_class::<ParquetParts>()?;
+    module.add_class::<PyParquetBatchWriter>()?;
+    module.add_class::<PyCheckpointReader>()?;
+    module.add_class::<PyCheckpointEvents>()?;
     module.add_class::<PyParquetRowGroupBudget>()?;
     module.add_class::<CsvRecordReader>()?;
     module.add_class::<PyCsvOutputWriter>()?;
@@ -1900,5 +2364,6 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.py().get_type::<TextInvalidEncoding>(),
     )?;
     module.add("TextRecordLimit", module.py().get_type::<TextRecordLimit>())?;
+    module.add_class::<PyRejectingTextReader>()?;
     module.add_class::<FlatTextReader>()
 }

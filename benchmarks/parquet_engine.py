@@ -241,7 +241,7 @@ ERROR_FIELDS: Final = {
     "step_id": "parse",
     "plugin": "core.cast",
     "code": "CAST_INVALID",
-    "message": "Non-null value cannot be cast to Int64",
+    "message": "Non-null value cannot be cast to Int64 without loss",
     "field": "menge",
     "raw_value": None,
 }

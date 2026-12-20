@@ -51,17 +51,6 @@ class BoundIssue:
         value = pl.when(pl.col(self.alias)).then(self.rule.raw_value)
         return (self.diagnostic_value.expression(value).alias(self.raw_alias),)
 
-    def event(self) -> pl.Expr:
-        raw = pl.col(self.raw_alias) if self.raw_alias is not None else pl.lit(None, pl.String)
-        return pl.struct(
-            pl.lit(self.step_id).alias("step_id"),
-            pl.lit(self.plugin_id).alias("plugin"),
-            pl.lit(self.rule.code).alias("code"),
-            pl.lit(self.rule.message).alias("message"),
-            pl.lit(self.rule.field, pl.String).alias("field"),
-            raw.alias("raw_value"),
-        )
-
 
 @dataclass(frozen=True, slots=True)
 class CompiledExpression:
@@ -163,21 +152,3 @@ class Checkpoint:
 
     def valid(self) -> pl.LazyFrame:
         return self.frame.filter(~self.rejected()).drop(self.issue_columns())
-
-    def events(self, index: str) -> pl.LazyFrame:
-        rejected = self.frame.filter(self.rejected())
-        position = pl.col(index).alias("record_index")
-        if len(self.issues) == 1:
-            return rejected.select(position, self.issues[0].event().alias("event")).unnest("event")
-        return (
-            rejected.select(
-                position,
-                pl.concat_list(
-                    pl.when(pl.col(issue.alias)).then(issue.event()) for issue in self.issues
-                )
-                .list.drop_nulls()
-                .alias("event"),
-            )
-            .explode("event", empty_as_null=False)
-            .unnest("event")
-        )

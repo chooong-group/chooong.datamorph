@@ -32,6 +32,7 @@ from chooong.datamorph.adapters.filesystem import (
 from chooong.datamorph.adapters.generation import (
     PublicationDurabilityError,
     PublicationManifest,
+    commit_publication_generation,
     sync_directory,
     validate_artifact_name,
     write_artifact,
@@ -46,7 +47,6 @@ from chooong.datamorph.adapters.parquet import (
 )
 from chooong.datamorph.adapters.publication import (
     missing_names_alias,
-    publication_lock,
 )
 from chooong.datamorph.adapters.resources import RunBudget, verify_cgroup
 from chooong.datamorph.adapters.text_io import (
@@ -336,15 +336,16 @@ class ExecutionPlan:
         sync_directory(artifacts)
         sync_directory(workspace)
         generation = target.path.parent / manifest.generation
-        with publication_lock(target.path.parent):
-            budget.deadline()
-            artifacts.rename(generation)
-            sync_directory(target.path.parent)
-            target.commit(pending, expected, durable=True)
-            try:
-                sync_directory(target.path.parent)
-            except OSError as exc:
-                raise PublicationDurabilityError(target.path) from exc
+        failure = commit_publication_generation(
+            (artifacts, generation, pending, target.path),
+            budget.deadline,
+            lambda: target.prepare_commit(pending, expected, durable=True),
+            sync_directory,
+        )
+        if failure is not None:
+            if not isinstance(failure, OSError):
+                raise failure
+            raise PublicationDurabilityError(target.path) from failure
         return replace(
             report,
             output_file=generation / manifest.output.name,
@@ -421,7 +422,6 @@ class ExecutionPlan:
                 staged,
                 diagnostics,
                 self.write_result,
-                write_checkpoint=self.write_parquet_result,
                 abort=self.abort if self.abort_at_checkpoint else None,
                 scratch=scratch,
                 budget=budget,

@@ -16,9 +16,13 @@
 - Decode nested NDJSON records and JSON cells in CSV directly into typed
   Arrow batches in Rust, preserving large integers, fixed-point values and
   the existing diagnostic behavior.
+- Encode typed CSV and NDJSON output batches, and read and write Parquet
+  checkpoints and their ordered diagnostic events in Rust.
+- Apply POSIX output permissions and verify committed generations in Rust.
 
 ### Fixed
 
+- Clean up the staged generation when a competing publication wins.
 - Prevent a late Parquet partition writer from recreating the staging directory
   after a pipeline aborts.
 

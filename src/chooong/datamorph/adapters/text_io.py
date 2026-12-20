@@ -65,8 +65,10 @@ from chooong.datamorph.rust import (
     FlatTextReader,
     NdjsonOutputWriter,
     NdjsonRecordReader,
+    RejectingTextReader,
     TextInvalidEncoding,
     TextRecordLimit,
+    encode_text_batch,
     try_decode_json_record,
 )
 
@@ -422,7 +424,49 @@ class TextReader:
                 return
             offset = resume
             native = None
+        if self.issues and all(issue.raw_alias is None for issue in self.issues):
+            checked = self.rejection_reader(limit, decoder, (offset, index))
+            if checked is not None:
+                while (arrow := checked.read(size, max_bytes)) is not None:
+                    batch = pl.DataFrame(arrow)
+                    index += batch.height
+                    self.check_row_index(index)
+                    yield batch
+                if checked.resume_position is None:
+                    return
+                offset, index = checked.resume_position
         yield from self.generic_batches(size, max_bytes, decoder, limit, offset=offset, index=index)
+
+    def rejection_reader(
+        self, limit: int, decoder: JsonRecords, position: tuple[int, int]
+    ) -> RejectingTextReader | None:
+        source = self.source
+        columns = [
+            (column.name, column.dtype, issue.alias)
+            for column, issue in zip(source.columns, self.issues, strict=True)
+        ]
+        limits = (decoder.depth, decoder.nodes)
+        if isinstance(source, CsvSource):
+            return RejectingTextReader.csv(
+                self.path,
+                columns,
+                limit,
+                position,
+                (source.delimiter, source.null_marker),
+                source.encoding,
+                limits if source.nested is CsvNested.JSON else None,
+            )
+        return RejectingTextReader.ndjson(
+            self.path,
+            columns,
+            limit,
+            position,
+            limits,
+            (
+                source.missing_fields is MissingFields.ERROR,
+                source.unknown_fields is UnknownFields.IGNORE,
+            ),
+        )
 
     def generic_batches(
         self,
@@ -569,6 +613,14 @@ def csv_value(expr: pl.Expr, dtype: pl.DataType | DataTypeClass) -> pl.Expr:
     return expr.cast(pl.String)
 
 
+def output_value_error(name: str, dtype: pl.DataType) -> ValueError:
+    return ValueError(
+        f"output column {name!r} ({dtype}): "
+        "timestamp is outside UTC years 0001–9999, "
+        "date is out of range, or float is non-finite"
+    )
+
+
 def encoded(batch: pl.DataFrame, schema: pl.Schema, *, csv: bool) -> pl.DataFrame:
     expressions: list[pl.Expr] = []
     invalid: list[pl.Expr] = []
@@ -581,11 +633,7 @@ def encoded(batch: pl.DataFrame, schema: pl.Schema, *, csv: bool) -> pl.DataFram
     if invalid:
         for name, hit in batch.select(invalid).row(0, named=True).items():
             if hit:
-                raise ValueError(
-                    f"output column {name!r} ({schema[name]}): "
-                    "timestamp is outside UTC years 0001–9999, "
-                    "date is out of range, or float is non-finite"
-                )
+                raise output_value_error(name, schema[name])
     return batch.select(expressions)
 
 
@@ -634,10 +682,20 @@ def write_text(
             nonlocal rows
             if validate is not None:
                 batch = validate(batch)
-            values = encoded(batch, schema, csv=csv_output is not None)
+            csv = csv_output is not None
+            visible = batch.select(cs.by_name(*schema)).rechunk()
+            values, invalid = encode_text_batch(visible.__arrow_c_stream__(), csv)
+            if invalid is not None:
+                name, dtype = columns[invalid]
+                raise output_value_error(name, dtype)
+            stream = (
+                values.__arrow_c_stream__()
+                if values is not None
+                else encoded(batch, schema, csv=csv).rechunk().__arrow_c_stream__()
+            )
             if csv_output is not None:
                 # Preserve the morsel's error priority across all its columns.
-                collision = csv_output.write(values.rechunk().__arrow_c_stream__())
+                collision = csv_output.write(stream)
                 if collision is not None:
                     name, dtype = columns[collision]
                     raise ValueError(
@@ -645,7 +703,7 @@ def write_text(
                         "value collides with the configured null marker"
                     )
             elif ndjson is not None:
-                ndjson.write(values.__arrow_c_stream__())
+                ndjson.write(stream)
             rows += batch.height
 
         # Consume streaming morsels without gathering them into fixed row-count batches.

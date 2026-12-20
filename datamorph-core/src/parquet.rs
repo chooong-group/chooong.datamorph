@@ -11,6 +11,12 @@ const MAGIC: &[u8; 4] = b"PAR1";
 pub const ROW_GROUP_ROWS: usize = 8192;
 pub const ROW_GROUP_BYTES: usize = 16 * 1024 * 1024;
 
+mod read;
+mod write;
+
+pub use read::{CheckpointReadError, CheckpointReader};
+pub use write::{ParquetBatchWriter, ParquetWriteError};
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct RowGroupFlush {
     pub before: bool,

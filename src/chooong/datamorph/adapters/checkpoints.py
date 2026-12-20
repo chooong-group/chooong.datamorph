@@ -10,12 +10,13 @@ from typing import Never, Self
 
 import polars as pl
 import polars.selectors as cs
+from polars.io.plugins import register_io_source
 
 from chooong.datamorph.adapters.parquet import (
+    ROW_GROUP_SIZE,
     ParquetGroups,
-    scan,
+    scan_checkpoint,
     write_adaptive_parquet,
-    write_parquet,
 )
 from chooong.datamorph.adapters.resources import RunBudget
 from chooong.datamorph.adapters.text_io import open_ndjson_output
@@ -28,7 +29,12 @@ from chooong.datamorph.core.reject import (
     CompiledSource,
     CompiledStep,
 )
-from chooong.datamorph.rust import CheckpointStage, plan_checkpoints
+from chooong.datamorph.rust import (
+    CheckpointEvents,
+    CheckpointStage,
+    partition_checkpoint_batch,
+    plan_checkpoints,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,8 +65,46 @@ class Diagnostics:
                     ) from cause
                 raise type(cause)(str(cause)) from cause
         else:
-            write_parquet(frame, self.path)
+            write_adaptive_parquet(frame, self.path)
         self.path.chmod(0o600)
+
+
+def checkpoint_events(path: Path, index: str, issues: tuple[BoundIssue, ...]) -> pl.LazyFrame:
+    rules = [
+        (
+            issue.alias,
+            issue.step_id,
+            issue.plugin_id,
+            issue.rule.code,
+            issue.rule.message,
+            issue.rule.field,
+            issue.raw_alias,
+        )
+        for issue in issues
+    ]
+
+    def batches(
+        with_columns: list[str] | None,
+        predicate: pl.Expr | None,
+        n_rows: int | None,
+        batch_size: int | None,
+    ) -> Iterator[pl.DataFrame]:
+        events = CheckpointEvents(path, index, rules)
+        maximum = min(batch_size or ROW_GROUP_SIZE, ROW_GROUP_SIZE)
+        remaining = n_rows
+        while remaining is None or remaining > 0:
+            arrow = events.read(maximum)
+            if arrow is None:
+                return
+            batch = pl.DataFrame(arrow)
+            if predicate is not None:
+                batch = batch.filter(predicate)
+            if remaining is not None:
+                batch = batch.head(remaining)
+                remaining -= batch.height
+            yield batch if with_columns is None else batch.select(cs.by_name(*with_columns))
+
+    return register_io_source(batches, schema=ERROR_SCHEMA, validate_schema=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,14 +156,29 @@ class RejectPartition:
     rejected: ParquetGroups | None = None
 
     def valid(self, batch: pl.DataFrame) -> pl.DataFrame:
-        mask = batch.select(self.checkpoint.needs_validation()).to_series()
         issues = self.checkpoint.issue_columns()
+        split = partition_checkpoint_batch(
+            batch.rechunk().__arrow_c_stream__(),
+            [issue.alias for issue in self.checkpoint.issues],
+            issues,
+            self.index,
+        )
+        if split is not None:
+            valid, rejected = split
+            if rejected is not None:
+                self.write_rejected(pl.DataFrame(rejected))
+            return pl.DataFrame(valid)
+        # An empty Arrow stream does not expose a record batch.
+        mask = batch.select(self.checkpoint.needs_validation()).to_series()
         if mask.any():
-            if self.rejected is None:
-                self.rejected = ParquetGroups(self.path)
-            self.rejected.write(batch.select(cs.by_name(self.index, *issues)).filter(mask))
+            self.write_rejected(batch.select(cs.by_name(self.index, *issues)).filter(mask))
             batch = batch.filter(~mask)
         return batch.drop(issues)
+
+    def write_rejected(self, batch: pl.DataFrame) -> None:
+        if self.rejected is None:
+            self.rejected = ParquetGroups(self.path)
+        self.rejected.write(batch)
 
     def finish(self) -> int:
         if self.rejected is None:
@@ -215,7 +274,6 @@ class RejectPlan:
         diagnostics: Diagnostics | None,
         write_result: ResultWriter,
         *,
-        write_checkpoint: Callable[[pl.LazyFrame, Path], int],
         abort: Callable[[BoundIssue], Never] | None = None,
         scratch: Path | None = None,
         budget: RunBudget,
@@ -234,9 +292,7 @@ class RejectPlan:
             if stage.checkpoint is None:
                 continue
             path = (scratch or output.parent) / stage.checkpoint
-            files = self.materialize(
-                stage, frame, path, write_checkpoint, output=output, write_result=write_result
-            )
+            files = self.materialize(stage, frame, path, output=output, write_result=write_result)
             budget.scratch(path.parent)
             if isinstance(step, CompiledSource):
                 source_rows = files.rows
@@ -248,7 +304,8 @@ class RejectPlan:
                 rejected_rows += checkpoint.count(by_code, abort)
                 budget.errors(by_code.total())
             if diagnostics is not None:
-                fragment = self.write_events(stage, checkpoint, diagnostics, route, path.parent)
+                events_path = (files.rejected or path) if checkpoint is not None else None
+                fragment = self.write_events(stage, events_path, diagnostics, route, path.parent)
                 if fragment is not None:
                     budget.scratch(fragment.parent)
                     fragments.append(fragment)
@@ -272,7 +329,6 @@ class RejectPlan:
         stage: RejectStage,
         frame: pl.LazyFrame,
         path: Path,
-        write_checkpoint: Callable[[pl.LazyFrame, Path], int],
         *,
         output: Path,
         write_result: ResultWriter,
@@ -287,22 +343,26 @@ class RejectPlan:
                     rows = write_adaptive_parquet(frame, path, validate=partition.valid)
                 invalid = partition.finish()
             rejected = partition.path if invalid else None
-            events = Checkpoint(scan(rejected), stage.step.issues) if rejected is not None else None
+            events = (
+                Checkpoint(scan_checkpoint(rejected), stage.step.issues)
+                if rejected is not None
+                else None
+            )
             return StageFiles(
                 rows + invalid,
-                frame if direct else scan(path),
+                frame if direct else scan_checkpoint(path),
                 events,
                 rejected,
                 output_rows=rows if direct else None,
             )
-        rows = write_checkpoint(frame, path)
-        checkpoint = Checkpoint(scan(path), stage.step.issues)
+        rows = write_adaptive_parquet(frame, path)
+        checkpoint = Checkpoint(scan_checkpoint(path), stage.step.issues)
         return StageFiles(rows, checkpoint.valid(), checkpoint)
 
     def write_events(
         self,
         stage: RejectStage,
-        checkpoint: Checkpoint | None,
+        events_path: Path | None,
         diagnostics: Diagnostics,
         route: DiagnosticRoute,
         scratch: Path,
@@ -310,13 +370,15 @@ class RejectPlan:
         if route is DiagnosticRoute.DIRECT:
             events = (
                 pl.LazyFrame(schema=ERROR_SCHEMA)
-                if checkpoint is None
-                else checkpoint.events(self.index)
+                if events_path is None
+                else checkpoint_events(events_path, self.index, stage.step.issues)
             )
             diagnostics.write(events)
-        elif checkpoint is not None and stage.fragment is not None:
+        elif events_path is not None and stage.fragment is not None:
             fragment = scratch / stage.fragment
-            write_parquet(checkpoint.events(self.index), fragment)
+            write_adaptive_parquet(
+                checkpoint_events(events_path, self.index, stage.step.issues), fragment
+            )
             return fragment
         return None
 
@@ -327,7 +389,9 @@ class RejectPlan:
         if diagnostics is None:
             return
         if route is DiagnosticRoute.FRAGMENTS and fragments:
-            diagnostics.write(pl.concat([scan(path) for path in fragments], parallel=False))
+            diagnostics.write(
+                pl.concat([scan_checkpoint(path) for path in fragments], parallel=False)
+            )
         elif route in (DiagnosticRoute.EMPTY, DiagnosticRoute.FRAGMENTS):
             diagnostics.write(pl.LazyFrame(schema=ERROR_SCHEMA))
 

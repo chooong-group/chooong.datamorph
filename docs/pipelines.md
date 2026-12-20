@@ -880,8 +880,8 @@ is CSV or NDJSON, valid rows go directly to the staged result. All issue
 counts and null-mask checks complete before publication.
 
 Multiple issue-producing steps can stage one diagnostic fragment per
-step. The diagnostic sink preserves step order, then source record order,
-then rule declaration order. Budget for adjacent checkpoints, reject
+step. The Rust checkpoint reader emits diagnostic batches in step order, then source
+record order, then rule declaration order. Budget for adjacent checkpoints, reject
 partitions, diagnostic fragments, staged outputs and existing destinations.
 Text-reader batches contain up to 8,192 records and 16 MiB of encoded input.
 The Rust reader sends typed CSV and NDJSON batches to Polars through Arrow,

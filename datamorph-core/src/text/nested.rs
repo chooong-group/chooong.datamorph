@@ -58,13 +58,13 @@ impl NdjsonOptions {
 }
 
 #[derive(Default)]
-struct FieldPolicy {
-    missing_error: bool,
-    ignore_unknown: bool,
+pub(super) struct FieldPolicy {
+    pub(super) missing_error: bool,
+    pub(super) ignore_unknown: bool,
 }
 
 impl FieldPolicy {
-    fn member<'a>(
+    pub(super) fn member<'a>(
         &self,
         object: &mut IndexMap<Cow<'a, str>, JsonValue<'a>>,
         name: &str,
@@ -81,7 +81,7 @@ impl FieldPolicy {
             .then_some(())
     }
 
-    fn convert<'a>(&self, kind: &ColumnType, value: JsonValue<'a>) -> Option<Value<'a>> {
+    pub(super) fn convert<'a>(&self, kind: &ColumnType, value: JsonValue<'a>) -> Option<Value<'a>> {
         match (kind, value) {
             (_, JsonValue::Null) => Some(Value::Null),
             (ColumnType::Boolean, JsonValue::Boolean(value)) => Some(Value::Boolean(value)),
@@ -120,15 +120,16 @@ impl FieldPolicy {
 
 // Ignored fields are still decoded by the compatibility path. Retry there
 // when a number may exceed CPython's integer or Decimal parser bounds.
-fn compatible_numbers(value: &JsonValue<'_>) -> bool {
+pub(super) fn compatible_number(text: &str) -> bool {
+    text.len() <= 640
+        && text
+            .split_once(['e', 'E'])
+            .is_none_or(|(_, exponent)| exponent.trim_start_matches(['-', '+']).len() <= 9)
+}
+
+pub(super) fn compatible_numbers(value: &JsonValue<'_>) -> bool {
     match value {
-        JsonValue::Number(number) => {
-            number.text.len() <= 640
-                && number
-                    .text
-                    .split_once(['e', 'E'])
-                    .is_none_or(|(_, exponent)| exponent.trim_start_matches(['-', '+']).len() <= 9)
-        }
+        JsonValue::Number(number) => compatible_number(number.text),
         JsonValue::Array(values) => values.iter().all(compatible_numbers),
         JsonValue::Object(fields) => fields.values().all(compatible_numbers),
         _ => true,

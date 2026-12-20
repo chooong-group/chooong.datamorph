@@ -23,11 +23,10 @@ from chooong.datamorph import (
     recover_publication,
 )
 from chooong.datamorph import pipeline as engine
-from chooong.datamorph.adapters import filesystem
 from chooong.datamorph.adapters.checkpoints import Diagnostics
+from chooong.datamorph.adapters.filesystem import Destination, SourceVersion
 from chooong.datamorph.adapters.generation import sync_directory
 from chooong.datamorph.adapters.resources import RunBudget
-from chooong.datamorph.rust import commit_staged_file
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
 
@@ -133,13 +132,18 @@ def test_directory_sync_error_after_commit_preserves_visible_generation(
 
 
 def interrupted_publish(parent: Path) -> None:
-    def interrupt(staged: Path, target: Path, replace: bool) -> None:
-        if target == parent / "latest.json":
+    prepare = Destination.prepare_commit
+
+    def interrupt(
+        target: Destination, staged: Path, expected: SourceVersion | None, *, durable: bool
+    ) -> bool:
+        replace = prepare(target, staged, expected, durable=durable)
+        if target.path == parent / "latest.json":
             assert replace
             os.kill(os.getpid(), signal.SIGKILL)
-        commit_staged_file(staged, target, replace)
+        return replace
 
-    with patch.object(filesystem, "commit_staged_file", interrupt):
+    with patch.object(Destination, "prepare_commit", interrupt):
         compile_plan(parent, overwrite=True).run()
 
 
@@ -194,3 +198,7 @@ def test_concurrent_generations_do_not_mix_artifacts(
     assert first.output_file.is_file()
     assert first.error_file is not None
     assert first.error_file.is_file()
+    assert set(tmp_path.glob("datamorph-generation-*")) == {
+        first.output_file.parent,
+        winner.output_file.parent,
+    }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -22,9 +23,12 @@ if os.name == "posix":
     from chooong.datamorph.rust import (
         InvalidPublicationFile,
         RecoveryDirectory,
-        prepare_generation_artifact,
+        stage_generation_artifact,
         sync_publication_directory,
         write_publication_manifest,
+    )
+    from chooong.datamorph.rust import (
+        commit_publication_generation as _commit_publication_generation,
     )
 
 Count = Annotated[int, Field(ge=0)]
@@ -86,27 +90,28 @@ class PublicationManifest(BaseModel):
         return self
 
 
+def commit_publication_generation(
+    paths: tuple[Path, Path, Path, Path],
+    before_publish: Callable[[], None],
+    prepare_manifest: Callable[[], bool],
+    sync: Callable[[Path], None],
+) -> BaseException | None:
+    if os.name != "posix":
+        raise ValueError("generation publication requires POSIX file descriptors")
+    return _commit_publication_generation(paths, before_publish, prepare_manifest, sync)
+
+
 def sync_directory(path: Path) -> None:
     sync_publication_directory(path)
 
 
 def write_artifact(staged: Path, folder: Path, name: str) -> PublicationArtifact:
-    size, sha256 = prepare_generation_artifact(staged)
-    artifact = PublicationArtifact(name=name, size=size, sha256=sha256)
-    staged.rename(folder / name)
-    return artifact
+    size, sha256 = stage_generation_artifact(staged, folder, name)
+    return PublicationArtifact(name=name, size=size, sha256=sha256)
 
 
 def write_manifest(path: Path, manifest: PublicationManifest) -> None:
     write_publication_manifest(path, manifest.model_dump_json().encode("utf-8"))
-
-
-def verify_artifact(parent: RecoveryDirectory, artifact: PublicationArtifact) -> None:
-    size, sha256 = parent.fingerprint(artifact.name)
-    if size != artifact.size or sha256 != artifact.sha256:
-        raise PublicationIntegrityError(
-            f"committed artifact {artifact.name!r} failed integrity verification"
-        )
 
 
 def recover_publication(manifest: Path) -> PublicationManifest:
@@ -124,13 +129,14 @@ def recover_published_generation(manifest: Path) -> PublicationManifest:
             record = PublicationManifest.model_validate_json(parent.read_manifest(manifest.name))
         except ValidationError as cause:
             raise PublicationIntegrityError("invalid publication manifest") from cause
-        generation = parent.open_child(record.generation)
-        try:
-            verify_artifact(generation, record.output)
-            if record.errors is not None:
-                verify_artifact(generation, record.errors)
-        finally:
-            generation.close()
+        artifacts = (record.output,) if record.errors is None else (record.output, record.errors)
+        parent.verify_generation(
+            record.generation,
+            [
+                (item.name, item.size if item.size <= 2**64 - 1 else None, item.sha256)
+                for item in artifacts
+            ],
+        )
     except InvalidPublicationFile as cause:
         raise PublicationIntegrityError(str(cause)) from None
     finally:

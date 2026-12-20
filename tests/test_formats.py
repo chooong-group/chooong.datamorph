@@ -129,6 +129,7 @@ def make_config(
     *,
     cast: bool = False,
     error: Path | None = None,
+    include_raw_value: bool = True,
 ) -> PipelineConfig:
     raw: dict[str, object] = {
         "schema_version": 1,
@@ -139,7 +140,7 @@ def make_config(
     if error is not None:
         raw["error_handling"] = {
             "action": "reject_row",
-            "include_raw_value": True,
+            "include_raw_value": include_raw_value,
             "sink": {"format": "ndjson", "path": error, "overwrite": True},
         }
     config = PipelineConfig.model_validate(raw)
@@ -1155,6 +1156,7 @@ def test_nested_json_preserves_null_array_and_diagnostic_position(
         },
         {"format": "ndjson", "path": output},
         error=errors,
+        include_raw_value=False,
     )
     report = Pipeline(config).compile().run()
     assert (report.input_rows, report.output_rows, report.rejected_rows) == (4, 3, 1)
@@ -1164,6 +1166,7 @@ def test_nested_json_preserves_null_array_and_diagnostic_position(
         {"value": {"counts": None, "labels": [None, ""]}},
     ]
     [event] = read_json(errors)
+    assert event["raw_value"] is None
     assert (event["record_index"], event["field"], event["code"]) == (
         2,
         "value",

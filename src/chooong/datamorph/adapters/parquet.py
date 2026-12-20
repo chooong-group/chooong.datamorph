@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from io import BytesIO
 from pathlib import Path
 from typing import Final
 
@@ -11,13 +10,15 @@ import polars as pl
 import polars.selectors as cs
 from polars.datatypes import DataTypeClass
 from polars.io.partition import SinkedPathsCallbackArgs
+from polars.io.plugins import register_io_source
 
 from chooong.datamorph.core.config import WideIntegers
 from chooong.datamorph.core.errors import SchemaError
 from chooong.datamorph.rust import (
     PARQUET_ROW_GROUP_BYTES,
     PARQUET_ROW_GROUP_ROWS,
-    ParquetParts,
+    CheckpointReader,
+    ParquetBatchWriter,
     ParquetRowGroupBudget,
 )
 
@@ -63,21 +64,19 @@ def sized_batches(batch: pl.DataFrame) -> Iterator[pl.DataFrame]:
 
 class ParquetGroups:
     def __init__(self, path: Path) -> None:
-        self.writer = ParquetParts(path)
+        self.path = path
+        self.writer: ParquetBatchWriter | None = None
         self.pending: list[pl.DataFrame] = []
         self.budget = ParquetRowGroupBudget(ROW_GROUP_SIZE, ROW_GROUP_BYTES)
-        self.has_rows = False
 
     def append(self, batch: pl.DataFrame) -> None:
-        # Keep Polars' encodings and Arrow metadata. Internal checkpoints may use wide integers.
-        with BytesIO() as fragment:
-            batch.write_parquet(fragment, row_group_size=max(batch.height, 1))
-            self.writer.append(fragment.getvalue())
+        if self.writer is None:
+            self.writer = ParquetBatchWriter(self.path, batch.__arrow_c_stream__())
+        self.writer.write(batch.rechunk().__arrow_c_stream__())
 
     def flush(self) -> None:
         self.append(pl.concat(self.pending))
         self.pending.clear()
-        self.has_rows = True
 
     def write(self, batch: pl.DataFrame) -> None:
         if batch.is_empty():
@@ -98,13 +97,15 @@ class ParquetGroups:
     ) -> int:
         if self.pending:
             self.flush()
-        if not self.has_rows:
+        if self.writer is None:
             empty = pl.DataFrame(schema=frame.collect_schema())
             self.append(validate(empty) if validate is not None else empty)
+        assert self.writer is not None
         return self.writer.finish()
 
     def close(self) -> None:
-        self.writer.close()
+        if self.writer is not None:
+            self.writer.close()
 
 
 def write_adaptive_parquet(
@@ -129,6 +130,37 @@ def scan(path: Path) -> pl.LazyFrame:
     return pl.scan_parquet(
         path, glob=False, hive_partitioning=False, low_memory=True, parallel="none"
     )
+
+
+def scan_checkpoint(path: Path) -> pl.LazyFrame:
+    schema = pl.DataFrame(CheckpointReader(path).empty_batch()).schema
+
+    def batches(
+        with_columns: list[str] | None,
+        predicate: pl.Expr | None,
+        n_rows: int | None,
+        batch_size: int | None,
+    ) -> Iterator[pl.DataFrame]:
+        reader = CheckpointReader(path)
+        remaining = n_rows
+        # An empty projection still has to retain the row count in Polars.
+        columns = with_columns if with_columns else None
+        while remaining is None or remaining > 0:
+            arrow = reader.read(columns)
+            if arrow is None:
+                return
+            batch = pl.DataFrame(arrow)
+            if predicate is not None:
+                batch = batch.filter(predicate)
+            if remaining is not None:
+                batch = batch.head(remaining)
+                remaining -= batch.height
+            if batch_size:
+                yield from batch.iter_slices(batch_size)
+            else:
+                yield batch
+
+    return register_io_source(batches, schema=schema, validate_schema=True)
 
 
 def write_parquet(frame: pl.LazyFrame, path: Path) -> int:

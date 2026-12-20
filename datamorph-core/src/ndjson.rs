@@ -187,7 +187,7 @@ impl<W: Write> NdjsonWriter<W> {
     }
 }
 
-fn normalized_json(dtype: &ArrowDataType) -> bool {
+pub(crate) fn normalized_json(dtype: &ArrowDataType) -> bool {
     match dtype {
         ArrowDataType::Struct(fields) => fields.iter().all(|field| normalized_json(&field.dtype)),
         ArrowDataType::LargeList(field) | ArrowDataType::FixedSizeList(field, _) => {

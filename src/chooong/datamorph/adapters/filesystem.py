@@ -153,6 +153,12 @@ class Destination:
             self.commit_file(staged, expected, durable=durable)
 
     def commit_file(self, staged: Path, expected: SourceVersion | None, *, durable: bool) -> None:
+        replace = self.prepare_commit(staged, expected, durable=durable)
+        commit_staged_file(staged, self.path, replace=replace)
+
+    def prepare_commit(
+        self, staged: Path, expected: SourceVersion | None, *, durable: bool
+    ) -> bool:
         current = None
         if self.overwrite and expected is not None:
             current = stat_if_present(self.path, follow_symlinks=False)
@@ -162,14 +168,13 @@ class Destination:
                 raise OSError(
                     errno.EINVAL, "overwrite requires a regular destination entry", self.path
                 )
-        if durable:
-            with staged.open("rb") as file:
-                set_publication_permissions(staged, current, self.path)
-                os.fsync(file.fileno())
-        else:
-            set_publication_permissions(staged, current, self.path)
+        set_publication_permissions(
+            staged, self.path if current is not None else None, durable=durable
+        )
+        if current is not None and self.snapshot() != expected:
+            raise occupied(self.path)
         # A free name always uses no-clobber, even if overwrite was enabled.
-        commit_staged_file(staged, self.path, replace=self.overwrite and expected is not None)
+        return self.overwrite and expected is not None
 
 
 @dataclass(frozen=True, slots=True)

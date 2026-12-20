@@ -5,6 +5,8 @@ use std::str::FromStr;
 
 use crate::config::first_duplicate;
 
+pub mod events;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DiagnosticAction {
     Exclude,

@@ -28,9 +28,12 @@ num-bigint = "=0.5.1"
 polars-arrow = { version = "=0.55.1", default-features = false }
 polars-compute = { version = "=0.55.1", default-features = false, features = ["cast", "dtype-decimal", "dtype-i128", "dtype-u128"] }
 polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"], optional = true }
+polars-error = "=0.55.1"
 polars-ffi = { version = "=0.55.1", default-features = false, optional = true }
 polars-json = { version = "=0.55.1", default-features = false }
 polars-row = { version = "=0.55.1", default-features = false }
+polars-utils = { version = "=0.55.1", default-features = false }
+polars-parquet = { version = "=0.55.1", default-features = false, features = ["zstd"] }
 polars-parquet-format = "=0.1.0"
 pyo3 = { version = "=0.30.1", features = ["abi3-py312"], optional = true }
 regex = "=1.13.2"

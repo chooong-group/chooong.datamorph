@@ -28,6 +28,8 @@ use crate::scalar_text::{decode_binary, parse_boolean};
 use crate::temporal::{OffsetPolicy, parse_date, parse_time, parse_timestamp};
 
 mod nested;
+pub mod output;
+pub mod source;
 
 pub use nested::{JsonCellOptions, NdjsonOptions};
 use nested::{NestedValues, ValueSlots};
