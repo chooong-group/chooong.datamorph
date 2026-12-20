@@ -32,6 +32,7 @@ pub mod projection;
 #[cfg(unix)]
 pub mod publication;
 pub mod reference;
+pub mod regional_decimal;
 pub mod registry;
 pub mod run_budget;
 pub mod scalar_text;
