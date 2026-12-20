@@ -1649,6 +1649,17 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("CURRENCY_CONVERT_ID", exchange::CURRENCY_CONVERT_ID)?;
     module.add("DATE_ADD_ID", date_arithmetic::DATE_ADD_ID)?;
     module.add("DATE_DIFF_ID", date_arithmetic::DATE_DIFF_ID)?;
+    module.add("DATE_EXTRACT_ID", date_arithmetic::DATE_EXTRACT_ID)?;
+    module.add("FISCAL_PERIOD_ID", date_arithmetic::FISCAL_PERIOD_ID)?;
+    module.add("DATE_OUT_OF_RANGE", date_arithmetic::DATE_OUT_OF_RANGE)?;
+    module.add(
+        "DATE_OUT_OF_RANGE_MESSAGE",
+        date_arithmetic::DATE_OUT_OF_RANGE_MESSAGE,
+    )?;
+    module.add(
+        "FISCAL_OUT_OF_RANGE_MESSAGE",
+        date_arithmetic::FISCAL_OUT_OF_RANGE_MESSAGE,
+    )?;
     module.add("DATE_ADD_MAX_MONTHS", date_arithmetic::DATE_ADD_MAX_MONTHS)?;
     module.add("DATE_ADD_MAX_DAYS", date_arithmetic::DATE_ADD_MAX_DAYS)?;
     module.add("FIRST_DATE_DAY", date_arithmetic::FIRST_DATE_DAY)?;

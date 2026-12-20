@@ -33,7 +33,12 @@ from chooong.datamorph.rust import (
     DATE_ADD_MAX_MONTHS,
     DATE_ADD_OUT_OF_RANGE_MESSAGE,
     DATE_DIFF_ID,
+    DATE_EXTRACT_ID,
+    DATE_OUT_OF_RANGE,
+    DATE_OUT_OF_RANGE_MESSAGE,
     FIRST_DATE_DAY,
+    FISCAL_OUT_OF_RANGE_MESSAGE,
+    FISCAL_PERIOD_ID,
     LAST_DATE_DAY,
 )
 
@@ -196,8 +201,8 @@ def format_date(inputs: Mapping[str, pl.Expr], params: FormatParams) -> Expressi
         source,
         safe.dt.to_string(params.format),
         source.is_not_null() & safe.is_null(),
-        IssueCode.DATE_OUT_OF_RANGE,
-        "Date is outside the supported years 0001 through 9999",
+        DATE_OUT_OF_RANGE,
+        DATE_OUT_OF_RANGE_MESSAGE,
     )
 
 
@@ -211,7 +216,7 @@ def add_date(inputs: Mapping[str, pl.Expr], params: AddParams) -> ExpressionResu
         source,
         value,
         source.is_not_null() & value.is_null(),
-        IssueCode.DATE_OUT_OF_RANGE,
+        DATE_OUT_OF_RANGE,
         DATE_ADD_OUT_OF_RANGE_MESSAGE,
     )
 
@@ -229,16 +234,16 @@ def extract_date(inputs: Mapping[str, pl.Expr], params: ExtractParams) -> Expres
         source,
         DATE_EXTRACTORS[params.part](safe).cast(pl.Int32),
         source.is_not_null() & safe.is_null(),
-        IssueCode.DATE_OUT_OF_RANGE,
-        "Date is outside the supported years 0001 through 9999",
+        DATE_OUT_OF_RANGE,
+        DATE_OUT_OF_RANGE_MESSAGE,
     )
 
 
 def supported_date_issue(source: pl.Expr, invalid: pl.Expr) -> IssueRule:
     return IssueRule(
         invalid.fill_null(False),
-        IssueCode.DATE_OUT_OF_RANGE,
-        "Date or fiscal year is outside years 0001 through 9999",
+        DATE_OUT_OF_RANGE,
+        FISCAL_OUT_OF_RANGE_MESSAGE,
         source.meta.output_name(),
     )
 
@@ -288,7 +293,6 @@ def fiscal_period(inputs: Mapping[str, pl.Expr], params: FiscalPeriodParams) -> 
 
 class IssueCode(StrEnum):
     DATE_INVALID = "DATE_INVALID"
-    DATE_OUT_OF_RANGE = "DATE_OUT_OF_RANGE"
     DATETIME_INVALID = "DATETIME_INVALID"
 
 
@@ -320,7 +324,7 @@ PLUGINS = (
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.extract", ExtractParams, input_dtypes=DATE_INPUT, emits_issues=True
+            DATE_EXTRACT_ID, ExtractParams, input_dtypes=DATE_INPUT, emits_issues=True
         ),
         extract_date,
     ),
@@ -336,7 +340,7 @@ PLUGINS = (
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.fiscal_period",
+            FISCAL_PERIOD_ID,
             FiscalPeriodParams,
             input_dtypes=DATE_INPUT,
             emits_issues=True,
