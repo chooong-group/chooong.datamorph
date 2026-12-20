@@ -1,5 +1,6 @@
 //! Native DataMorph components and optional CPython bindings.
 
+pub mod business_days;
 pub mod calendar;
 pub mod cgroup;
 pub mod column_concat;

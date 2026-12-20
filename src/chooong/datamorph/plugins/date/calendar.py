@@ -28,6 +28,7 @@ from chooong.datamorph.plugins.common import (
 )
 from chooong.datamorph.plugins.date.timezone import supported_datetime
 from chooong.datamorph.rust import (
+    BUSINESS_DAYS_ID,
     DATE_ADD_ID,
     DATE_ADD_MAX_DAYS,
     DATE_ADD_MAX_MONTHS,
@@ -36,9 +37,11 @@ from chooong.datamorph.rust import (
     DATE_EXTRACT_ID,
     DATE_OUT_OF_RANGE,
     DATE_OUT_OF_RANGE_MESSAGE,
+    DUPLICATE_BUSINESS_HOLIDAYS,
     FIRST_DATE_DAY,
     FISCAL_OUT_OF_RANGE_MESSAGE,
     FISCAL_PERIOD_ID,
+    INVALID_BUSINESS_WEEKEND,
     LAST_DATE_DAY,
 )
 
@@ -78,9 +81,9 @@ class BusinessDaysParams(Params):
     @model_validator(mode="after")
     def calendar(self) -> "BusinessDaysParams":
         if len(set(self.weekend)) != len(self.weekend) or len(self.weekend) == WEEK_DAYS:
-            raise ValueError("weekend requires unique ISO weekdays and at least one working day")
+            raise ValueError(INVALID_BUSINESS_WEEKEND)
         if len(set(self.holidays)) != len(self.holidays):
-            raise ValueError("holidays must contain unique dates")
+            raise ValueError(DUPLICATE_BUSINESS_HOLIDAYS)
         return self
 
 
@@ -330,7 +333,7 @@ PLUGINS = (
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.business_days",
+            BUSINESS_DAYS_ID,
             BusinessDaysParams,
             input_roles=("start", "end"),
             input_dtypes=DATE_PAIR,

@@ -1650,6 +1650,15 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("DATE_ADD_ID", date_arithmetic::DATE_ADD_ID)?;
     module.add("DATE_DIFF_ID", date_arithmetic::DATE_DIFF_ID)?;
     module.add("DATE_EXTRACT_ID", date_arithmetic::DATE_EXTRACT_ID)?;
+    module.add("BUSINESS_DAYS_ID", crate::business_days::BUSINESS_DAYS_ID)?;
+    module.add(
+        "INVALID_BUSINESS_WEEKEND",
+        crate::business_days::INVALID_WEEKEND,
+    )?;
+    module.add(
+        "DUPLICATE_BUSINESS_HOLIDAYS",
+        crate::business_days::DUPLICATE_HOLIDAYS,
+    )?;
     module.add("FISCAL_PERIOD_ID", date_arithmetic::FISCAL_PERIOD_ID)?;
     module.add("DATE_OUT_OF_RANGE", date_arithmetic::DATE_OUT_OF_RANGE)?;
     module.add(
