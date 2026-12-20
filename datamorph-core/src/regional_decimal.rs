@@ -122,7 +122,6 @@ impl RegionalDecimal {
     }
 
     fn parse(&self, text: &str, canonical: &mut String) -> Option<i128> {
-        let text = text.trim();
         let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
         let (whole, fraction) = unsigned
             .split_once(self.decimal)
@@ -189,6 +188,14 @@ impl RegionalDecimal {
 
     /// Invalid text yields a null coefficient and an issue. Input nulls yield no issue.
     pub fn apply(&self, source: &Utf8ViewArray) -> ParsedDecimals {
+        self.apply_with(source, |text| Some(text.trim()))
+    }
+
+    pub(crate) fn apply_with<'a>(
+        &self,
+        source: &'a Utf8ViewArray,
+        amount: impl Fn(&'a str) -> Option<&'a str>,
+    ) -> ParsedDecimals {
         let mut canonical = String::new();
         let mut values = MutablePrimitiveArray::<i128>::with_capacity_from(
             source.len(),
@@ -196,7 +203,9 @@ impl RegionalDecimal {
         );
         let mut invalid = MutableBooleanArray::with_capacity(source.len());
         for text in source.iter() {
-            let value = text.and_then(|text| self.parse(text, &mut canonical));
+            let value = text
+                .and_then(&amount)
+                .and_then(|text| self.parse(text, &mut canonical));
             values.push(value);
             invalid.push_value(text.is_some() && value.is_none());
         }

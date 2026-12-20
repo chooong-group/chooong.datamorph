@@ -19,6 +19,7 @@ pub mod json_record;
 pub mod json_structure;
 pub mod mapping;
 pub mod math;
+pub mod money;
 pub mod ndjson;
 pub mod nulls;
 pub mod numeric_range;

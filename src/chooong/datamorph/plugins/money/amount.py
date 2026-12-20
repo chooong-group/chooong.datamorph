@@ -33,6 +33,7 @@ from chooong.datamorph.plugins.number.decimal import (
     Scale,
     parse_fixed_point,
 )
+from chooong.datamorph.rust import MONEY_INVALID, MONEY_INVALID_MESSAGE, MONEY_PARSE_ID
 
 AMOUNT = "amount"
 
@@ -85,8 +86,8 @@ def parse_money(inputs: Mapping[str, pl.Expr], params: MoneyParseParams) -> Expr
         source,
         value,
         source.is_not_null() & parsed.is_null(),
-        IssueCode.MONEY_INVALID,
-        "Amount or currency does not match the configured money format",
+        MONEY_INVALID,
+        MONEY_INVALID_MESSAGE,
     )
 
 
@@ -144,14 +145,10 @@ def round_money(
     return ExpressionResult(decimal_from_coefficient(coefficient, target))
 
 
-class IssueCode(StrEnum):
-    MONEY_INVALID = "MONEY_INVALID"
-
-
 PLUGINS = (
     ExpressionPlugin(
         expression_manifest(
-            "core.money.parse", MoneyParseParams, input_dtypes=STRING_INPUT, emits_issues=True
+            MONEY_PARSE_ID, MoneyParseParams, input_dtypes=STRING_INPUT, emits_issues=True
         ),
         parse_money,
     ),
