@@ -27,6 +27,12 @@ from chooong.datamorph.plugins.money.fixed_point import (
     int128_literal,
     round_coefficient,
 )
+from chooong.datamorph.rust import (
+    CURRENCY_AMOUNT_INEXACT,
+    CURRENCY_AMOUNT_OVERFLOW,
+    MAX_CURRENCY_EXPONENT,
+    MINOR_UNITS_ID,
+)
 
 AMOUNT: Final = "amount"
 SOURCE_CURRENCY: Final = "source_currency"
@@ -42,8 +48,6 @@ class IssueCode(StrEnum):
     UNKNOWN = "CURRENCY_UNKNOWN"
     UNDEFINED = "CURRENCY_MINOR_UNITS_UNDEFINED"
     RATE_MISSING = "CURRENCY_RATE_MISSING"
-    INEXACT = "CURRENCY_AMOUNT_INEXACT"
-    OVERFLOW = "CURRENCY_AMOUNT_OVERFLOW"
 
 
 class Direction(StrEnum):
@@ -53,7 +57,7 @@ class Direction(StrEnum):
 
 class CurrencyEntry(Params):
     code: CurrencyCode
-    exponent: Annotated[int, Field(ge=0, le=4)] | None
+    exponent: Annotated[int, Field(ge=0, le=MAX_CURRENCY_EXPONENT)] | None
 
 
 class CurrencySnapshot(Params):
@@ -165,12 +169,12 @@ def decimal_limit(dtype: pl.Decimal) -> int:
     return limit
 
 
-def rule(source: pl.Expr, failed: pl.Expr, code: IssueCode, message: str) -> IssueRule:
+def rule(source: pl.Expr, failed: pl.Expr, code: str, message: str) -> IssueRule:
     return IssueRule(failed.fill_null(False), code, message, source.meta.output_name())
 
 
 def overflow(source: pl.Expr, failed: pl.Expr) -> IssueRule:
-    return rule(source, failed, IssueCode.OVERFLOW, "Amount exceeds the supported result range")
+    return rule(source, failed, *CURRENCY_AMOUNT_OVERFLOW)
 
 
 def to_minor(source: pl.Expr, scale: int, exponent: int) -> ExpressionResult:
@@ -191,7 +195,7 @@ def to_minor(source: pl.Expr, scale: int, exponent: int) -> ExpressionResult:
     return ExpressionResult(
         value,
         (
-            rule(source, inexact, IssueCode.INEXACT, "Amount is not a whole number of minor units"),
+            rule(source, inexact, *CURRENCY_AMOUNT_INEXACT),
             overflow(source, source.is_not_null() & ~inexact & value.is_null()),
         ),
     )
@@ -305,7 +309,7 @@ def convert(
 
 PLUGINS = (
     SchemaExpressionPlugin(
-        expression_manifest("core.currency.minor_units", MinorParams, emits_issues=True),
+        expression_manifest(MINOR_UNITS_ID, MinorParams, emits_issues=True),
         minor_units,
     ),
     SchemaExpressionPlugin(

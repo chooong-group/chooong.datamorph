@@ -20,6 +20,7 @@ pub mod json_record;
 pub mod json_structure;
 pub mod mapping;
 pub mod math;
+pub mod minor_units;
 pub mod money;
 pub mod ndjson;
 pub mod nulls;

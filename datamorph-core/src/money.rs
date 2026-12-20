@@ -223,7 +223,7 @@ impl MoneyFormatter {
     }
 }
 
-fn decimal_scale(dtype: &ArrowDataType) -> Option<usize> {
+pub(crate) fn decimal_scale(dtype: &ArrowDataType) -> Option<usize> {
     match *dtype {
         ArrowDataType::Decimal(precision, scale)
             if (1..=usize::from(MAX_DECIMAL_PRECISION)).contains(&precision)
