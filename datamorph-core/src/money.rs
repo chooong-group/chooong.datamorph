@@ -9,6 +9,7 @@ use polars_arrow::array::{
 use polars_arrow::datatypes::{ArrowDataType, Field};
 use serde::Deserialize;
 
+use crate::currency::is_currency_code;
 use crate::dtypes::MAX_DECIMAL_PRECISION;
 use crate::regional_decimal::{DecimalMark, GroupingMark, RegionalDecimal, SAME_SEPARATORS};
 
@@ -58,7 +59,7 @@ fn money_affix(
     placement: Placement,
     separator: &str,
 ) -> Result<String, MoneyFormatError> {
-    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+    if !is_currency_code(currency) {
         return Err(MoneyFormatError::Currency);
     }
     let token = symbol.unwrap_or(currency);

@@ -682,6 +682,26 @@ def test_standard_plugins_fail_invalid_configuration_at_compile(
     assert not config.sink.path.exists()
 
 
+def test_currency_aliases_normalize_before_binding_and_keep_nulls(tmp_path: Path) -> None:
+    pl.DataFrame({"value": ["eur", " straße ", "STRASSE", "usd", "?", None]}).write_parquet(
+        tmp_path / "input.parquet"
+    )
+    step = value_step(
+        "core.currency.normalize",
+        {"aliases": {" Straße ": "EUR", "strasse": "EUR", "US Dollar": "USD"}},
+        output="currency",
+    )
+    report = Pipeline(make_config(tmp_path, [step], reject=True)).compile().run()
+    assert pl.read_parquet(report.output_file)["currency"].to_list() == [
+        "EUR",
+        "EUR",
+        "EUR",
+        "USD",
+        None,
+    ]
+    assert report.error_counts_by_code == {"CURRENCY_UNKNOWN": 1}
+
+
 def test_datetime_parser_requires_complete_offset_and_preserves_microseconds(
     tmp_path: Path,
 ) -> None:

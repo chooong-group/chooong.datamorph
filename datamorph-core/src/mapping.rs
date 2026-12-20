@@ -72,6 +72,23 @@ pub struct LookupBatch {
     pub unknown: BooleanArray,
 }
 
+pub(crate) fn lookup_by<'a>(
+    source: &Utf8ViewArray,
+    mut lookup: impl FnMut(&str) -> Option<&'a str>,
+) -> LookupBatch {
+    let mut values = MutableBinaryViewArray::with_capacity(source.len());
+    let mut unknown = MutableBooleanArray::with_capacity(source.len());
+    for key in source.iter() {
+        let value = key.and_then(&mut lookup);
+        values.push(value);
+        unknown.push_value(key.is_some() && value.is_none());
+    }
+    LookupBatch {
+        values: values.into(),
+        unknown: unknown.into(),
+    }
+}
+
 impl VersionedLookup {
     pub fn new(version: String, mapping: StringMapping) -> Result<Self, MappingError> {
         if version.chars().all(char::is_whitespace) {
@@ -85,17 +102,7 @@ impl VersionedLookup {
     }
 
     pub fn apply(&self, source: &Utf8ViewArray) -> LookupBatch {
-        let mut values = MutableBinaryViewArray::with_capacity(source.len());
-        let mut unknown = MutableBooleanArray::with_capacity(source.len());
-        for key in source.iter() {
-            let value = key.and_then(|key| self.mapping.get(key));
-            values.push(value);
-            unknown.push_value(key.is_some() && value.is_none());
-        }
-        LookupBatch {
-            values: values.into(),
-            unknown: unknown.into(),
-        }
+        lookup_by(source, |key| self.mapping.get(key))
     }
 }
 

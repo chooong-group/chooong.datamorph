@@ -66,7 +66,15 @@ use crate::text_transform::{
 };
 #[cfg(unix)]
 use crate::workspace;
-use crate::{comparison, conditional, math, money, numeric_range, regional_decimal};
+use crate::{comparison, conditional, currency, math, money, numeric_range, regional_decimal};
+
+#[pyfunction]
+fn bind_currency_aliases(
+    aliases: Vec<(String, String)>,
+) -> PyResult<std::collections::BTreeMap<String, String>> {
+    currency::bind_normalized_aliases(aliases)
+        .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
+}
 
 #[pyfunction]
 fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
@@ -1633,6 +1641,13 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("PARSE_DECIMAL_ID", regional_decimal::PARSE_DECIMAL_ID)?;
     module.add("MONEY_PARSE_ID", money::MONEY_PARSE_ID)?;
     module.add("MONEY_FORMAT_ID", money::MONEY_FORMAT_ID)?;
+    module.add("CURRENCY_NORMALIZE_ID", currency::CURRENCY_NORMALIZE_ID)?;
+    module.add("CURRENCY_UNKNOWN", currency::CURRENCY_UNKNOWN)?;
+    module.add(
+        "CURRENCY_UNKNOWN_MESSAGE",
+        currency::CURRENCY_UNKNOWN_MESSAGE,
+    )?;
+    module.add_function(wrap_pyfunction!(bind_currency_aliases, module)?)?;
     module.add("MONEY_ROUND_ID", money::MONEY_ROUND_ID)?;
     module.add("MONEY_ROUND_SCALE_ERROR", money::MONEY_ROUND_SCALE_ERROR)?;
     module.add("MONEY_INVALID", money::MONEY_INVALID)?;

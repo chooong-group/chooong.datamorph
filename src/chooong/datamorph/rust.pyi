@@ -53,6 +53,9 @@ MATH_NON_FINITE_RESULT: Final[tuple[str, str]]
 PARSE_DECIMAL_ID: Final[str]
 MONEY_PARSE_ID: Final[str]
 MONEY_FORMAT_ID: Final[str]
+CURRENCY_NORMALIZE_ID: Final[str]
+CURRENCY_UNKNOWN: Final[str]
+CURRENCY_UNKNOWN_MESSAGE: Final[str]
 MONEY_ROUND_ID: Final[str]
 MONEY_ROUND_SCALE_ERROR: Final[str]
 MONEY_INVALID: Final[str]
@@ -79,6 +82,7 @@ LAST_SECOND: Final[int]
 TIME_UNITS: Final[list[tuple[str, int, int]]]
 
 def persian_year_starts(first_year: int, last_year: int) -> list[int]: ...
+def bind_currency_aliases(aliases: list[tuple[str, str]]) -> dict[str, str]: ...
 def validate_csv_dialect(delimiter: str, null_marker: str) -> None: ...
 def needs_spreadsheet_escape(value: str) -> bool: ...
 def validate_text_columns(names: list[str]) -> None: ...
