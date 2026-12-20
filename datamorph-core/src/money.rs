@@ -242,6 +242,20 @@ pub enum Rounding {
     HalfAwayFromZero,
 }
 
+impl Rounding {
+    /// Round a signed coefficient by an even power-of-ten divisor.
+    pub(crate) fn round_by(self, coefficient: i128, divisor: i128) -> i128 {
+        let quotient = coefficient / divisor;
+        let remainder = (coefficient % divisor).abs();
+        let round_up = match remainder.cmp(&(divisor / 2)) {
+            Ordering::Less => false,
+            Ordering::Greater => true,
+            Ordering::Equal => matches!(self, Self::HalfAwayFromZero) || quotient % 2 != 0,
+        };
+        quotient + if round_up { coefficient.signum() } else { 0 }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum MoneyRoundError {
     InvalidDecimal,
@@ -279,18 +293,9 @@ pub fn round_money(
     // Both scales are at most 38. Dividing first leaves room for a carry
     // even when an amount is only one coefficient below a power of ten.
     let divisor = 10_i128.pow(u32::try_from(dropped).expect("Decimal scale fits in u32"));
-    let rounded = source.iter().map(|value| {
-        value.map(|&coefficient| {
-            let quotient = coefficient / divisor;
-            let remainder = (coefficient % divisor).abs();
-            let round_up = match remainder.cmp(&(divisor / 2)) {
-                Ordering::Less => false,
-                Ordering::Greater => true,
-                Ordering::Equal => matches!(mode, Rounding::HalfAwayFromZero) || quotient % 2 != 0,
-            };
-            quotient + if round_up { coefficient.signum() } else { 0 }
-        })
-    });
+    let rounded = source
+        .iter()
+        .map(|value| value.map(|&coefficient| mode.round_by(coefficient, divisor)));
     Ok(PrimitiveArray::from_trusted_len_iter(rounded).to(target))
 }
 

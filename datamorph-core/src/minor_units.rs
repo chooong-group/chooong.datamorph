@@ -61,6 +61,10 @@ pub struct MajorAmounts {
 }
 
 impl MinorUnitExponent {
+    pub(crate) fn value(&self) -> u8 {
+        self.0
+    }
+
     pub fn from_snapshot(
         currency: &str,
         exponents: &HashMap<String, Option<u8>>,

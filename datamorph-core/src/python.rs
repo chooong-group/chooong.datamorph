@@ -67,7 +67,8 @@ use crate::text_transform::{
 #[cfg(unix)]
 use crate::workspace;
 use crate::{
-    comparison, conditional, currency, math, minor_units, money, numeric_range, regional_decimal,
+    comparison, conditional, currency, exchange, math, minor_units, money, numeric_range,
+    regional_decimal,
 };
 
 #[pyfunction]
@@ -1645,6 +1646,14 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MONEY_FORMAT_ID", money::MONEY_FORMAT_ID)?;
     module.add("CURRENCY_NORMALIZE_ID", currency::CURRENCY_NORMALIZE_ID)?;
     module.add("MINOR_UNITS_ID", minor_units::MINOR_UNITS_ID)?;
+    module.add("CURRENCY_CONVERT_ID", exchange::CURRENCY_CONVERT_ID)?;
+    module.add("EXCHANGE_UNKNOWN_SOURCE", exchange::UNKNOWN_SOURCE)?;
+    module.add("EXCHANGE_UNDEFINED_SOURCE", exchange::UNDEFINED_SOURCE)?;
+    module.add("EXCHANGE_RATE_MISSING", exchange::RATE_MISSING)?;
+    module.add(
+        "EXCHANGE_INTERMEDIATE_RANGE_ERROR",
+        exchange::INTERMEDIATE_RANGE_ERROR,
+    )?;
     module.add("MAX_CURRENCY_EXPONENT", minor_units::MAX_CURRENCY_EXPONENT)?;
     module.add("CURRENCY_AMOUNT_INEXACT", minor_units::INEXACT)?;
     module.add("CURRENCY_AMOUNT_OVERFLOW", minor_units::OVERFLOW)?;

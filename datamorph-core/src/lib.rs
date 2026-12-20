@@ -13,6 +13,7 @@ pub mod csv_output;
 pub mod currency;
 pub mod diagnostics;
 pub mod dtypes;
+pub mod exchange;
 pub mod file_digest;
 pub mod filesystem;
 pub mod issue_masks;

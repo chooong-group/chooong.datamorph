@@ -30,6 +30,11 @@ from chooong.datamorph.plugins.money.fixed_point import (
 from chooong.datamorph.rust import (
     CURRENCY_AMOUNT_INEXACT,
     CURRENCY_AMOUNT_OVERFLOW,
+    CURRENCY_CONVERT_ID,
+    EXCHANGE_INTERMEDIATE_RANGE_ERROR,
+    EXCHANGE_RATE_MISSING,
+    EXCHANGE_UNDEFINED_SOURCE,
+    EXCHANGE_UNKNOWN_SOURCE,
     MAX_CURRENCY_EXPONENT,
     MINOR_UNITS_ID,
 )
@@ -42,12 +47,6 @@ INT128_MAX: Final = 2**127 - 1
 MAX_CURRENCY_CODES: Final = 26**3
 
 type Precision = Annotated[int, Field(ge=1, le=MAX_PRECISION)]
-
-
-class IssueCode(StrEnum):
-    UNKNOWN = "CURRENCY_UNKNOWN"
-    UNDEFINED = "CURRENCY_MINOR_UNITS_UNDEFINED"
-    RATE_MISSING = "CURRENCY_RATE_MISSING"
 
 
 class Direction(StrEnum):
@@ -239,10 +238,7 @@ def bind_rates(
         source: rate.coefficient * 10 ** (scale - rate.scale) for source, rate in rates.items()
     }
     if max(coefficients.values(), default=0) * source_limit > INT128_MAX:
-        raise PluginBindingError(
-            "input Decimal precision and target rates at their common scale exceed "
-            "the exact Int128 intermediate range"
-        )
+        raise PluginBindingError(EXCHANGE_INTERMEDIATE_RANGE_ERROR)
     return TargetRates(coefficients, scale)
 
 
@@ -289,18 +285,16 @@ def convert(
     return ExpressionResult(
         value,
         (
-            rule(code, present & ~known, IssueCode.UNKNOWN, "Currency is absent from the snapshot"),
+            rule(code, present & ~known, *EXCHANGE_UNKNOWN_SOURCE),
             rule(
                 code,
                 present & known & ~defined,
-                IssueCode.UNDEFINED,
-                "Currency has no minor units",
+                *EXCHANGE_UNDEFINED_SOURCE,
             ),
             rule(
                 code,
                 present & defined & rate.is_null(),
-                IssueCode.RATE_MISSING,
-                "No directed exchange rate is configured",
+                *EXCHANGE_RATE_MISSING,
             ),
             overflow(amount, present & rate.is_not_null() & value.is_null()),
         ),
@@ -314,7 +308,7 @@ PLUGINS = (
     ),
     SchemaExpressionPlugin(
         expression_manifest(
-            "core.currency.convert",
+            CURRENCY_CONVERT_ID,
             ConvertParams,
             input_roles=(AMOUNT, SOURCE_CURRENCY),
             input_dtypes=(InputDType(SOURCE_CURRENCY, pl.String()),),
