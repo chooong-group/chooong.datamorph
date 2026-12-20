@@ -307,6 +307,16 @@ class FlatTextReader:
         path: Path, schema: list[tuple[str, str]], limit: int, csv: tuple[str, str] | None
     ) -> FlatTextReader | None: ...
     @staticmethod
+    def for_ndjson_records(
+        path: Path,
+        schema: list[tuple[str, str]],
+        limit: int,
+        max_depth: int,
+        max_nodes: int,
+        missing_fields_error: bool,
+        ignore_unknown_fields: bool,
+    ) -> FlatTextReader | None: ...
+    @staticmethod
     def for_csv_records(
         path: Path,
         schema: list[tuple[str, str]],
@@ -314,6 +324,7 @@ class FlatTextReader:
         csv: tuple[str, str],
         encoding: str,
         offset: int,
+        json: tuple[int, int] | None = None,
     ) -> FlatTextReader | None: ...
     @property
     def resume_offset(self) -> int | None: ...

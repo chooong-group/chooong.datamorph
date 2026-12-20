@@ -1122,6 +1122,55 @@ def test_nested_json_preserves_numbers_and_escaped_keys(tmp_path: Path, source_f
     ]
 
 
+@pytest.mark.parametrize("source_format", TEXT)
+def test_nested_json_preserves_null_array_and_diagnostic_position(
+    tmp_path: Path, source_format: str
+) -> None:
+    source, output, errors = tmp_path / "input", tmp_path / "output", tmp_path / "errors"
+    payloads = [
+        '{"counts":[0,null],"labels":[]}',
+        "null",
+        '{"counts":[1],"labels":["wrong width"]}',
+        '{"counts":null,"labels":[null,""]}',
+    ]
+    options: dict[str, object]
+    if source_format == "csv":
+        with source.open("w", encoding="utf-8-sig", newline="") as stream:
+            csv.writer(stream).writerows([["value"], *([payload] for payload in payloads)])
+        options = {"nested": "json"}
+    else:
+        source.write_text(
+            "".join(f'{{"value":{payload}}}\n' for payload in payloads), encoding="utf-8-sig"
+        )
+        options = {"missing_fields": "error"}
+
+    config = make_config(
+        {
+            "format": source_format,
+            "path": source,
+            "schema": output_schema(
+                ("value",), ('Struct({"counts":"Array(Int8,2)","labels":"List(String)"})',)
+            ),
+            **options,
+        },
+        {"format": "ndjson", "path": output},
+        error=errors,
+    )
+    report = Pipeline(config).compile().run()
+    assert (report.input_rows, report.output_rows, report.rejected_rows) == (4, 3, 1)
+    assert read_json(output) == [
+        {"value": {"counts": [0, None], "labels": []}},
+        {"value": None},
+        {"value": {"counts": None, "labels": [None, ""]}},
+    ]
+    [event] = read_json(errors)
+    assert (event["record_index"], event["field"], event["code"]) == (
+        2,
+        "value",
+        SourceErrorCode.VALUE_INVALID,
+    )
+
+
 def test_ndjson_preserves_nanosecond_timestamp_range(tmp_path: Path) -> None:
     source = tmp_path / "input.ndjson"
     source.write_text(

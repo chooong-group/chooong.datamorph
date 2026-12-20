@@ -47,8 +47,8 @@ To use generic EDIFACT pipeline steps offline, supply a local UNECE directory
 to the registry. See the [EDIFACT setup](integrations/tax-geo-industry/README.md#edifact-pipeline-steps).
 
 The Python API compiles and runs the pipeline with Polars. The Rust module
-handles CSV and NDJSON result encoding, parts of text decoding, resource
-checks and local file publication.
+handles CSV and NDJSON result encoding, typed text batches including nested
+records, resource checks and local file publication.
 Rust hosts can bind the bundled plugins through `native_plugins::NativePlugins`
 and apply them to Arrow batches without Python. EDIFACT extraction and
 transformation require the original D.96A archive at registration.

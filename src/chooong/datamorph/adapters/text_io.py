@@ -343,15 +343,22 @@ class TextReader:
     def native_reader(
         self, schema: list[tuple[str, str]], limit: int, decoder: JsonRecords
     ) -> FlatTextReader | None:
-        if isinstance(self.source, CsvSource):
-            if self.source.encoding is not CsvEncoding.UTF8:
+        source = self.source
+        if isinstance(source, CsvSource):
+            if source.encoding is not CsvEncoding.UTF8:
                 return None
-            dialect = (self.source.delimiter, self.source.null_marker)
-        else:
-            if len(self.columns) >= decoder.nodes:
-                return None
-            dialect = None
-        return FlatTextReader.for_schema(self.path, schema, limit, dialect)
+            return FlatTextReader.for_schema(
+                self.path, schema, limit, (source.delimiter, source.null_marker)
+            )
+        return FlatTextReader.for_ndjson_records(
+            self.path,
+            schema,
+            limit,
+            decoder.depth,
+            decoder.nodes,
+            source.missing_fields is MissingFields.ERROR,
+            source.unknown_fields is UnknownFields.IGNORE,
+        )
 
     def batches(
         self,
@@ -401,6 +408,7 @@ class TextReader:
                     (source.delimiter, source.null_marker),
                     source.encoding,
                     offset,
+                    (decoder.depth, decoder.nodes) if source.nested is CsvNested.JSON else None,
                 )
                 if native is None:
                     break

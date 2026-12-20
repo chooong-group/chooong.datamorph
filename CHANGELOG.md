@@ -13,8 +13,9 @@
 - Serialize CSV and NDJSON results in Rust with the existing file formats and
   record limits. Decode more flat text records directly into Arrow batches,
   including fixed-point and nanosecond values.
-- Decode nested NDJSON records and JSON cells in CSV in Rust, preserving
-  large integers, decimal literals and the existing diagnostic behavior.
+- Decode nested NDJSON records and JSON cells in CSV directly into typed
+  Arrow batches in Rust, preserving large integers, fixed-point values and
+  the existing diagnostic behavior.
 
 ### Fixed
 

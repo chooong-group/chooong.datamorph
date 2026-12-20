@@ -1,4 +1,4 @@
-//! Bounded native decoding for flat UTF-8 text batches.
+//! Bounded native decoding into Arrow text batches.
 //!
 //! Return a byte offset at the first record that needs the general-purpose
 //! decoder. Emit only complete records in each Arrow batch.
@@ -27,6 +27,11 @@ use crate::parquet::ROW_GROUP_ROWS;
 use crate::scalar_text::{decode_binary, parse_boolean};
 use crate::temporal::{OffsetPolicy, parse_date, parse_time, parse_timestamp};
 
+mod nested;
+
+pub use nested::{JsonCellOptions, NdjsonOptions};
+use nested::{NestedValues, ValueSlots};
+
 pub const MAX_TEXT_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_TEXT_BATCH_BYTES: usize = 2 * MAX_TEXT_RECORD_BYTES;
 pub(crate) const TEXT_BUFFER_BYTES: usize = 64 * 1024;
@@ -54,11 +59,18 @@ pub enum ColumnType {
     Decimal { precision: u8, scale: u8 },
     Binary,
     Null,
+    List(Box<ColumnType>),
+    Array(Box<ColumnType>, usize),
+    Struct(Vec<(String, ColumnType)>),
 }
 
 impl ColumnType {
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.parse().ok()? {
+        Self::from_dtype(name.parse().ok()?)
+    }
+
+    fn from_dtype(dtype: Dtype) -> Option<Self> {
+        match dtype {
             Dtype::Scalar(Scalar::String) => Some(Self::String),
             Dtype::Scalar(Scalar::Int8) => Some(Self::Int8),
             Dtype::Scalar(Scalar::Int16) => Some(Self::Int16),
@@ -80,8 +92,21 @@ impl ColumnType {
             Dtype::Datetime { unit, zone } => Some(Self::Datetime(unit, zone)),
             Dtype::Duration(unit) => Some(Self::Duration(unit)),
             Dtype::Decimal { precision, scale } => Some(Self::Decimal { precision, scale }),
-            _ => None,
+            Dtype::List(item) => Some(Self::List(Box::new(Self::from_dtype(*item)?))),
+            Dtype::Array { inner, width } => Some(Self::Array(
+                Box::new(Self::from_dtype(*inner)?),
+                width.get() as usize,
+            )),
+            Dtype::Struct(fields) => fields
+                .into_iter()
+                .map(|field| Some((field.name, Self::from_dtype(field.dtype)?)))
+                .collect::<Option<_>>()
+                .map(Self::Struct),
         }
+    }
+
+    pub fn is_nested(&self) -> bool {
+        matches!(self, Self::List(_) | Self::Array(..) | Self::Struct(_))
     }
 
     fn dtype(&self) -> ArrowDataType {
@@ -111,6 +136,19 @@ impl ColumnType {
             }
             Self::Binary => ArrowDataType::BinaryView,
             Self::Null => ArrowDataType::Null,
+            Self::List(item) => {
+                ArrowDataType::LargeList(Box::new(Field::new("item".into(), item.dtype(), true)))
+            }
+            Self::Array(item, width) => ArrowDataType::FixedSizeList(
+                Box::new(Field::new("item".into(), item.dtype(), true)),
+                *width,
+            ),
+            Self::Struct(fields) => ArrowDataType::Struct(
+                fields
+                    .iter()
+                    .map(|(name, kind)| Field::new(name.as_str().into(), kind.dtype(), true))
+                    .collect(),
+            ),
         }
     }
 
@@ -149,7 +187,7 @@ impl ColumnType {
             Self::UInt128 => unsigned(&field, syntax).map(Value::UInt128),
             Self::Float32 => narrow_float(finite_float(&field, syntax)?).map(Value::Float32),
             Self::Float64 => finite_float(&field, syntax).map(Value::Float64),
-            Self::Null => None,
+            Self::Null | Self::List(_) | Self::Array(..) | Self::Struct(_) => None,
             Self::String => Some(Value::String(field)),
             Self::Boolean => parse_boolean(&field).ok().map(Value::Boolean),
             Self::Date => {
@@ -232,6 +270,7 @@ enum Value<'a> {
     Boolean(bool),
     Date(i32),
     Binary(Vec<u8>),
+    Nested(Vec<Value<'a>>),
 }
 
 enum Values {
@@ -252,6 +291,7 @@ enum Values {
     Date(MutablePrimitiveArray<i32>),
     Binary(MutableBinaryViewArray<[u8]>),
     Null(usize),
+    Nested(Box<NestedValues>),
 }
 
 impl Values {
@@ -279,6 +319,9 @@ impl Values {
             ColumnType::Date => Self::Date(MutablePrimitiveArray::new()),
             ColumnType::Binary => Self::Binary(MutableBinaryViewArray::new()),
             ColumnType::Null => Self::Null(0),
+            ColumnType::List(_) | ColumnType::Array(..) | ColumnType::Struct(_) => {
+                Self::Nested(Box::new(NestedValues::new(kind)))
+            }
         }
     }
 
@@ -311,6 +354,7 @@ impl Values {
             (Self::Binary(values), Value::Binary(value)) => values.push_value(&value),
             (Self::Binary(values), Value::Null) => values.push_null(),
             (Self::Null(count), Value::Null) => *count += 1,
+            (Self::Nested(values), value) => values.push(value),
             _ => unreachable!("value and builder are selected by the same column"),
         }
     }
@@ -334,6 +378,7 @@ impl Values {
             Self::Date(values) => Box::new(PrimitiveArray::from(values).to(ArrowDataType::Date32)),
             Self::Binary(values) => Box::new(BinaryViewArray::from(values)),
             Self::Null(count) => Box::new(NullArray::new(ArrowDataType::Null, count)),
+            Self::Nested(values) => values.finish(),
         }
     }
 }
@@ -357,6 +402,7 @@ fn narrow_unsigned<T: TryFrom<u64>>(value: Value<'_>) -> Option<T> {
 pub enum Format {
     Csv(CsvDialect),
     Ndjson,
+    NdjsonRecords(NdjsonOptions),
 }
 
 impl Format {
@@ -380,6 +426,15 @@ impl Format {
                     });
                 }
                 fields.next().is_none().then_some(())
+            }
+            Self::NdjsonRecords(options) => {
+                if !positions.is_empty() {
+                    if Self::Ndjson.parse(line, columns, positions, row).is_some() {
+                        return Some(());
+                    }
+                    row.clear();
+                }
+                options.parse(line, columns, row)
             }
             Self::Ndjson => {
                 let mut rest = json_space(line).strip_prefix('{')?;
@@ -520,6 +575,7 @@ pub struct FlatTextReader {
     limit: usize,
     offset: u64,
     resume: bool,
+    nested: bool,
 }
 
 impl FlatTextReader {
@@ -531,13 +587,24 @@ impl FlatTextReader {
         format: Format,
     ) -> Result<Self, FlatTextError> {
         validate_record_limit(limit)?;
-        let json = matches!(format, Format::Ndjson);
+        let schema = schema.into_columns();
+        let nested = schema.iter().any(|(_, kind)| kind.is_nested());
+        let fast_json = !nested
+            && match &format {
+                Format::Ndjson => true,
+                Format::NdjsonRecords(options) => {
+                    options.limits.max_depth > 0 && schema.len() < options.limits.max_nodes
+                }
+                Format::Csv(_) => false,
+            };
         let columns: Vec<_> = schema
-            .into_columns()
             .into_iter()
-            .map(|(name, kind)| Column::new(name, kind, json))
+            .map(|(name, kind)| Column::new(name, kind, fast_json))
             .collect();
-        let positions = if json {
+        if nested && !matches!(format, Format::NdjsonRecords(_)) {
+            return Err(FlatTextError::InvalidSchemaOrRecordLimit);
+        }
+        let positions = if fast_json {
             columns
                 .iter()
                 .enumerate()
@@ -556,6 +623,7 @@ impl FlatTextReader {
             limit,
             offset: 0,
             resume: false,
+            nested,
         };
         reader.header()?;
         Ok(reader)
@@ -612,6 +680,7 @@ impl FlatTextReader {
             .collect();
         let mut count = 0;
         let mut size = 0;
+        let mut slots = ValueSlots::new(self.nested);
         while count < rows {
             if self.buffer.is_empty() {
                 self.read_line()?;
@@ -620,10 +689,35 @@ impl FlatTextReader {
             if length == 0 || (count > 0 && size + length > bytes) {
                 break;
             }
-            if length > self.limit || !self.append(&mut builders) {
+            let line = if self.offset == 0 && matches!(self.format, Format::NdjsonRecords(_)) {
+                if self.buffer == b"\xef\xbb\xbf" {
+                    self.buffer.clear();
+                    break;
+                }
+                self.buffer
+                    .strip_prefix(b"\xef\xbb\xbf")
+                    .unwrap_or(&self.buffer)
+            } else {
+                &self.buffer
+            };
+            let mut row = Vec::with_capacity(builders.len());
+            if length > self.limit
+                || str::from_utf8(line)
+                    .ok()
+                    .and_then(|line| {
+                        self.format
+                            .parse(line, &self.columns, &self.positions, &mut row)
+                    })
+                    .is_none()
+            {
                 self.resume = true;
                 break;
             }
+            if !slots.admit(&self.columns, &row) {
+                self.resume = count == 0;
+                break;
+            }
+            append_row(&mut builders, row);
             self.offset += length as u64;
             count += 1;
             size += length;
@@ -631,23 +725,11 @@ impl FlatTextReader {
         }
         finish_batch(&self.columns, builders, count)
     }
+}
 
-    fn append(&self, builders: &mut [Values]) -> bool {
-        let Ok(line) = str::from_utf8(&self.buffer) else {
-            return false;
-        };
-        let mut row = Vec::with_capacity(builders.len());
-        if self
-            .format
-            .parse(line, &self.columns, &self.positions, &mut row)
-            .is_none()
-        {
-            return false;
-        }
-        for (builder, value) in builders.iter_mut().zip(row) {
-            builder.push(value);
-        }
-        true
+fn append_row(builders: &mut [Values], row: Vec<Value<'_>>) {
+    for (builder, value) in builders.iter_mut().zip(row) {
+        builder.push(value);
     }
 }
 
@@ -659,6 +741,8 @@ pub struct CsvBatchReader {
     limit: usize,
     offset: u64,
     resume: bool,
+    nested: bool,
+    json: Option<JsonCellOptions>,
 }
 
 impl CsvBatchReader {
@@ -670,6 +754,18 @@ impl CsvBatchReader {
         limit: usize,
         offset: u64,
     ) -> Result<Self, FlatTextError> {
+        Self::open_with_json(path, schema, dialect, encoding, limit, offset, None)
+    }
+
+    pub fn open_with_json(
+        path: &Path,
+        schema: TextSchema<ColumnType>,
+        dialect: CsvDialect,
+        encoding: CsvEncoding,
+        limit: usize,
+        offset: u64,
+        json: Option<JsonCellOptions>,
+    ) -> Result<Self, FlatTextError> {
         validate_record_limit(limit)?;
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(offset))?;
@@ -679,6 +775,7 @@ impl CsvBatchReader {
             .into_iter()
             .map(|(name, kind)| Column::new(name, kind, false))
             .collect();
+        let nested = columns.iter().any(|column| column.kind.is_nested());
         let names = columns.iter().map(|column| column.name.clone()).collect();
         let input = CsvReader::new(stream, dialect, encoding, names, limit);
         let mut reader = Self {
@@ -688,6 +785,8 @@ impl CsvBatchReader {
             limit,
             resume: false,
             input,
+            nested,
+            json,
         };
         if offset == 0 {
             match reader.input.read_header_bytes() {
@@ -718,6 +817,7 @@ impl CsvBatchReader {
             .map(|column| Values::new(&column.kind))
             .collect();
         let (mut count, mut size) = (0, 0);
+        let mut slots = ValueSlots::new(self.nested);
         while count < rows {
             let record = if let Some(record) = self.pending.take() {
                 record
@@ -739,9 +839,10 @@ impl CsvBatchReader {
             let row = self
                 .columns
                 .iter()
-                .zip(record.values)
-                .map(|(column, value)| match value {
-                    Some(value) => column.kind.parse(Cow::Owned(value), true),
+                .zip(&record.values)
+                .map(|(column, value)| match value.as_deref() {
+                    Some(value) if column.kind.is_nested() => self.json?.parse(value, &column.kind),
+                    Some(value) => column.kind.parse(Cow::Borrowed(value), true),
                     None => Some(Value::Null),
                 })
                 .collect::<Option<Vec<_>>>();
@@ -749,9 +850,12 @@ impl CsvBatchReader {
                 self.resume = true;
                 break;
             };
-            for (builder, value) in builders.iter_mut().zip(row) {
-                builder.push(value);
+            if !slots.admit(&self.columns, &row) {
+                self.resume = count == 0;
+                self.pending = Some(record);
+                break;
             }
+            append_row(&mut builders, row);
             self.offset += record.bytes as u64;
             count += 1;
             size += record.bytes;
@@ -795,6 +899,49 @@ fn finish_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_ndjson_splits_expanded_nulls_and_resumes_at_the_invalid_record() {
+        use polars_arrow::array::FixedSizeListArray;
+        use std::io::Write;
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let null = b"{\"values\":null}\n";
+        file.write_all(&null.repeat(4)).unwrap();
+        file.write_all(b"{\"values\":[1]}\n").unwrap();
+        let schema = TextSchema::new(vec![(
+            "values".into(),
+            ColumnType::from_name("Array(Int8,250000)").unwrap(),
+        )])
+        .unwrap();
+        let mut reader = FlatTextReader::open(
+            file.path(),
+            schema,
+            100,
+            Format::NdjsonRecords(NdjsonOptions {
+                limits: JsonCellOptions {
+                    max_depth: 64,
+                    max_nodes: 100,
+                },
+                missing_fields_error: true,
+                ignore_unknown_fields: false,
+            }),
+        )
+        .unwrap();
+
+        for expected in [3, 1] {
+            let batch = reader.read_batch(10, 100).unwrap().unwrap();
+            let array = batch.values()[0]
+                .as_any()
+                .downcast_ref::<FixedSizeListArray>()
+                .unwrap();
+            assert_eq!(array.len(), expected);
+            assert_eq!(array.null_count(), expected);
+            assert_eq!(array.values().len(), expected * 250_000);
+        }
+        assert!(reader.read_batch(10, 100).unwrap().is_none());
+        assert_eq!(reader.resume_offset(), Some((null.len() * 4) as u64));
+    }
 
     #[test]
     fn flat_json_requires_complete_objects_and_integer_tokens() {

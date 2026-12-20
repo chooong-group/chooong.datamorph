@@ -1527,7 +1527,7 @@ impl FlatTextReader {
         limit: usize,
         csv: Option<(char, String)>,
     ) -> PyResult<Option<Self>> {
-        let Some(schema) = native_text_schema(schema)? else {
+        let Some(schema) = native_text_schema(schema, false)? else {
             return Ok(None);
         };
         let format = match csv {
@@ -1540,6 +1540,33 @@ impl FlatTextReader {
     }
 
     #[staticmethod]
+    fn for_ndjson_records(
+        path: PathBuf,
+        schema: Vec<(String, String)>,
+        limit: usize,
+        max_depth: usize,
+        max_nodes: usize,
+        missing_fields_error: bool,
+        ignore_unknown_fields: bool,
+    ) -> PyResult<Option<Self>> {
+        let Some(schema) = native_text_schema(schema, true)? else {
+            return Ok(None);
+        };
+        let format = Format::NdjsonRecords(text::NdjsonOptions {
+            limits: text::JsonCellOptions {
+                max_depth,
+                max_nodes,
+            },
+            missing_fields_error,
+            ignore_unknown_fields,
+        });
+        Ok(Some(Self(NativeTextReader::Lines(
+            text::FlatTextReader::open(&path, schema, limit, format)?,
+        ))))
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (path, schema, limit, csv, encoding, offset, json=None))]
     fn for_csv_records(
         path: PathBuf,
         schema: Vec<(String, String)>,
@@ -1547,14 +1574,26 @@ impl FlatTextReader {
         csv: (char, String),
         encoding: &str,
         offset: u64,
+        json: Option<(usize, usize)>,
     ) -> PyResult<Option<Self>> {
-        let Some(schema) = native_text_schema(schema)? else {
+        let Some(schema) = native_text_schema(schema, json.is_some())? else {
             return Ok(None);
         };
         let dialect = CsvDialect::new(csv.0, csv.1)?;
         let encoding = encoding.parse::<CsvEncoding>()?;
         Ok(Some(Self(NativeTextReader::CsvRecords(
-            text::CsvBatchReader::open(&path, schema, dialect, encoding, limit, offset)?,
+            text::CsvBatchReader::open_with_json(
+                &path,
+                schema,
+                dialect,
+                encoding,
+                limit,
+                offset,
+                json.map(|(max_depth, max_nodes)| text::JsonCellOptions {
+                    max_depth,
+                    max_nodes,
+                }),
+            )?,
         ))))
     }
 
@@ -1576,10 +1615,17 @@ impl FlatTextReader {
     }
 }
 
-fn native_text_schema(schema: Vec<(String, String)>) -> PyResult<Option<TextSchema<ColumnType>>> {
+fn native_text_schema(
+    schema: Vec<(String, String)>,
+    allow_nested: bool,
+) -> PyResult<Option<TextSchema<ColumnType>>> {
     schema
         .into_iter()
-        .map(|(name, dtype)| ColumnType::from_name(&dtype).map(|kind| (name, kind)))
+        .map(|(name, dtype)| {
+            ColumnType::from_name(&dtype)
+                .filter(|kind| allow_nested || !kind.is_nested())
+                .map(|kind| (name, kind))
+        })
         .collect::<Option<_>>()
         .map(TextSchema::new)
         .transpose()
