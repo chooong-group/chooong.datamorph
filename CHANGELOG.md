@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
+  optional EDIFACT transformations and keyed pseudonymization. Native UBL
+  validation uses the bundled OASIS schemas and the host's libxml2 library.
+
 ### Changed
 
 - Serialize CSV and NDJSON results in Rust with the existing file formats and

@@ -123,12 +123,7 @@ impl MinorUnitExponent {
         source: &PrimitiveArray<i64>,
         precision: u8,
     ) -> Result<MajorAmounts, MinorUnitsError> {
-        if !(1..=MAX_DECIMAL_PRECISION).contains(&precision) {
-            return Err(MinorUnitsError::InvalidPrecision);
-        }
-        if precision < self.0 {
-            return Err(MinorUnitsError::InsufficientPrecision);
-        }
+        self.validate_precision(precision)?;
         let limit = 10_i128.pow(precision.into()) - 1;
         let dtype = ArrowDataType::Decimal(precision.into(), self.0.into());
         let mut values = MutablePrimitiveArray::<i128>::with_capacity_from(source.len(), dtype);
@@ -142,6 +137,16 @@ impl MinorUnitExponent {
             values: values.into(),
             overflow: overflow.into(),
         })
+    }
+
+    pub(crate) fn validate_precision(&self, precision: u8) -> Result<(), MinorUnitsError> {
+        if !(1..=MAX_DECIMAL_PRECISION).contains(&precision) {
+            return Err(MinorUnitsError::InvalidPrecision);
+        }
+        if precision < self.0 {
+            return Err(MinorUnitsError::InsufficientPrecision);
+        }
+        Ok(())
     }
 }
 

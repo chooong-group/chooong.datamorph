@@ -39,6 +39,14 @@ impl<Id: Eq + Hash, Plugin> PluginRegistry<Id, Plugin> {
         self.0.get(id)
     }
 
+    pub(crate) fn get_entry<Key>(&self, id: &Key) -> Option<(&Id, &Plugin)>
+    where
+        Id: Borrow<Key>,
+        Key: Eq + Hash + ?Sized,
+    {
+        self.0.get_key_value(id)
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = &Id> {
         self.0.keys()
     }

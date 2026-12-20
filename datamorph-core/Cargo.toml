@@ -17,20 +17,31 @@ python = ["dep:pyo3", "dep:polars-core", "dep:polars-ffi"]
 
 [dependencies]
 base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
+chrono = { version = "=0.4.45", default-features = false }
+chrono-tz = { version = "=0.10.4", default-features = false }
+eu-vat = "=0.1.11"
 icu_calendar = { version = "=2.4.0", default-features = false }
 indexmap = "=2.14.2"
+libloading = "=0.9.0"
 memchr = "=2.8.4"
+num-bigint = "=0.5.1"
 polars-arrow = { version = "=0.55.1", default-features = false }
+polars-compute = { version = "=0.55.1", default-features = false, features = ["cast", "dtype-decimal", "dtype-i128", "dtype-u128"] }
 polars-core = { version = "=0.55.1", default-features = false, features = ["allow_unused"], optional = true }
 polars-ffi = { version = "=0.55.1", default-features = false, optional = true }
 polars-json = { version = "=0.55.1", default-features = false }
+polars-row = { version = "=0.55.1", default-features = false }
 polars-parquet-format = "=0.1.0"
 pyo3 = { version = "=0.30.1", features = ["abi3-py312"], optional = true }
 regex = "=1.13.2"
+ring = { version = "=0.17.14", default-features = false }
+roxmltree = { version = "=0.21.1", default-features = false, features = ["std"] }
 serde = "=1.0.230"
-serde_json = "=1.0.157"
+serde_json = { version = "=1.0.157", features = ["arbitrary_precision"] }
 sha2 = { version = "=0.11.1", default-features = false }
+tempfile = "=3.24.0"
 unicode-normalization = "=0.1.25"
+zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"

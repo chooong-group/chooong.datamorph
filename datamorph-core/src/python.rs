@@ -87,6 +87,16 @@ fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
     })
 }
 
+#[pyfunction]
+fn _iso3166_table() -> &'static str {
+    crate::country::ISO3166_TSV
+}
+
+#[pyfunction]
+fn _ubl_schema_archive(py: Python<'_>) -> Bound<'_, PyBytes> {
+    PyBytes::new(py, crate::ubl::ARCHIVE)
+}
+
 impl From<CsvDialectError> for PyErr {
     fn from(error: CsvDialectError) -> Self {
         PyValueError::new_err(error.to_string())
@@ -1760,6 +1770,8 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
         }),
     )?;
     module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
+    module.add_function(wrap_pyfunction!(_iso3166_table, module)?)?;
+    module.add_function(wrap_pyfunction!(_ubl_schema_archive, module)?)?;
     module.add_function(wrap_pyfunction!(validate_csv_dialect, module)?)?;
     module.add_function(wrap_pyfunction!(needs_spreadsheet_escape, module)?)?;
     module.add_function(wrap_pyfunction!(validate_text_columns, module)?)?;

@@ -49,6 +49,11 @@ to the registry. See the [EDIFACT setup](integrations/tax-geo-industry/README.md
 The Python API compiles and runs the pipeline with Polars. The Rust module
 handles CSV and NDJSON result encoding, parts of text decoding, resource
 checks and local file publication.
+Rust hosts can bind the bundled plugins through `native_plugins::NativePlugins`
+and apply them to Arrow batches without Python. EDIFACT extraction and
+transformation require the original D.96A archive at registration.
+Native UBL validation and extraction use the bundled schemas and require
+libxml2 from the host. On Windows, install the DLL in a trusted loader directory.
 [Plugin authoring](docs/plugins.md) covers registration, third-party approval
 and execution backends. [Contributing](CONTRIBUTING.md) covers the checkout,
 build tools and checks. [Benchmarks](docs/benchmarks.md) cover throughput and

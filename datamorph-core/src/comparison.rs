@@ -47,6 +47,49 @@ impl fmt::Display for ComparisonError {
 
 impl std::error::Error for ComparisonError {}
 
+// Keep the schema check and the row kernel on the same set of logical types.
+macro_rules! comparison_types {
+    ($dtype:expr, $operation:ident, $unsupported:expr) => {{
+        use ArrowDataType::*;
+        match $dtype {
+            Boolean => $operation!(BooleanArray),
+            Int8 => $operation!(PrimitiveArray<i8>),
+            Int16 => $operation!(PrimitiveArray<i16>),
+            Int32 | Date32 | Time32(_) => $operation!(PrimitiveArray<i32>),
+            Int64 | Date64 | Timestamp(_, _) | Time64(_) | Duration(_) => {
+                $operation!(PrimitiveArray<i64>)
+            }
+            Int128 | Decimal(_, _) => $operation!(PrimitiveArray<i128>),
+            UInt8 => $operation!(PrimitiveArray<u8>),
+            UInt16 => $operation!(PrimitiveArray<u16>),
+            UInt32 => $operation!(PrimitiveArray<u32>),
+            UInt64 => $operation!(PrimitiveArray<u64>),
+            UInt128 => $operation!(PrimitiveArray<u128>),
+            Float32 => $operation!(PrimitiveArray<f32>),
+            Float64 => $operation!(PrimitiveArray<f64>),
+            Utf8 => $operation!(Utf8Array<i32>),
+            LargeUtf8 => $operation!(Utf8Array<i64>),
+            Utf8View => $operation!(Utf8ViewArray),
+            _ => $unsupported,
+        }
+    }};
+}
+
+pub(crate) fn validate_dtypes(
+    left: &ArrowDataType,
+    right: &ArrowDataType,
+) -> Result<(), ComparisonError> {
+    if left != right {
+        return Err(ComparisonError::DtypeMismatch);
+    }
+    macro_rules! supported {
+        ($array:ty) => {
+            Ok(())
+        };
+    }
+    comparison_types!(left, supported, Err(ComparisonError::UnsupportedDtype))
+}
+
 impl Comparison {
     /// Return the non-null failure mask. A missing operand skips the check.
     pub fn failure_mask(
@@ -72,28 +115,11 @@ impl Comparison {
             }};
         }
 
-        use ArrowDataType::*;
-        match left.dtype() {
-            Boolean => compare_as!(BooleanArray),
-            Int8 => compare_as!(PrimitiveArray<i8>),
-            Int16 => compare_as!(PrimitiveArray<i16>),
-            Int32 | Date32 | Time32(_) => compare_as!(PrimitiveArray<i32>),
-            Int64 | Date64 | Timestamp(_, _) | Time64(_) | Duration(_) => {
-                compare_as!(PrimitiveArray<i64>)
-            }
-            Int128 | Decimal(_, _) => compare_as!(PrimitiveArray<i128>),
-            UInt8 => compare_as!(PrimitiveArray<u8>),
-            UInt16 => compare_as!(PrimitiveArray<u16>),
-            UInt32 => compare_as!(PrimitiveArray<u32>),
-            UInt64 => compare_as!(PrimitiveArray<u64>),
-            UInt128 => compare_as!(PrimitiveArray<u128>),
-            Float32 => compare_as!(PrimitiveArray<f32>),
-            Float64 => compare_as!(PrimitiveArray<f64>),
-            Utf8 => compare_as!(Utf8Array<i32>),
-            LargeUtf8 => compare_as!(Utf8Array<i64>),
-            Utf8View => compare_as!(Utf8ViewArray),
-            _ => Err(ComparisonError::UnsupportedDtype),
-        }
+        comparison_types!(
+            left.dtype(),
+            compare_as,
+            Err(ComparisonError::UnsupportedDtype)
+        )
     }
 
     fn compare_pairs<T: PartialOrd>(

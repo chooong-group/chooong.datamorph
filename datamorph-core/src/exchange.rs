@@ -70,13 +70,13 @@ impl fmt::Display for ExchangeError {
 
 impl std::error::Error for ExchangeError {}
 
-struct Rate {
-    coefficient: i128,
-    scale: u32,
+pub(crate) struct Rate {
+    pub(crate) coefficient: i128,
+    pub(crate) scale: u32,
 }
 
 impl RateQuote<'_> {
-    fn fixed_point(&self) -> Result<Rate, ExchangeError> {
+    pub(crate) fn fixed_point(&self) -> Result<Rate, ExchangeError> {
         if self.rate.len() > 128 || self.rate.starts_with(['-', '+']) {
             return Err(ExchangeError::InvalidRate);
         }

@@ -40,22 +40,21 @@ impl fmt::Display for DateTextError {
 
 impl std::error::Error for DateTextError {}
 
-#[derive(Clone, Copy)]
-enum Part<'a> {
+enum Part {
     Year,
     Month,
     Day,
-    Literal(&'a str),
+    Literal(Box<str>),
 }
 
-fn parts(mut format: &str) -> Result<Vec<Part<'_>>, DateTextError> {
+fn parts(mut format: &str) -> Result<Vec<Part>, DateTextError> {
     if format.is_empty() || format.chars().take(129).count() > 128 {
         return Err(DateTextError::InvalidFormatLength);
     }
     let mut parts = Vec::new();
     while let Some(index) = format.find('%') {
         if index != 0 {
-            parts.push(Part::Literal(&format[..index]));
+            parts.push(Part::Literal(format[..index].into()));
         }
         let (directive, rest) = format[index..]
             .split_at_checked(2)
@@ -64,19 +63,19 @@ fn parts(mut format: &str) -> Result<Vec<Part<'_>>, DateTextError> {
             "%Y" => Part::Year,
             "%m" => Part::Month,
             "%d" => Part::Day,
-            "%%" => Part::Literal("%"),
+            "%%" => Part::Literal("%".into()),
             _ => return Err(DateTextError::UnsupportedDirective),
         });
         format = rest;
     }
     if !format.is_empty() {
-        parts.push(Part::Literal(format));
+        parts.push(Part::Literal(format.into()));
     }
     Ok(parts)
 }
 
-pub struct DateParser<'a>(Vec<Part<'a>>);
-pub struct DateFormatter<'a>(Vec<Part<'a>>);
+pub struct DateParser(Vec<Part>);
+pub struct DateFormatter(Vec<Part>);
 
 pub struct ParsedDates {
     pub values: PrimitiveArray<i32>,
@@ -88,8 +87,8 @@ pub struct FormattedDates {
     pub out_of_range: BooleanArray,
 }
 
-impl<'a> DateParser<'a> {
-    pub fn new(format: &'a str) -> Result<Self, DateTextError> {
+impl DateParser {
+    pub fn new(format: &str) -> Result<Self, DateTextError> {
         let parts = parts(format)?;
         let mut fields = [0; 3];
         for part in &parts {
@@ -114,7 +113,7 @@ impl<'a> DateParser<'a> {
         };
         for part in &self.0 {
             if let Part::Literal(literal) = part {
-                text = text.strip_prefix(literal)?;
+                text = text.strip_prefix(literal.as_ref())?;
                 continue;
             }
             let width = if matches!(part, Part::Year) { 4 } else { 2 };
@@ -153,8 +152,8 @@ impl<'a> DateParser<'a> {
     }
 }
 
-impl<'a> DateFormatter<'a> {
-    pub fn new(format: &'a str) -> Result<Self, DateTextError> {
+impl DateFormatter {
+    pub fn new(format: &str) -> Result<Self, DateTextError> {
         parts(format).map(Self)
     }
 
