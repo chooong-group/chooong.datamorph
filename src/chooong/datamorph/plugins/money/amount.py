@@ -33,7 +33,13 @@ from chooong.datamorph.plugins.number.decimal import (
     Scale,
     parse_fixed_point,
 )
-from chooong.datamorph.rust import MONEY_INVALID, MONEY_INVALID_MESSAGE, MONEY_PARSE_ID
+from chooong.datamorph.rust import (
+    MONEY_INVALID,
+    MONEY_INVALID_MESSAGE,
+    MONEY_PARSE_ID,
+    MONEY_ROUND_ID,
+    MONEY_ROUND_SCALE_ERROR,
+)
 
 AMOUNT = "amount"
 
@@ -135,7 +141,7 @@ def round_money(
     scale = decimal_dtype(source, schema).scale
     target = pl.Decimal(MAX_PRECISION, params.scale)
     if params.scale > scale:
-        raise PluginBindingError("params.scale must not exceed the input scale")
+        raise PluginBindingError(MONEY_ROUND_SCALE_ERROR)
     if params.scale == scale:
         return ExpressionResult(source.cast(target))
 
@@ -155,5 +161,5 @@ PLUGINS = (
     SchemaExpressionPlugin(
         expression_manifest("core.money.format", MoneyFormatParams), format_money
     ),
-    SchemaExpressionPlugin(expression_manifest("core.money.round", RoundParams), round_money),
+    SchemaExpressionPlugin(expression_manifest(MONEY_ROUND_ID, RoundParams), round_money),
 )

@@ -1,14 +1,20 @@
-//! Exact money parsing for native Arrow string batches.
+//! Exact money parsing and rounding for native Arrow batches.
 
+use std::cmp::Ordering;
 use std::fmt;
 
-use polars_arrow::array::{BooleanArray, MutableBinaryViewArray, StructArray, Utf8ViewArray};
+use polars_arrow::array::{
+    BooleanArray, MutableBinaryViewArray, PrimitiveArray, StructArray, Utf8ViewArray,
+};
 use polars_arrow::datatypes::{ArrowDataType, Field};
 use serde::Deserialize;
 
+use crate::dtypes::MAX_DECIMAL_PRECISION;
 use crate::regional_decimal::RegionalDecimal;
 
 pub const MONEY_PARSE_ID: &str = "core.money.parse";
+pub const MONEY_ROUND_ID: &str = "core.money.round";
+pub const MONEY_ROUND_SCALE_ERROR: &str = "params.scale must not exceed the input scale";
 pub const MONEY_INVALID: &str = "MONEY_INVALID";
 pub const MONEY_INVALID_MESSAGE: &str =
     "Amount or currency does not match the configured money format";
@@ -117,13 +123,135 @@ impl MoneyParser {
     }
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rounding {
+    HalfToEven,
+    HalfAwayFromZero,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MoneyRoundError {
+    InvalidDecimal,
+    ScaleExceedsInput,
+}
+
+impl fmt::Display for MoneyRoundError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::InvalidDecimal => "input requires a supported Decimal dtype",
+            Self::ScaleExceedsInput => MONEY_ROUND_SCALE_ERROR,
+        })
+    }
+}
+
+impl std::error::Error for MoneyRoundError {}
+
+/// Round to the requested scale and return Decimal(38, scale).
+pub fn round_money(
+    source: &PrimitiveArray<i128>,
+    scale: u8,
+    mode: Rounding,
+) -> Result<PrimitiveArray<i128>, MoneyRoundError> {
+    let ArrowDataType::Decimal(precision, input_scale) = *source.dtype() else {
+        return Err(MoneyRoundError::InvalidDecimal);
+    };
+    let max_precision = usize::from(MAX_DECIMAL_PRECISION);
+    if !(1..=max_precision).contains(&precision) || input_scale > precision {
+        return Err(MoneyRoundError::InvalidDecimal);
+    }
+    let scale = usize::from(scale);
+    let dropped = input_scale
+        .checked_sub(scale)
+        .ok_or(MoneyRoundError::ScaleExceedsInput)?;
+    let target = ArrowDataType::Decimal(max_precision, scale);
+    if dropped == 0 {
+        return Ok(source.clone().to(target));
+    }
+
+    // Both scales are at most 38. Dividing first leaves room for a carry
+    // even when an amount is only one coefficient below a power of ten.
+    let divisor = 10_i128.pow(u32::try_from(dropped).expect("Decimal scale fits in u32"));
+    let rounded = source.iter().map(|value| {
+        value.map(|&coefficient| {
+            let quotient = coefficient / divisor;
+            let remainder = (coefficient % divisor).abs();
+            let round_up = match remainder.cmp(&(divisor / 2)) {
+                Ordering::Less => false,
+                Ordering::Greater => true,
+                Ordering::Equal => matches!(mode, Rounding::HalfAwayFromZero) || quotient % 2 != 0,
+            };
+            quotient + if round_up { coefficient.signum() } else { 0 }
+        })
+    });
+    Ok(PrimitiveArray::from_trusted_len_iter(rounded).to(target))
+}
+
 #[cfg(test)]
 mod tests {
-    use polars_arrow::array::{Array, PrimitiveArray};
+    use polars_arrow::array::Array;
 
     use crate::regional_decimal::{DecimalMark, GroupingMark};
 
     use super::*;
+
+    #[test]
+    fn rounds_signed_ties_and_carries_at_maximum_scale() {
+        let half = 5 * 10_i128.pow(37);
+        let limit = 10_i128.pow(38) - 1;
+        let source = PrimitiveArray::from([
+            Some(half - 1),
+            Some(half),
+            Some(-half),
+            Some(half + 1),
+            Some(limit),
+            Some(-limit),
+            None,
+        ])
+        .to(ArrowDataType::Decimal(38, 38));
+        let dtype = ArrowDataType::Decimal(38, 0);
+        for (mode, positive_tie, negative_tie) in [
+            (Rounding::HalfToEven, 0, 0),
+            (Rounding::HalfAwayFromZero, 1, -1),
+        ] {
+            let output = round_money(&source, 0, mode).unwrap();
+            let expected = PrimitiveArray::from([
+                Some(0_i128),
+                Some(positive_tie),
+                Some(negative_tie),
+                Some(1),
+                Some(1),
+                Some(-1),
+                None,
+            ])
+            .to(dtype.clone());
+            assert_eq!(output, expected);
+        }
+        let odd =
+            PrimitiveArray::from_slice([15_i128, -15, 25, -25]).to(ArrowDataType::Decimal(3, 1));
+        assert_eq!(
+            round_money(&odd, 0, Rounding::HalfToEven).unwrap(),
+            PrimitiveArray::from_slice([2_i128, -2, 2, -2]).to(dtype),
+        );
+    }
+
+    #[test]
+    fn checks_input_dtype_and_target_scale_and_shares_unchanged_coefficients() {
+        let source = PrimitiveArray::from([Some(-123_i128), None]);
+        assert_eq!(
+            round_money(&source, 1, Rounding::HalfToEven),
+            Err(MoneyRoundError::InvalidDecimal),
+        );
+        let decimal = source.to(ArrowDataType::Decimal(10, 2));
+        assert_eq!(
+            round_money(&decimal, 3, Rounding::HalfToEven),
+            Err(MoneyRoundError::ScaleExceedsInput),
+        );
+        let output = round_money(&decimal, 2, Rounding::HalfToEven).unwrap();
+        assert_eq!(output.dtype(), &ArrowDataType::Decimal(38, 2));
+        assert_eq!(output.values().as_ptr(), decimal.values().as_ptr());
+        assert_eq!(output.validity(), decimal.validity());
+    }
 
     #[test]
     fn parses_exact_affixes_and_marks_invalid_structs() {
