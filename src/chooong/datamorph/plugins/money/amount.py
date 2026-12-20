@@ -34,6 +34,7 @@ from chooong.datamorph.plugins.number.decimal import (
     parse_fixed_point,
 )
 from chooong.datamorph.rust import (
+    MONEY_FORMAT_ID,
     MONEY_INVALID,
     MONEY_INVALID_MESSAGE,
     MONEY_PARSE_ID,
@@ -158,8 +159,6 @@ PLUGINS = (
         ),
         parse_money,
     ),
-    SchemaExpressionPlugin(
-        expression_manifest("core.money.format", MoneyFormatParams), format_money
-    ),
+    SchemaExpressionPlugin(expression_manifest(MONEY_FORMAT_ID, MoneyFormatParams), format_money),
     SchemaExpressionPlugin(expression_manifest(MONEY_ROUND_ID, RoundParams), round_money),
 )

@@ -27,7 +27,7 @@ pub enum DecimalMark {
 }
 
 impl DecimalMark {
-    fn as_char(self) -> char {
+    pub(crate) fn as_char(self) -> char {
         match self {
             Self::Dot => '.',
             Self::Comma => ',',
@@ -52,7 +52,7 @@ pub enum GroupingMark {
 }
 
 impl GroupingMark {
-    fn as_char(self) -> char {
+    pub(crate) fn as_char(self) -> char {
         match self {
             Self::Dot => '.',
             Self::Comma => ',',

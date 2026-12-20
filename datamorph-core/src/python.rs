@@ -1632,6 +1632,7 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("MATH_NON_FINITE_RESULT", math::MATH_NON_FINITE_RESULT)?;
     module.add("PARSE_DECIMAL_ID", regional_decimal::PARSE_DECIMAL_ID)?;
     module.add("MONEY_PARSE_ID", money::MONEY_PARSE_ID)?;
+    module.add("MONEY_FORMAT_ID", money::MONEY_FORMAT_ID)?;
     module.add("MONEY_ROUND_ID", money::MONEY_ROUND_ID)?;
     module.add("MONEY_ROUND_SCALE_ERROR", money::MONEY_ROUND_SCALE_ERROR)?;
     module.add("MONEY_INVALID", money::MONEY_INVALID)?;

@@ -1,7 +1,7 @@
-//! Exact money parsing and rounding for native Arrow batches.
+//! Exact money parsing, formatting and rounding for native Arrow batches.
 
 use std::cmp::Ordering;
-use std::fmt;
+use std::fmt::{self, Write};
 
 use polars_arrow::array::{
     BooleanArray, MutableBinaryViewArray, PrimitiveArray, StructArray, Utf8ViewArray,
@@ -10,9 +10,10 @@ use polars_arrow::datatypes::{ArrowDataType, Field};
 use serde::Deserialize;
 
 use crate::dtypes::MAX_DECIMAL_PRECISION;
-use crate::regional_decimal::RegionalDecimal;
+use crate::regional_decimal::{DecimalMark, GroupingMark, RegionalDecimal, SAME_SEPARATORS};
 
 pub const MONEY_PARSE_ID: &str = "core.money.parse";
+pub const MONEY_FORMAT_ID: &str = "core.money.format";
 pub const MONEY_ROUND_ID: &str = "core.money.round";
 pub const MONEY_ROUND_SCALE_ERROR: &str = "params.scale must not exceed the input scale";
 pub const MONEY_INVALID: &str = "MONEY_INVALID";
@@ -31,6 +32,9 @@ pub enum MoneyFormatError {
     Currency,
     Symbol,
     Separator,
+    SameSeparators,
+    InvalidDecimal,
+    ValueTooLarge,
 }
 
 impl fmt::Display for MoneyFormatError {
@@ -39,11 +43,44 @@ impl fmt::Display for MoneyFormatError {
             Self::Currency => "currency must have three uppercase ASCII letters",
             Self::Symbol => "params.symbol must not be empty or start or end with whitespace",
             Self::Separator => "separator must contain only permitted spaces",
+            Self::SameSeparators => SAME_SEPARATORS,
+            Self::InvalidDecimal => "input requires a supported Decimal dtype",
+            Self::ValueTooLarge => "formatted value exceeds the Arrow string limit",
         })
     }
 }
 
 impl std::error::Error for MoneyFormatError {}
+
+fn money_affix(
+    currency: &str,
+    symbol: Option<&str>,
+    placement: Placement,
+    separator: &str,
+) -> Result<String, MoneyFormatError> {
+    if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
+        return Err(MoneyFormatError::Currency);
+    }
+    let token = symbol.unwrap_or(currency);
+    // The configuration contract uses Python's str.strip for the token.
+    if token.is_empty()
+        || token.trim_matches(|character: char| {
+            character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+        }) != token
+    {
+        return Err(MoneyFormatError::Symbol);
+    }
+    if !separator
+        .chars()
+        .all(|mark| matches!(mark, ' ' | '\u{a0}' | '\u{202f}'))
+    {
+        return Err(MoneyFormatError::Separator);
+    }
+    Ok(match placement {
+        Placement::Prefix => [token, separator].concat(),
+        Placement::Suffix => [separator, token].concat(),
+    })
+}
 
 pub struct MoneyParser {
     amount: RegionalDecimal,
@@ -65,28 +102,7 @@ impl MoneyParser {
         placement: Placement,
         separator: &str,
     ) -> Result<Self, MoneyFormatError> {
-        if currency.len() != 3 || !currency.bytes().all(|byte| byte.is_ascii_uppercase()) {
-            return Err(MoneyFormatError::Currency);
-        }
-        let token = symbol.unwrap_or(&currency);
-        // The configuration contract uses Python's str.strip for the token.
-        if token.is_empty()
-            || token.trim_matches(|character: char| {
-                character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
-            }) != token
-        {
-            return Err(MoneyFormatError::Symbol);
-        }
-        if !separator
-            .chars()
-            .all(|mark| matches!(mark, ' ' | '\u{a0}' | '\u{202f}'))
-        {
-            return Err(MoneyFormatError::Separator);
-        }
-        let affix = match placement {
-            Placement::Prefix => [token, separator].concat(),
-            Placement::Suffix => [separator, token].concat(),
-        };
+        let affix = money_affix(&currency, symbol, placement, separator)?;
         Ok(Self {
             amount,
             currency,
@@ -123,6 +139,101 @@ impl MoneyParser {
     }
 }
 
+pub struct MoneyFormatter {
+    decimal: char,
+    grouping: Option<char>,
+    placement: Placement,
+    affix: String,
+}
+
+impl MoneyFormatter {
+    pub fn new(
+        decimal: DecimalMark,
+        grouping: Option<GroupingMark>,
+        currency: &str,
+        symbol: Option<&str>,
+        placement: Placement,
+        separator: &str,
+    ) -> Result<Self, MoneyFormatError> {
+        let decimal = decimal.as_char();
+        let grouping = grouping.map(GroupingMark::as_char);
+        if grouping == Some(decimal) {
+            return Err(MoneyFormatError::SameSeparators);
+        }
+        let affix = money_affix(currency, symbol, placement, separator)?;
+        Ok(Self {
+            decimal,
+            grouping,
+            placement,
+            affix,
+        })
+    }
+
+    pub fn apply(&self, source: &PrimitiveArray<i128>) -> Result<Utf8ViewArray, MoneyFormatError> {
+        let scale = decimal_scale(source.dtype()).ok_or(MoneyFormatError::InvalidDecimal)?;
+        let mut output = MutableBinaryViewArray::with_capacity(source.len());
+        let mut digits = String::new();
+        let mut text = String::new();
+        for coefficient in source.iter() {
+            let Some(&coefficient) = coefficient else {
+                output.push_null();
+                continue;
+            };
+            digits.clear();
+            write!(
+                digits,
+                "{:0width$}",
+                coefficient.unsigned_abs(),
+                width = scale + 1
+            )
+            .expect("formatting into a String cannot fail");
+            let (whole, fraction) = digits.split_at(digits.len() - scale);
+            text.clear();
+            if matches!(self.placement, Placement::Prefix) {
+                text.push_str(&self.affix);
+            }
+            if coefficient < 0 {
+                text.push('-');
+            }
+            if let Some(mark) = self.grouping {
+                let first = (whole.len() - 1) % 3 + 1;
+                let (leading, mut groups) = whole.split_at(first);
+                text.push_str(leading);
+                while !groups.is_empty() {
+                    let (group, rest) = groups.split_at(3);
+                    text.push(mark);
+                    text.push_str(group);
+                    groups = rest;
+                }
+            } else {
+                text.push_str(whole);
+            }
+            if scale != 0 {
+                text.push(self.decimal);
+                text.push_str(fraction);
+            }
+            if matches!(self.placement, Placement::Suffix) {
+                text.push_str(&self.affix);
+            }
+            u32::try_from(text.len()).map_err(|_| MoneyFormatError::ValueTooLarge)?;
+            output.push_value(text.as_str());
+        }
+        Ok(output.into())
+    }
+}
+
+fn decimal_scale(dtype: &ArrowDataType) -> Option<usize> {
+    match *dtype {
+        ArrowDataType::Decimal(precision, scale)
+            if (1..=usize::from(MAX_DECIMAL_PRECISION)).contains(&precision)
+                && scale <= precision =>
+        {
+            Some(scale)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rounding {
@@ -153,13 +264,8 @@ pub fn round_money(
     scale: u8,
     mode: Rounding,
 ) -> Result<PrimitiveArray<i128>, MoneyRoundError> {
-    let ArrowDataType::Decimal(precision, input_scale) = *source.dtype() else {
-        return Err(MoneyRoundError::InvalidDecimal);
-    };
+    let input_scale = decimal_scale(source.dtype()).ok_or(MoneyRoundError::InvalidDecimal)?;
     let max_precision = usize::from(MAX_DECIMAL_PRECISION);
-    if !(1..=max_precision).contains(&precision) || input_scale > precision {
-        return Err(MoneyRoundError::InvalidDecimal);
-    }
     let scale = usize::from(scale);
     let dropped = input_scale
         .checked_sub(scale)
@@ -191,9 +297,65 @@ pub fn round_money(
 mod tests {
     use polars_arrow::array::Array;
 
-    use crate::regional_decimal::{DecimalMark, GroupingMark};
-
     use super::*;
+
+    #[test]
+    fn formats_signed_values_and_all_fraction_digits_with_literal_grouping() {
+        let formatter = MoneyFormatter::new(
+            DecimalMark::Comma,
+            Some(GroupingMark::NarrowNoBreakSpace),
+            "EUR",
+            Some("€"),
+            Placement::Suffix,
+            "\u{a0}",
+        )
+        .unwrap();
+        let decimal = PrimitiveArray::from([Some(-1234560_i128), Some(1), Some(0), None])
+            .to(ArrowDataType::Decimal(38, 3));
+        assert_eq!(
+            formatter.apply(&decimal).unwrap(),
+            Utf8ViewArray::from_slice([
+                Some("-1\u{202f}234,560\u{a0}€"),
+                Some("0,001\u{a0}€"),
+                Some("0,000\u{a0}€"),
+                None,
+            ]),
+        );
+        let full_scale = PrimitiveArray::from_slice([1_i128]).to(ArrowDataType::Decimal(38, 38));
+        let expected = format!("0,{}1\u{a0}€", "0".repeat(37));
+        assert_eq!(formatter.apply(&full_scale).unwrap().value(0), expected);
+
+        let prefix = MoneyFormatter::new(
+            DecimalMark::Dot,
+            Some(GroupingMark::Apostrophe),
+            "CHF",
+            None,
+            Placement::Prefix,
+            "",
+        )
+        .unwrap();
+        let integers =
+            PrimitiveArray::from_slice([-1234567_i128, 12]).to(ArrowDataType::Decimal(38, 0));
+        assert_eq!(
+            prefix.apply(&integers).unwrap(),
+            Utf8ViewArray::from_slice_values(["CHF-1'234'567", "CHF12"]),
+        );
+        assert_eq!(
+            prefix.apply(&integers.to(ArrowDataType::Int128)),
+            Err(MoneyFormatError::InvalidDecimal),
+        );
+        assert!(matches!(
+            MoneyFormatter::new(
+                DecimalMark::Dot,
+                Some(GroupingMark::Dot),
+                "CHF",
+                None,
+                Placement::Prefix,
+                ""
+            ),
+            Err(MoneyFormatError::SameSeparators),
+        ));
+    }
 
     #[test]
     fn rounds_signed_ties_and_carries_at_maximum_scale() {
