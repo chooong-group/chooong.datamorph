@@ -1,19 +1,17 @@
-import errno
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
-from typing import Literal
 from unittest.mock import Mock
 
 import polars as pl
 import pytest
-from polars.exceptions import PolarsError
-from polars.io.partition import SinkedPathsCallback
+from polars.io.partition import FileProviderArgs
 from pydantic import BaseModel, ValidationError
 
 from chooong.datamorph import (
+    DataMorphIOError,
     ExecutionPlan,
     ExecutionReport,
     Pipeline,
@@ -157,28 +155,33 @@ def test_tolerant_replace_and_reuse(tmp_path: Path) -> None:
     assert sink.read_bytes() == before
 
 
-def test_abort_cleans_late_native_partition(
+def test_late_native_partition_cannot_recreate_stage_after_abort(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": ["1", "12x"]}).write_parquet(source)
     pl.DataFrame({"old": [9]}).write_parquet(sink)
     before = sink.read_bytes()
-    original = TemporaryDirectory.cleanup
-    late_file = False
-
-    def cleanup(directory: TemporaryDirectory[str]) -> None:
-        nonlocal late_file
-        if not late_file:
-            late_file = True
-            (Path(directory.name) / "output.parquet").touch()
-            raise OSError(errno.ENOTEMPTY, "The native partition was opened during cleanup")
-        original(directory)
-
-    monkeypatch.setattr(TemporaryDirectory, "cleanup", cleanup)
+    partition = Mock(wraps=pl.PartitionBy)
+    monkeypatch.setattr(pl, "PartitionBy", partition)
     with pytest.raises(PipelineAbort, match="CAST_INVALID"):
         Pipeline(config(source, sink, overwrite=True)).compile().run()
-    assert late_file
+
+    partition.assert_called_once()
+    call = partition.call_args
+    assert call is not None
+    target = call.kwargs["file_path_provider"](
+        FileProviderArgs(index_in_partition=0, partition_keys=pl.DataFrame({"key": [0]}))
+    )
+    # Model a valid partition that reaches the file-opening boundary late.
+    # A path lets the partition sink recreate its parent after cleanup.
+    if isinstance(target, (str, Path)):
+        late = Path(call.args[0]) / target
+        late.parent.mkdir(parents=True, exist_ok=True)
+        late.write_bytes(b"PAR1")
+    else:
+        with pytest.raises(ValueError, match="closed"):
+            target.write(b"PAR1")
     assert sink.read_bytes() == before
     assert set(tmp_path.iterdir()) == {source, sink}
 
@@ -335,29 +338,15 @@ def test_native_sink_failure_cleans_stage(tmp_path: Path, monkeypatch: pytest.Mo
     pl.DataFrame({"menge": ["1"]}).write_parquet(source)
     pl.DataFrame({"other": [9]}).write_parquet(sink)
     before = sink.read_bytes()
-    native_sink = pl.LazyFrame.sink_parquet
 
-    def fail_write(
-        frame: pl.LazyFrame,
-        path: Path | pl.PartitionBy,
-        *,
-        row_group_size: int,
-        engine: Literal["streaming"],
-        sinked_paths_callback: SinkedPathsCallback,
-    ) -> None:
-        # A regular-file sink cannot write to a directory.
-        (next(tmp_path.glob(".datamorph-*")) / "output.parquet").mkdir()
-        native_sink(
-            frame,
-            path,
-            row_group_size=row_group_size,
-            engine=engine,
-            sinked_paths_callback=sinked_paths_callback,
-        )
+    def obstructed_stage(*, prefix: str, dir: Path) -> TemporaryDirectory[str]:
+        directory = TemporaryDirectory(prefix=prefix, dir=dir)
+        (Path(directory.name) / "output.parquet").mkdir()
+        return directory
 
     plan = Pipeline(config(source, sink, overwrite=True)).compile()
-    monkeypatch.setattr(pl.LazyFrame, "sink_parquet", fail_write)
-    with pytest.raises((OSError, PolarsError)):
+    monkeypatch.setattr("chooong.datamorph.pipeline.TemporaryDirectory", obstructed_stage)
+    with pytest.raises(DataMorphIOError):
         plan.run()
     assert sink.read_bytes() == before
     assert set(tmp_path.iterdir()) == {source, sink}

@@ -858,12 +858,14 @@ meet their contract. The [isolated worker](plugins.md#isolated-batch-plugins) ha
 ## Row counts and large inputs
 
 In `abort` mode, issue masks form a validation key in the streaming query.
-For Parquet-to-Parquet pipelines the native sink counts the rows it writes
-and aborts on a failing key. Text results and Parquet results from text
-sources count rows in validated streaming batches.
+For Parquet-to-Parquet pipelines with issue rules, the native sink writes
+to an already open staged file and aborts on a failing key. A late writer
+cannot recreate the staging directory after an abort. Successful runs read
+the row count from the staged Parquet metadata. Text results and Parquet
+results from text sources count rows in validated streaming batches.
 An unresolved `null` mask raises `PluginExecutionError` with the step, plugin
 and rule code. Within a row, this takes priority over a rule that returns
-`true`. Validation and counting use the same scan as writing.
+`true`. Validation and writing use one scan of the source.
 
 In `reject_row` mode, each step with rules is evaluated once. With a Parquet
 source, each such step writes a private checkpoint with the transformed

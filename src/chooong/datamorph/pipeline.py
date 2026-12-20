@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import os
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -11,12 +10,12 @@ from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import Never
+from typing import BinaryIO, Never
 from uuid import uuid4
 
 import polars as pl
 from polars.exceptions import PolarsError
-from polars.io.partition import FileProviderArgs, SinkedPathsCallbackArgs
+from polars.io.partition import FileProviderArgs
 
 from chooong.datamorph.adapters.acl import secure_workspace
 from chooong.datamorph.adapters.checkpoints import BatchFilter, Diagnostics, RejectPlan
@@ -367,24 +366,14 @@ class ExecutionPlan:
     def stage(stack: ExitStack, parent: Path) -> Path:
         directory = TemporaryDirectory(prefix=".datamorph-run-", dir=parent)
         path = Path(directory.name)
-
-        def cleanup() -> None:
-            try:
-                directory.cleanup()
-            except OSError as exc:
-                if exc.errno != errno.ENOTEMPTY:
-                    raise
-                # Polars can open the valid partition while aborting a failing one.
-                directory.cleanup()
-
         with ExitStack() as staged:
             try:
                 secure_workspace(path)
                 staged.enter_context(hold_workspace(path))
             except BaseException:
-                cleanup()
+                directory.cleanup()
                 raise
-            staged.callback(cleanup)
+            staged.callback(directory.cleanup)
             stack.callback(staged.pop_all().close)
         return path
 
@@ -501,45 +490,35 @@ class ExecutionPlan:
         frame = self.checked.with_columns(self.wide_projection)
         if self.source_format is not Format.PARQUET:
             return write_adaptive_parquet(frame, staged, validate=self.validate_batch)
-        rows: int | None = None
+        if self.validation_key is None:
+            return write_parquet(frame, staged)
 
-        def finished(result: SinkedPathsCallbackArgs) -> None:
-            nonlocal rows
-            # Polars reports counts from the writer. Its native IdxSize is UInt64
-            # in the big-index runtime, and the UInt32 reader rejects larger files.
-            if len(result.paths) > 1:
-                raise RuntimeError("expected at most one Parquet output")
-            rows = result.paths[0].num_rows if result.paths else 0
+        # A Polars partition can open its target after a sibling aborts the
+        # sink. Give it an open file so it cannot recreate the workspace.
+        with staged.open("wb", buffering=0) as stream:
 
-        target: Path | pl.PartitionBy = staged
-        if self.validation_key is not None:
+            def file_provider(args: FileProviderArgs) -> BinaryIO:
+                self.validate_issue(args.partition_keys.item())
+                if args.index_in_partition != 0:
+                    raise RuntimeError("Parquet sink attempted to split the output")
+                return stream
+
             target = pl.PartitionBy(
                 staged.parent,
                 key=self.validation_key,
                 include_key=False,
                 approximate_bytes_per_file=None,
-                file_path_provider=lambda args: self.staging_name(args, staged.name),
+                file_path_provider=file_provider,
             )
-        frame.sink_parquet(
-            target,
-            row_group_size=ROW_GROUP_SIZE,
-            engine="streaming",
-            sinked_paths_callback=finished,
-        )
-        if rows is None:
-            raise RuntimeError("Polars did not report the completed Parquet sink")
-        # A keyed sink does not open a file if the source is empty.
-        if self.validation_key is not None and rows == 0:
+            frame.sink_parquet(target, row_group_size=ROW_GROUP_SIZE, engine="streaming")
+            empty_result = stream.tell() == 0
+        if empty_result:
             empty = pl.LazyFrame(schema=self.output_schema).with_columns(self.wide_projection)
             empty.sink_parquet(staged, engine="streaming")
-        return rows
-
-    def staging_name(self, args: FileProviderArgs, filename: str) -> str:
-        # The callback sees only file metadata and a single native partition key.
-        self.validate_issue(args.partition_keys.item())
-        if args.index_in_partition != 0:
-            raise RuntimeError("Parquet sink attempted to split the output")
-        return filename
+            return 0
+        # Polars exposes the row count in the staged Parquet metadata when
+        # the sink target is a stream instead of a path.
+        return int(scan(staged).select(pl.len()).collect().item())
 
     def validate_batch(self, batch: pl.DataFrame) -> pl.DataFrame:
         if self.validation_key is None:

@@ -10,6 +10,11 @@
 - Decode nested NDJSON records and JSON cells in CSV in Rust, preserving
   large integers, decimal literals and the existing diagnostic behavior.
 
+### Fixed
+
+- Prevent a late Parquet partition writer from recreating the staging directory
+  after a pipeline aborts.
+
 ## 0.1.0
 
 ### Added
