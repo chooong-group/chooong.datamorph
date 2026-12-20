@@ -60,7 +60,10 @@ use crate::text::{
     self, ColumnType, FlatTextError, Format, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES,
     TEXT_BUFFER_BYTES,
 };
-use crate::text_transform::{NORMALIZE_ID, REPLACE_ID, TextTransform};
+use crate::text_transform::{
+    INVALID_REGEX_MESSAGE, NORMALIZE_ID, REGEX_MISMATCH, REGEX_MISMATCH_MESSAGE, REPLACE_ID,
+    TextTransform, VALIDATE_REGEX_ID,
+};
 #[cfg(unix)]
 use crate::workspace;
 
@@ -1581,6 +1584,10 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEXT_LOWER_ID", TextTransform::Lower.plugin_id())?;
     module.add("TEXT_NORMALIZE_ID", NORMALIZE_ID)?;
     module.add("TEXT_REPLACE_ID", REPLACE_ID)?;
+    module.add("VALIDATE_REGEX_ID", VALIDATE_REGEX_ID)?;
+    module.add("REGEX_MISMATCH", REGEX_MISMATCH)?;
+    module.add("REGEX_MISMATCH_MESSAGE", REGEX_MISMATCH_MESSAGE)?;
+    module.add("INVALID_REGEX_MESSAGE", INVALID_REGEX_MESSAGE)?;
     module.add("MAPPING_REPLACE_ID", mapping::MAPPING_REPLACE_ID)?;
     module.add("LOOKUP_ID", mapping::LOOKUP_ID)?;
     module.add("NULL_NORMALIZE_ID", nulls::NULL_NORMALIZE_ID)?;

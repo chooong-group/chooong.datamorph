@@ -1,14 +1,18 @@
-//! Row-preserving Unicode text transformations on Arrow String arrays.
+//! Row-preserving text transformations and regex validation on Arrow String arrays.
 
 use std::borrow::Cow;
 use std::fmt;
 
-use polars_arrow::array::{MutableBinaryViewArray, Utf8ViewArray};
+use polars_arrow::array::{BooleanArray, MutableBinaryViewArray, Utf8ViewArray};
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 pub const NORMALIZE_ID: &str = "core.text.normalize";
 pub const REPLACE_ID: &str = "core.text.replace";
+pub const VALIDATE_REGEX_ID: &str = "core.validate.regex";
+pub const REGEX_MISMATCH: &str = "REGEX_MISMATCH";
+pub const REGEX_MISMATCH_MESSAGE: &str = "Value does not match the configured pattern";
+pub const INVALID_REGEX_MESSAGE: &str = "params.pattern is not a valid Polars regex";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextTransform {
@@ -60,7 +64,7 @@ impl UnicodeForm {
 
 enum Matcher {
     Literal(String),
-    Regex(Regex),
+    Regex(TextRegex),
 }
 
 pub struct TextReplace {
@@ -69,23 +73,23 @@ pub struct TextReplace {
 }
 
 #[derive(Debug)]
-pub enum ReplaceError {
+pub enum PatternError {
     EmptyPattern,
     InvalidRegex(regex::Error),
 }
 
-impl fmt::Display for ReplaceError {
+pub use PatternError as ReplaceError;
+
+impl fmt::Display for PatternError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyPattern => formatter.write_str("pattern must not be empty"),
-            Self::InvalidRegex(_) => {
-                formatter.write_str("params.pattern is not a valid Polars regex")
-            }
+            Self::InvalidRegex(_) => formatter.write_str(INVALID_REGEX_MESSAGE),
         }
     }
 }
 
-impl std::error::Error for ReplaceError {
+impl std::error::Error for PatternError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::EmptyPattern => None,
@@ -94,13 +98,32 @@ impl std::error::Error for ReplaceError {
     }
 }
 
+pub struct TextRegex(Regex);
+
+impl TextRegex {
+    pub fn new(pattern: &str) -> Result<Self, PatternError> {
+        if pattern.is_empty() {
+            return Err(PatternError::EmptyPattern);
+        }
+        Regex::new(pattern)
+            .map(Self)
+            .map_err(PatternError::InvalidRegex)
+    }
+
+    /// Return a non-null mask of non-null values with no match.
+    pub fn mismatch_mask(&self, source: &Utf8ViewArray) -> BooleanArray {
+        BooleanArray::from_trusted_len_values_iter(
+            source
+                .iter()
+                .map(|value| value.is_some_and(|text| !self.0.is_match(text))),
+        )
+    }
+}
+
 impl TextReplace {
     pub fn new(pattern: String, replacement: String, regex: bool) -> Result<Self, ReplaceError> {
-        if pattern.is_empty() {
-            return Err(ReplaceError::EmptyPattern);
-        }
         let matcher = if regex {
-            let compiled = Regex::new(&pattern).map_err(ReplaceError::InvalidRegex)?;
+            let compiled = TextRegex::new(&pattern)?;
             // Polars treats patterns without ASCII punctuation as literal
             // replacements, including dollar signs in the replacement.
             if pattern.bytes().any(|byte| byte.is_ascii_punctuation()) {
@@ -108,6 +131,8 @@ impl TextReplace {
             } else {
                 Matcher::Literal(pattern)
             }
+        } else if pattern.is_empty() {
+            return Err(ReplaceError::EmptyPattern);
         } else {
             Matcher::Literal(pattern)
         };
@@ -120,7 +145,7 @@ impl TextReplace {
     pub fn apply(&self, source: &Utf8ViewArray) -> Result<Utf8ViewArray, TextValueTooLarge> {
         transform_strings(source, |value| match &self.matcher {
             Matcher::Literal(pattern) => Cow::Owned(value.replace(pattern, &self.replacement)),
-            Matcher::Regex(regex) => regex.replace_all(value, self.replacement.as_str()),
+            Matcher::Regex(regex) => regex.0.replace_all(value, self.replacement.as_str()),
         })
     }
 }
@@ -156,6 +181,30 @@ impl std::error::Error for TextValueTooLarge {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regex_validation_searches_unicode_and_only_reports_non_null_misses() {
+        let source =
+            Utf8ViewArray::from_slice([Some("pré-β42"), Some("β42"), Some("a42"), Some(""), None]);
+        let search = TextRegex::new(r"\p{Greek}\d+").unwrap();
+        let full = TextRegex::new(r"\A\p{Greek}\d+\z").unwrap();
+        assert_eq!(
+            search.mismatch_mask(&source),
+            BooleanArray::from_slice([false, false, true, true, false])
+        );
+        assert_eq!(
+            full.mismatch_mask(&source),
+            BooleanArray::from_slice([true, false, true, true, false])
+        );
+        assert!(matches!(
+            TextRegex::new("["),
+            Err(PatternError::InvalidRegex(_))
+        ));
+        assert!(matches!(
+            TextRegex::new(""),
+            Err(PatternError::EmptyPattern)
+        ));
+    }
 
     #[test]
     fn normalizes_canonical_and_compatibility_forms_without_changing_nulls() {

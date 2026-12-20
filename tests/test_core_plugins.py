@@ -644,7 +644,10 @@ def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -
         (1, "REGEX_MISMATCH", "value"),
         (3, "LOOKUP_KEY_UNKNOWN", "value"),
     ]
-    assert events["message"][1] == "Key is absent from the configured reference data"
+    assert events["message"].to_list() == [
+        "Value does not match the configured pattern",
+        "Key is absent from the configured reference data",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -663,6 +666,7 @@ def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -
             {"pattern": "[", "replacement": "", "regex": True},
             "valid Polars regex",
         ),
+        ("core.validate.regex", {"pattern": "["}, "valid Polars regex"),
         ("core.currency.normalize", {"aliases": {"EUR": "USD", "€": "EUR"}}, "conflicting alias"),
     ],
 )

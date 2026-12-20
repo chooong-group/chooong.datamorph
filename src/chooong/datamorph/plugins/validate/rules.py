@@ -25,9 +25,12 @@ from chooong.datamorph.plugins.common import (
 )
 from chooong.datamorph.plugins.number.literals import DType, number
 from chooong.datamorph.rust import (
+    REGEX_MISMATCH,
+    REGEX_MISMATCH_MESSAGE,
     REQUIRED_ID,
     REQUIRED_VALUE_MISSING,
     REQUIRED_VALUE_MISSING_MESSAGE,
+    VALIDATE_REGEX_ID,
 )
 
 
@@ -122,8 +125,8 @@ def validate_regex(inputs: Mapping[str, pl.Expr], params: PatternParams) -> Expr
         source,
         source,
         ~source.str.contains(params.pattern).fill_null(True),
-        IssueCode.REGEX_MISMATCH,
-        "Value does not match the configured pattern",
+        REGEX_MISMATCH,
+        REGEX_MISMATCH_MESSAGE,
     )
 
 
@@ -151,7 +154,6 @@ def compare(
 
 class IssueCode(StrEnum):
     VALUE_OUT_OF_RANGE = "VALUE_OUT_OF_RANGE"
-    REGEX_MISMATCH = "REGEX_MISMATCH"
     COMPARISON_FAILED = "COMPARISON_FAILED"
 
 
@@ -162,7 +164,7 @@ PLUGINS = (
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.validate.regex", PatternParams, input_dtypes=STRING_INPUT, emits_issues=True
+            VALIDATE_REGEX_ID, PatternParams, input_dtypes=STRING_INPUT, emits_issues=True
         ),
         validate_regex,
     ),
