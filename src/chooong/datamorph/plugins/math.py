@@ -15,6 +15,12 @@ from chooong.datamorph.core.plugin_api import (
     IssueRule,
 )
 from chooong.datamorph.plugins.common import Params, expression_manifest
+from chooong.datamorph.rust import (
+    MATH_CALCULATE_ID,
+    MATH_NON_FINITE_INPUT,
+    MATH_NON_FINITE_RESULT,
+    MATH_ZERO_DIVISOR,
+)
 
 
 class Operation(StrEnum):
@@ -24,12 +30,6 @@ class Operation(StrEnum):
     DIVIDE = "divide"
     MODULO = "modulo"
     POWER = "power"
-
-
-class IssueCode(StrEnum):
-    NON_FINITE_INPUT = "MATH_NON_FINITE_INPUT"
-    ZERO_DIVISOR = "MATH_ZERO_DIVISOR"
-    NON_FINITE_RESULT = "MATH_NON_FINITE_RESULT"
 
 
 OPERATIONS: Final[Mapping[Operation, Callable[[pl.Expr, pl.Expr], pl.Expr]]] = {
@@ -61,14 +61,13 @@ def calculate(inputs: Mapping[str, pl.Expr], params: CalculateParams) -> Express
     return ExpressionResult(
         pl.when(valid & finite_result).then(result),
         (
-            IssueRule(present & ~finite, IssueCode.NON_FINITE_INPUT, "Operands must be finite"),
+            IssueRule(present & ~finite, *MATH_NON_FINITE_INPUT),
             IssueRule(
                 finite & zero_divisor,
-                IssueCode.ZERO_DIVISOR,
-                "Divisor must be nonzero",
-                right.meta.output_name(),
+                *MATH_ZERO_DIVISOR,
+                field=right.meta.output_name(),
             ),
-            IssueRule(valid & ~finite_result, IssueCode.NON_FINITE_RESULT, "Result must be finite"),
+            IssueRule(valid & ~finite_result, *MATH_NON_FINITE_RESULT),
         ),
     )
 
@@ -76,7 +75,7 @@ def calculate(inputs: Mapping[str, pl.Expr], params: CalculateParams) -> Express
 PLUGINS = (
     ExpressionPlugin(
         expression_manifest(
-            "math.calculate",
+            MATH_CALCULATE_ID,
             CalculateParams,
             input_roles=("left", "right"),
             input_dtypes=(InputDType("left", pl.Float64()), InputDType("right", pl.Float64())),

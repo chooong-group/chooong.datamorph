@@ -66,7 +66,7 @@ use crate::text_transform::{
 };
 #[cfg(unix)]
 use crate::workspace;
-use crate::{comparison, conditional, numeric_range};
+use crate::{comparison, conditional, math, numeric_range};
 
 #[pyfunction]
 fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
@@ -1626,6 +1626,10 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("LOOKUP_ID", mapping::LOOKUP_ID)?;
     module.add("NULL_NORMALIZE_ID", nulls::NULL_NORMALIZE_ID)?;
     module.add("FILL_NULL_ID", nulls::FILL_NULL_ID)?;
+    module.add("MATH_CALCULATE_ID", math::MATH_CALCULATE_ID)?;
+    module.add("MATH_NON_FINITE_INPUT", math::MATH_NON_FINITE_INPUT)?;
+    module.add("MATH_ZERO_DIVISOR", math::MATH_ZERO_DIVISOR)?;
+    module.add("MATH_NON_FINITE_RESULT", math::MATH_NON_FINITE_RESULT)?;
     module.add("REQUIRED_ID", nulls::REQUIRED_ID)?;
     module.add("REQUIRED_VALUE_MISSING", nulls::REQUIRED_VALUE_MISSING)?;
     module.add(
