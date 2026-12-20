@@ -38,6 +38,7 @@ use crate::json_structure::{JsonStructureBudget, MAX_JSON_DEPTH, MAX_JSON_NODES}
 use crate::mapping;
 use crate::ndjson::{NdjsonError, NdjsonLines, NdjsonWriteError, NdjsonWriter};
 use crate::nulls;
+use crate::numeric_range;
 use crate::numeric_text::{
     FixedPoint, IntegerBounds, IntegerValue, InvalidFixedPoint, InvalidInteger,
 };
@@ -1585,6 +1586,20 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TEXT_NORMALIZE_ID", NORMALIZE_ID)?;
     module.add("TEXT_REPLACE_ID", REPLACE_ID)?;
     module.add("VALIDATE_REGEX_ID", VALIDATE_REGEX_ID)?;
+    module.add("VALIDATE_RANGE_ID", numeric_range::VALIDATE_RANGE_ID)?;
+    module.add("VALUE_OUT_OF_RANGE", numeric_range::VALUE_OUT_OF_RANGE)?;
+    module.add(
+        "VALUE_OUT_OF_RANGE_MESSAGE",
+        numeric_range::VALUE_OUT_OF_RANGE_MESSAGE,
+    )?;
+    module.add(
+        "MISSING_RANGE_BOUNDS_MESSAGE",
+        numeric_range::MISSING_RANGE_BOUNDS_MESSAGE,
+    )?;
+    module.add(
+        "REVERSED_RANGE_BOUNDS_MESSAGE",
+        numeric_range::REVERSED_RANGE_BOUNDS_MESSAGE,
+    )?;
     module.add("REGEX_MISMATCH", REGEX_MISMATCH)?;
     module.add("REGEX_MISMATCH_MESSAGE", REGEX_MISMATCH_MESSAGE)?;
     module.add("INVALID_REGEX_MESSAGE", INVALID_REGEX_MESSAGE)?;

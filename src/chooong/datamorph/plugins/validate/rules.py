@@ -25,12 +25,17 @@ from chooong.datamorph.plugins.common import (
 )
 from chooong.datamorph.plugins.number.literals import DType, number
 from chooong.datamorph.rust import (
+    MISSING_RANGE_BOUNDS_MESSAGE,
     REGEX_MISMATCH,
     REGEX_MISMATCH_MESSAGE,
     REQUIRED_ID,
     REQUIRED_VALUE_MISSING,
     REQUIRED_VALUE_MISSING_MESSAGE,
+    REVERSED_RANGE_BOUNDS_MESSAGE,
+    VALIDATE_RANGE_ID,
     VALIDATE_REGEX_ID,
+    VALUE_OUT_OF_RANGE,
+    VALUE_OUT_OF_RANGE_MESSAGE,
 )
 
 
@@ -41,7 +46,7 @@ class RangeParams(Params):
     @model_validator(mode="after")
     def has_bound(self) -> Self:
         if self.minimum is None and self.maximum is None:
-            raise ValueError("specify at least one of minimum and maximum")
+            raise ValueError(MISSING_RANGE_BOUNDS_MESSAGE)
         return self
 
 
@@ -60,7 +65,7 @@ def range_mask(source: pl.Expr, dtype: DType, params: RangeParams) -> pl.Expr:
     lower = number(params.minimum, dtype) if params.minimum is not None else None
     upper = number(params.maximum, dtype) if params.maximum is not None else None
     if lower is not None and upper is not None and lower > upper:
-        raise ValueError("minimum must be less than or equal to maximum")
+        raise ValueError(REVERSED_RANGE_BOUNDS_MESSAGE)
     masks = []
     if lower is not None:
         masks.append(source < pl.lit(lower, dtype=dtype))
@@ -85,8 +90,8 @@ def range(
         source,
         source,
         invalid,
-        IssueCode.VALUE_OUT_OF_RANGE,
-        "Value is outside the inclusive range",
+        VALUE_OUT_OF_RANGE,
+        VALUE_OUT_OF_RANGE_MESSAGE,
     )
 
 
@@ -153,14 +158,13 @@ def compare(
 
 
 class IssueCode(StrEnum):
-    VALUE_OUT_OF_RANGE = "VALUE_OUT_OF_RANGE"
     COMPARISON_FAILED = "COMPARISON_FAILED"
 
 
 PLUGINS = (
     ExpressionPlugin(expression_manifest(REQUIRED_ID, NoParams, emits_issues=True), required),
     SchemaExpressionPlugin(
-        expression_manifest("core.validate.range", RangeParams, emits_issues=True), range
+        expression_manifest(VALIDATE_RANGE_ID, RangeParams, emits_issues=True), range
     ),
     ExpressionPlugin(
         expression_manifest(

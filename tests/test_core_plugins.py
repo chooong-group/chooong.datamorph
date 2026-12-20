@@ -234,9 +234,11 @@ def test_fill_datetime_keeps_nanoseconds_and_timezone(tmp_path: Path) -> None:
             [Decimal("9999999999999999999999999999999999.1234"), None],
         ),
         (
-            pl.Series("value", [float("nan"), 0.25, 0.125, None], dtype=pl.Float32),
+            pl.Series(
+                "value", [float("nan"), float("inf"), float("-inf"), 0.125, None], dtype=pl.Float32
+            ),
             {"maximum": 0.125},
-            [0.125, None],
+            [float("-inf"), 0.125, None],
         ),
     ],
 )
