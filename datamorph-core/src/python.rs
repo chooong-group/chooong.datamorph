@@ -67,8 +67,8 @@ use crate::text_transform::{
 #[cfg(unix)]
 use crate::workspace;
 use crate::{
-    comparison, conditional, currency, exchange, math, minor_units, money, numeric_range,
-    regional_decimal,
+    comparison, conditional, currency, date_arithmetic, exchange, math, minor_units, money,
+    numeric_range, regional_decimal,
 };
 
 #[pyfunction]
@@ -1647,6 +1647,16 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("CURRENCY_NORMALIZE_ID", currency::CURRENCY_NORMALIZE_ID)?;
     module.add("MINOR_UNITS_ID", minor_units::MINOR_UNITS_ID)?;
     module.add("CURRENCY_CONVERT_ID", exchange::CURRENCY_CONVERT_ID)?;
+    module.add("DATE_ADD_ID", date_arithmetic::DATE_ADD_ID)?;
+    module.add("DATE_DIFF_ID", date_arithmetic::DATE_DIFF_ID)?;
+    module.add("DATE_ADD_MAX_MONTHS", date_arithmetic::DATE_ADD_MAX_MONTHS)?;
+    module.add("DATE_ADD_MAX_DAYS", date_arithmetic::DATE_ADD_MAX_DAYS)?;
+    module.add("FIRST_DATE_DAY", date_arithmetic::FIRST_DATE_DAY)?;
+    module.add("LAST_DATE_DAY", date_arithmetic::LAST_DATE_DAY)?;
+    module.add(
+        "DATE_ADD_OUT_OF_RANGE_MESSAGE",
+        date_arithmetic::DATE_ADD_OUT_OF_RANGE_MESSAGE,
+    )?;
     module.add("EXCHANGE_UNKNOWN_SOURCE", exchange::UNKNOWN_SOURCE)?;
     module.add("EXCHANGE_UNDEFINED_SOURCE", exchange::UNDEFINED_SOURCE)?;
     module.add("EXCHANGE_RATE_MISSING", exchange::RATE_MISSING)?;

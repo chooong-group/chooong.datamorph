@@ -9,7 +9,7 @@ use crate::dtypes::TimeUnit;
 
 pub const FIRST_SECOND: i64 = -62_135_596_800; // 0001-01-01T00:00:00Z
 pub const LAST_SECOND: i64 = 253_402_300_799; // 9999-12-31T23:59:59Z
-const SECONDS_PER_DAY: i64 = 86_400;
+pub(crate) const SECONDS_PER_DAY: i64 = 86_400;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum OffsetPolicy {

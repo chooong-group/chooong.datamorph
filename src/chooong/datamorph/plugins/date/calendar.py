@@ -27,16 +27,19 @@ from chooong.datamorph.plugins.common import (
     expression_manifest,
 )
 from chooong.datamorph.plugins.date.timezone import supported_datetime
+from chooong.datamorph.rust import (
+    DATE_ADD_ID,
+    DATE_ADD_MAX_DAYS,
+    DATE_ADD_MAX_MONTHS,
+    DATE_ADD_OUT_OF_RANGE_MESSAGE,
+    DATE_DIFF_ID,
+    FIRST_DATE_DAY,
+    LAST_DATE_DAY,
+)
 
 DATE_INPUT = (InputDType(VALUE, pl.Date()),)
 DATE_PAIR = (InputDType("start", pl.Date()), InputDType("end", pl.Date()))
 WEEK_DAYS: Final = 7
-
-EPOCH = date(1970, 1, 1)
-
-FIRST_DAY = (date.min - EPOCH).days
-
-LAST_DAY = (date.max - EPOCH).days
 
 DATE_TOKENS: Final = {"%Y": "[0-9]{4}", "%m": "[0-9]{2}", "%d": "[0-9]{2}"}
 
@@ -57,8 +60,8 @@ class FormatParams(Params):
 
 
 class AddParams(Params):
-    months: Annotated[int, Field(ge=-120_000, le=120_000)] = 0
-    days: Annotated[int, Field(ge=-3_652_059, le=3_652_059)] = 0
+    months: Annotated[int, Field(ge=-DATE_ADD_MAX_MONTHS, le=DATE_ADD_MAX_MONTHS)] = 0
+    days: Annotated[int, Field(ge=-DATE_ADD_MAX_DAYS, le=DATE_ADD_MAX_DAYS)] = 0
 
 
 class BusinessDaysParams(Params):
@@ -133,7 +136,7 @@ def parse_pattern(parts: list[str], tokens: Mapping[str, str], required: set[str
 
 
 def supported_date(source: pl.Expr) -> pl.Expr:
-    return source.to_physical().is_between(FIRST_DAY, LAST_DAY)
+    return source.to_physical().is_between(FIRST_DATE_DAY, LAST_DATE_DAY)
 
 
 def parse_date(inputs: Mapping[str, pl.Expr], params: FormatParams) -> ExpressionResult:
@@ -203,13 +206,13 @@ def add_date(inputs: Mapping[str, pl.Expr], params: AddParams) -> ExpressionResu
     safe = pl.when(supported_date(source)).then(source)
     shifted = safe.dt.offset_by(f"{params.months}mo") if params.months else safe
     days = shifted.to_physical() + params.days
-    value = pl.when(days.is_between(FIRST_DAY, LAST_DAY)).then(days.cast(pl.Date))
+    value = pl.when(days.is_between(FIRST_DATE_DAY, LAST_DATE_DAY)).then(days.cast(pl.Date))
     return checked(
         source,
         value,
         source.is_not_null() & value.is_null(),
         IssueCode.DATE_OUT_OF_RANGE,
-        "Date arithmetic exceeds the supported years 0001 through 9999",
+        DATE_ADD_OUT_OF_RANGE_MESSAGE,
     )
 
 
@@ -303,12 +306,12 @@ PLUGINS = (
         format_date,
     ),
     ExpressionPlugin(
-        expression_manifest("core.date.add", AddParams, input_dtypes=DATE_INPUT, emits_issues=True),
+        expression_manifest(DATE_ADD_ID, AddParams, input_dtypes=DATE_INPUT, emits_issues=True),
         add_date,
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.diff",
+            DATE_DIFF_ID,
             NoParams,
             input_roles=("start", "end"),
             input_dtypes=DATE_PAIR,

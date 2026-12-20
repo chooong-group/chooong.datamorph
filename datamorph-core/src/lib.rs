@@ -11,6 +11,7 @@ pub mod config_file;
 pub mod csv;
 pub mod csv_output;
 pub mod currency;
+pub mod date_arithmetic;
 pub mod diagnostics;
 pub mod dtypes;
 pub mod exchange;
