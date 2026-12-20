@@ -59,7 +59,7 @@ impl GregorianParts {
         })
     }
 
-    fn days(self) -> Result<i64, TemporalError> {
+    pub(crate) fn days(self) -> Result<i64, TemporalError> {
         if self.year == 0 {
             return Err(TemporalError::InvalidDateTime);
         }

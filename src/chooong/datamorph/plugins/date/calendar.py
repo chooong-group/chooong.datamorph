@@ -35,14 +35,20 @@ from chooong.datamorph.rust import (
     DATE_ADD_OUT_OF_RANGE_MESSAGE,
     DATE_DIFF_ID,
     DATE_EXTRACT_ID,
+    DATE_FORMAT_ID,
+    DATE_INVALID,
+    DATE_INVALID_MESSAGE,
     DATE_OUT_OF_RANGE,
     DATE_OUT_OF_RANGE_MESSAGE,
+    DATE_PARSE_ID,
     DUPLICATE_BUSINESS_HOLIDAYS,
     FIRST_DATE_DAY,
     FISCAL_OUT_OF_RANGE_MESSAGE,
     FISCAL_PERIOD_ID,
     INVALID_BUSINESS_WEEKEND,
     LAST_DATE_DAY,
+    REQUIRED_DATE_FIELDS,
+    UNSUPPORTED_DATE_DIRECTIVE,
 )
 
 DATE_INPUT = (InputDType(VALUE, pl.Date()),)
@@ -125,14 +131,14 @@ class ExtractParams(Params):
 def format_tokens(format: str, tokens: Mapping[str, str]) -> list[str]:
     parts = TOKEN.findall(string(format))
     if any(part.startswith("%") and part != "%%" and part not in tokens for part in parts):
-        raise PluginBindingError("params.format contains an unsupported strftime directive")
+        raise PluginBindingError(UNSUPPORTED_DATE_DIRECTIVE)
     return parts
 
 
 def parse_pattern(parts: list[str], tokens: Mapping[str, str], required: set[str]) -> str:
     fields = [part for part in parts if part in tokens]
     if not required.issubset(fields) or len(set(fields)) != len(fields):
-        raise PluginBindingError("params.format must contain each required date/time field once")
+        raise PluginBindingError(REQUIRED_DATE_FIELDS)
     fractions = [index for index, part in enumerate(parts) if part in ("%.3f", "%.6f")]
     if fractions and (len(fractions) != 1 or fractions[0] == 0 or parts[fractions[0] - 1] != "%S"):
         raise PluginBindingError("params.format requires fractional seconds immediately after %S")
@@ -159,8 +165,8 @@ def parse_date(inputs: Mapping[str, pl.Expr], params: FormatParams) -> Expressio
         source,
         value,
         source.is_not_null() & value.is_null(),
-        IssueCode.DATE_INVALID,
-        "Expected a Gregorian date matching the configured format",
+        DATE_INVALID,
+        DATE_INVALID_MESSAGE,
     )
 
 
@@ -295,20 +301,19 @@ def fiscal_period(inputs: Mapping[str, pl.Expr], params: FiscalPeriodParams) -> 
 
 
 class IssueCode(StrEnum):
-    DATE_INVALID = "DATE_INVALID"
     DATETIME_INVALID = "DATETIME_INVALID"
 
 
 PLUGINS = (
     ExpressionPlugin(
         expression_manifest(
-            "core.date.parse", FormatParams, input_dtypes=STRING_INPUT, emits_issues=True
+            DATE_PARSE_ID, FormatParams, input_dtypes=STRING_INPUT, emits_issues=True
         ),
         parse_date,
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.format", FormatParams, input_dtypes=DATE_INPUT, emits_issues=True
+            DATE_FORMAT_ID, FormatParams, input_dtypes=DATE_INPUT, emits_issues=True
         ),
         format_date,
     ),

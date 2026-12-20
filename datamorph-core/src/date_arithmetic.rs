@@ -135,7 +135,7 @@ pub fn date_diff(
     ))
 }
 
-fn supported_iso(day: i32) -> Option<Date<Iso>> {
+pub(crate) fn supported_iso(day: i32) -> Option<Date<Iso>> {
     let day = i64::from(day);
     (FIRST_DATE_DAY..=LAST_DATE_DAY)
         .contains(&day)

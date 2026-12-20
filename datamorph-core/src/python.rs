@@ -1650,6 +1650,21 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("DATE_ADD_ID", date_arithmetic::DATE_ADD_ID)?;
     module.add("DATE_DIFF_ID", date_arithmetic::DATE_DIFF_ID)?;
     module.add("DATE_EXTRACT_ID", date_arithmetic::DATE_EXTRACT_ID)?;
+    module.add("DATE_PARSE_ID", crate::date_text::DATE_PARSE_ID)?;
+    module.add("DATE_FORMAT_ID", crate::date_text::DATE_FORMAT_ID)?;
+    module.add("DATE_INVALID", crate::date_text::DATE_INVALID)?;
+    module.add(
+        "DATE_INVALID_MESSAGE",
+        crate::date_text::DATE_INVALID_MESSAGE,
+    )?;
+    module.add(
+        "UNSUPPORTED_DATE_DIRECTIVE",
+        crate::date_text::UNSUPPORTED_DIRECTIVE,
+    )?;
+    module.add(
+        "REQUIRED_DATE_FIELDS",
+        crate::date_text::REQUIRED_DATE_FIELDS,
+    )?;
     module.add("BUSINESS_DAYS_ID", crate::business_days::BUSINESS_DAYS_ID)?;
     module.add(
         "INVALID_BUSINESS_WEEKEND",

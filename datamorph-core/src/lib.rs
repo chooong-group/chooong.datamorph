@@ -13,6 +13,7 @@ pub mod csv;
 pub mod csv_output;
 pub mod currency;
 pub mod date_arithmetic;
+pub mod date_text;
 pub mod diagnostics;
 pub mod dtypes;
 pub mod exchange;
