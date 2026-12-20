@@ -742,6 +742,40 @@ def test_conditional_and_compare_preserve_nulls_and_reject_nan(tmp_path: Path) -
     assert report.error_counts_by_code == {"COMPARISON_FAILED": 2}
 
 
+def test_conditional_preserves_selected_nested_nulls(tmp_path: Path) -> None:
+    long_value = "a string stored in a shared Arrow buffer"
+    source = pl.DataFrame(
+        {
+            "condition": [False, True, None, False, True, False],
+            "preferred": [[], [long_value, None], ["skip"], [], None, []],
+            "fallback": [["first"], [], ["fallback"], None, ["skip"], ["last"]],
+        }
+    )
+    source.write_parquet(tmp_path / "input.parquet")
+    config = make_config(
+        tmp_path,
+        [
+            {
+                "id": "choose",
+                "plugin": "core.conditional.when",
+                "inputs": {
+                    "condition": "condition",
+                    "then": "preferred",
+                    "otherwise": "fallback",
+                },
+                "output": "chosen",
+            },
+        ],
+    )
+    output = pl.read_parquet(Pipeline(config).compile().run().output_file)
+    expected = pl.Series(
+        "chosen",
+        [["first"], [long_value, None], ["fallback"], None, None, ["last"]],
+        dtype=pl.List(pl.String),
+    )
+    assert_frame_equal(output, source.with_columns(expected))
+
+
 def test_split_extracts_literal_fields_and_keeps_unsplit_remainder(tmp_path: Path) -> None:
     pl.DataFrame({"value": ["Aβ|β|Cβ|D", "Aβ|", "", "β|B", None]}).write_parquet(
         tmp_path / "input.parquet"

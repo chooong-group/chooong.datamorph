@@ -5,6 +5,7 @@ pub mod cgroup;
 pub mod column_concat;
 pub mod column_split;
 pub mod comparison;
+pub mod conditional;
 pub mod config;
 pub mod config_file;
 pub mod csv;
