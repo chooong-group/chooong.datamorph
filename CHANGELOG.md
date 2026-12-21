@@ -52,6 +52,8 @@
 
 ### Fixed
 
+- Identify the invalid replacement or numeric range bound when compiling
+  `core.fill_null` and `core.validate.range` through the Rust-backed Python plan.
 - Report CSV encoding failures in headers and rows as `UnicodeEncodeError`
   in both Python execution routes, with the original character span and
   redacted input. Consumers that caught the previous row-level `TypeError`

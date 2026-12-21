@@ -347,7 +347,10 @@ fn numeric_literals_keep_wide_integers_and_reject_inexact_float_bounds() {
             &invalid,
             &float_schema
         ),
-        Err(NativePluginError::InvalidParameters)
+        Err(NativePluginError::InvalidParameter {
+            name: Some("minimum"),
+            ..
+        })
     ));
 }
 

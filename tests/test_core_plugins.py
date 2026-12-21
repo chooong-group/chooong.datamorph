@@ -185,13 +185,19 @@ def test_fill_null_keeps_dtype_and_non_null_values(
         (pl.String(), None),
     ],
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_fill_null_rejects_incompatible_or_inexact_literals(
-    tmp_path: Path, dtype: pl.DataType, value: object
+    tmp_path: Path, dtype: pl.DataType, value: object, native: bool
 ) -> None:
     pl.DataFrame(schema={"value": dtype}).write_parquet(tmp_path / "input.parquet")
     config = make_config(tmp_path, [value_step("core.fill_null", {"value": value})])
-    with pytest.raises(StepValidationError, match=r"core\.fill_null.*value"):
-        Pipeline(config).compile()
+    pipeline = Pipeline(config)
+    with pytest.raises(StepValidationError, match=r"core\.fill_null.*value") as error:
+        (pipeline.compile_native if native else pipeline.compile)()
+    assert error.value.context is not None
+    assert error.value.context.plugin_id == "core.fill_null"
+    if native:
+        assert error.value.context.config_path == ("steps", 0, "params", "value")
     assert not config.sink.path.exists()
 
 
@@ -275,13 +281,16 @@ def test_range_uses_inclusive_typed_bounds(
         (pl.String(), {"maximum": 1}, "expected an Integer, Float or Decimal"),
     ],
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_range_rejects_invalid_bounds(
-    tmp_path: Path, dtype: pl.DataType, bounds: dict[str, object], message: str
+    tmp_path: Path, dtype: pl.DataType, bounds: dict[str, object], message: str, native: bool
 ) -> None:
     pl.DataFrame(schema={"value": dtype}).write_parquet(tmp_path / "input.parquet")
     config = make_config(tmp_path, [value_step("core.validate.range", bounds)])
+    pipeline = Pipeline(config)
     with pytest.raises(StepValidationError, match=message):
-        Pipeline(config).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
+    assert not config.sink.path.exists()
 
 
 def test_select_and_simultaneous_rename_preserve_order(tmp_path: Path) -> None:

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{
     Input, NativePluginError, NativeResult, Plugin, PluginRegistry, VALUE, execution,
-    register_with_schema,
+    invalid_parameter, register_with_schema,
 };
 use crate::{dtypes, nulls, numeric_range, numeric_text::FixedPoint, temporal};
 
@@ -158,15 +158,29 @@ fn range_check(
     }
     let minimum = params.minimum.as_ref();
     let maximum = params.maximum.as_ref();
+    macro_rules! bound {
+        ($name:ident, $parse:ident, $reason:expr) => {
+            $name
+                .map($parse)
+                .transpose()
+                .map_err(|_| invalid_parameter(Some(stringify!($name)), $reason))?
+        };
+    }
     macro_rules! numeric_range {
-        ($type:ty, $parse:ident) => {
+        ($type:ty, $parse:ident) => {{
+            let reason = match dtype {
+                ArrowDataType::Float32 | ArrowDataType::Float64 => {
+                    "expected an exactly representable finite number"
+                }
+                _ => "expected an integer in the declared range",
+            };
             NumericRange::<$type>::new(
-                minimum.map($parse).transpose()?,
-                maximum.map($parse).transpose()?,
+                bound!(minimum, $parse, reason),
+                bound!(maximum, $parse, reason),
             )
             .map(bind)
-            .map_err(execution)
-        };
+            .map_err(|error| invalid_parameter(None, error))
+        }};
     }
     macro_rules! decimal_range {
         ($precision:expr, $scale:expr) => {{
@@ -174,20 +188,31 @@ fn range_check(
                 u8::try_from($precision).map_err(|_| NativePluginError::InvalidParameters)?;
             let scale = u8::try_from($scale).map_err(|_| NativePluginError::InvalidParameters)?;
             NumericRange::decimal(
-                minimum.map(decimal_text).transpose()?.as_deref(),
-                maximum.map(decimal_text).transpose()?.as_deref(),
+                bound!(
+                    minimum,
+                    decimal_text,
+                    crate::numeric_text::InvalidFixedPoint
+                )
+                .as_deref(),
+                bound!(
+                    maximum,
+                    decimal_text,
+                    crate::numeric_text::InvalidFixedPoint
+                )
+                .as_deref(),
                 precision,
                 scale,
             )
             .map(bind)
-            .map_err(execution)
+            .map_err(|error| invalid_parameter(None, error))
         }};
     }
     number_types!(
         dtype,
         numeric_range,
         decimal_range,
-        Err(execution(
+        Err(invalid_parameter(
+            None,
             "expected an Integer, Float or Decimal input column"
         ))
     )
@@ -205,7 +230,18 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         &[(VALUE, None)],
         super::IssueMode::None,
         |params: FillParams, fields| {
-            let literal = replacement(fields[0].1.dtype(), &params.value)?;
+            let dtype = fields[0].1.dtype();
+            let literal = replacement(dtype, &params.value).map_err(|error| {
+                let expected = match error {
+                    NativePluginError::InvalidParameters => "expected an exact replacement",
+                    NativePluginError::Execution(ref reason) => reason,
+                    _ => return error,
+                };
+                invalid_parameter(
+                    Some("value"),
+                    format_args!("{}: {expected}", dtypes::dtype_name(dtype)),
+                )
+            })?;
             Ok(move |inputs: &[Input<'_>]| {
                 Ok(NativeResult {
                     value: nulls::fill_null(inputs[0].values, literal.as_ref())

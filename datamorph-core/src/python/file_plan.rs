@@ -50,8 +50,9 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
             cause:
                 cause @ (NativePluginError::InvalidParameter { .. }
                 | NativePluginError::MissingDuplicateKey),
+            plugin,
             ..
-        } => Some(cause.to_string()),
+        } => Some(format!("{plugin}: {cause}")),
         ExecutionError::NullIssue { .. }
         | ExecutionError::InvalidSourceValue { .. }
         | ExecutionError::CsvNullCollision { .. } => Some(error.to_string()),
