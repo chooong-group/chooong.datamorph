@@ -5,7 +5,8 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::publication::{PublicationReadError, open_relative};
 
@@ -90,6 +91,34 @@ pub fn lease_for_cleanup(
         return Ok(None);
     }
     Ok(Some(file))
+}
+
+/// Remove expired, owned workspaces while holding both the parent and workspace leases.
+pub fn cleanup_workspaces(
+    directory: &Path,
+    min_age_seconds: u128,
+) -> Result<Vec<PathBuf>, Box<dyn std::error::Error + Send + Sync>> {
+    let parent = std::path::absolute(directory)?;
+    crate::path_policy::directory_chain(&parent)?;
+    let now = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(age) => age.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    };
+    let age = min_age_seconds.saturating_mul(1_000_000_000);
+    let cutoff = i128::try_from(age).map_or(i128::MIN, |age| now.saturating_sub(age));
+    let _parent_lease = crate::publication::PublicationLock::acquire(&parent)?;
+    let mut candidates = std::fs::read_dir(&parent)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()?;
+    candidates.sort();
+    let mut removed = Vec::new();
+    for candidate in candidates {
+        if let Some(_lease) = lease_for_cleanup(&candidate, cutoff)? {
+            std::fs::remove_dir_all(&candidate)?;
+            removed.push(candidate);
+        }
+    }
+    Ok(removed)
 }
 
 fn marked_workspace(directory: &File, owner: u32) -> Result<bool, PublicationReadError> {

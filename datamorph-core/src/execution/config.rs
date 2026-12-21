@@ -8,11 +8,11 @@ use std::{
 use serde::{Deserialize, Deserializer};
 
 use super::{
-    Diagnostics, ExecutionError, FilePipeline, FileSource, FileTarget, OutputFormat, SourceChecks,
-    Step, component,
+    ConfigFailure, ConfigLocation, Diagnostics, ExecutionError, FilePipeline, FileSource,
+    FileTarget, OutputFormat, SourceChecks, Step, component,
 };
 use crate::{
-    config::{CsvDialect, PIPELINE_SCHEMA_VERSION, TextSchema, validate_local_path},
+    config::{CsvDialect, PIPELINE_SCHEMA_VERSION, TextSchema, config_path, validate_local_path},
     config_file::MAX_CONFIG_BYTES,
     csv::CsvEncoding,
     csv_output::CsvOutputFormat,
@@ -230,7 +230,37 @@ impl FilePipeline {
                 "configuration bytes exceed the limit",
             ));
         }
-        let config: Config = serde_json::from_slice(data)
+        let mut decoder = serde_json::Deserializer::from_slice(data);
+        let config: Config = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
+            let path = config_path(error.path());
+            let mut failure = ConfigFailure {
+                path,
+                step: None,
+                plugin: None,
+            };
+            if let [ConfigLocation::Key(key), ConfigLocation::Index(index), ..] =
+                failure.path.as_slice()
+                && key == "steps"
+                && let Ok(json) = serde_json::from_slice::<serde_json::Value>(data)
+                && let Some(step) = json.get("steps").and_then(|steps| steps.get(index))
+            {
+                let info = |name| {
+                    step.get(name)
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|value| {
+                            !value
+                                .trim_matches(crate::config::is_config_whitespace)
+                                .is_empty()
+                        })
+                        .map(str::to_owned)
+                };
+                failure.step = info("id");
+                failure.plugin = info("plugin");
+            }
+            ExecutionError::InvalidConfig(Box::new(failure))
+        })?;
+        decoder
+            .end()
             .map_err(|_| ExecutionError::Configuration("invalid pipeline configuration"))?;
         if config.schema_version != PIPELINE_SCHEMA_VERSION {
             return Err(ExecutionError::Configuration(

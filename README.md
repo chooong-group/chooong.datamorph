@@ -48,13 +48,14 @@ datamorph-core/target/release/datamorph-native run pipeline.json
 
 `validate` reports the output schema. `explain` shows the planned steps and
 file destinations. Both commands leave the result files untouched.
-`plugins list` shows the available native plugin IDs. Pass
+`schema` exports the v1 JSON Schema. `plugins list` shows available native
+plugin IDs, and `plugins inspect ID` reports a plugin's manifest and parameters. Pass
 `--pseudonymization-key-file` or `--edifact-archive` to enable the matching
 plugins for a command.
 `run` loads native plugins and writes the row counts as JSON. It supports
 CSV, NDJSON and Parquet inputs and outputs, and NDJSON and Parquet diagnostics.
 On POSIX, use `datamorph-native recover MANIFEST` to verify a published
-generation. Linux also supports the file root options described in the
+generation and `datamorph-native cleanup DIRECTORY` to remove expired scratch workspaces. Linux also supports the file root options described in the
 [CLI guide](docs/cli.md#host-options). This runner is built from the checkout.
 The wheel provides the Python API and the `datamorph` CLI.
 The native Parquet reader limits footers to 64 MiB and row groups to 256 MiB

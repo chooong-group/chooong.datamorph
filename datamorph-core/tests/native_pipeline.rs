@@ -20,6 +20,12 @@ fn run(folder: &Path, configuration: &Value) -> std::process::Output {
     invoke(folder, &["run", "pipeline.json"])
 }
 
+fn error_code(output: &std::process::Output) -> Value {
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"].clone()
+}
+
 #[test]
 fn external_parquet_preserves_rows_across_checkpoints_and_bounds_scratch() {
     let dir = tempfile::tempdir().unwrap();
@@ -37,12 +43,7 @@ fn external_parquet_preserves_rows_across_checkpoints_and_bounds_scratch() {
         "execution": {"budgets": {"max_batch_rows": 1, "max_scratch_bytes": 1}}
     });
     let outcome = run(folder, &config);
-    assert!(!outcome.status.success());
-    assert!(
-        String::from_utf8_lossy(&outcome.stderr).contains("checkpoint and fragment bytes"),
-        "{}",
-        String::from_utf8_lossy(&outcome.stderr)
-    );
+    assert_eq!(error_code(&outcome)["code"], "RESOURCE_LIMIT");
     assert!(!folder.join("result.ndjson").exists());
 
     config["execution"]["budgets"]["max_scratch_bytes"] = json!(1_000_000);
@@ -70,8 +71,7 @@ fn external_parquet_preserves_rows_across_checkpoints_and_bounds_scratch() {
     config["source"]["path"] = json!(fixtures.join("datasift-envelope.parquet"));
     config["sink"]["path"] = json!("invalid.ndjson");
     let invalid = run(folder, &config);
-    assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("values[].decimal"));
+    assert_eq!(error_code(&invalid)["code"], "SCHEMA_ERROR");
     assert!(!folder.join("invalid.ndjson").exists());
 }
 
@@ -106,6 +106,7 @@ fn native_generation_keeps_source_identity_masks_raw_values_and_detects_tamperin
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let recovered = invoke(folder, &["recover", "manifest.json"]);
     assert!(
         recovered.status.success(),
@@ -116,7 +117,19 @@ fn native_generation_keeps_source_identity_masks_raw_values_and_detects_tamperin
     assert_eq!(manifest["output_rows"], 2);
     assert_eq!(manifest["rejected_rows"], 2);
     let generation = manifest["run_id"].as_str().unwrap().replace('-', "");
-    let directory = folder.join(format!("datamorph-generation-{generation}"));
+    let directory = folder
+        .canonicalize()
+        .unwrap()
+        .join(format!("datamorph-generation-{generation}"));
+    assert_eq!(
+        report["output_file"],
+        json!(directory.join("result.parquet"))
+    );
+    assert_eq!(report["error_file"], json!(directory.join("errors.ndjson")));
+    assert_eq!(
+        report["manifest_file"],
+        json!(directory.parent().unwrap().join("manifest.json"))
+    );
     let file = std::fs::File::open(directory.join("result.parquet")).unwrap();
     let metadata = polars_parquet::read::read_metadata(&mut std::io::BufReader::new(file)).unwrap();
     let mut schema = polars_parquet::read::infer_schema(&metadata).unwrap();
@@ -137,11 +150,9 @@ fn native_generation_keeps_source_identity_masks_raw_values_and_detects_tamperin
     assert_eq!(events[1]["raw_value"], "bad");
     assert!(!folder.join("result.parquet").exists());
     fs::write(errors, "tampered").unwrap();
-    assert!(
-        !invoke(folder, &["recover", "manifest.json"])
-            .status
-            .success()
-    );
+    let tampered = invoke(folder, &["recover", "manifest.json"]);
+    assert_eq!(tampered.status.code(), Some(4));
+    assert_eq!(error_code(&tampered)["code"], "PUBLICATION_INTEGRITY_ERROR");
 }
 
 #[test]
@@ -211,8 +222,8 @@ fn validate_binds_the_run_schema_without_staging_and_rejects_invalid_file_option
     config["sink"]["encoding"] = json!("windows-1252");
     fs::write(&config_file, config.to_string()).unwrap();
     let invalid = invoke(folder, &["validate", "pipeline.json"]);
-    assert!(!invalid.status.success());
-    assert!(String::from_utf8_lossy(&invalid.stderr).contains("BOM"));
+    assert_eq!(invalid.status.code(), Some(2));
+    assert_eq!(error_code(&invalid)["code"], "CONFIGURATION_ERROR");
     assert_eq!(fs::read_dir(folder).unwrap().count(), 3);
 }
 
@@ -314,4 +325,135 @@ fn native_catalog_and_binding_require_explicit_plugin_admission() {
     assert!(!manifest.emits_issues());
     let records = registry.manifest("records.deduplicate").unwrap();
     assert!(!records.streamable() && !records.row_preserving());
+}
+
+#[test]
+fn cli_reports_configuration_paths_rule_rejections_and_publication_conflicts_as_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    fs::write(
+        folder.join("input.ndjson"),
+        "{\"amount\":\"confidential-record-value\"}\n",
+    )
+    .unwrap();
+    let mut config = json!({
+        "schema_version": 1,
+        "source": {"format": "ndjson", "path": "input.ndjson",
+            "schema": [{"name": "amount", "dtype": "String"}]},
+        "steps": [{"id": "amount", "plugin": "core.cast", "inputs": {"value": "amount"},
+            "output": "amount", "params": {"dtype": "Int64"}}],
+        "sink": {"format": "ndjson", "path": "output.ndjson"}
+    });
+    let aborted = run(folder, &config);
+    assert_eq!(aborted.status.code(), Some(3));
+    let failure = error_code(&aborted);
+    assert_eq!(failure["code"], "CAST_INVALID");
+    assert_eq!(failure["operation"], "run");
+    assert_eq!(failure["step_id"], "amount");
+    assert_eq!(failure["plugin_id"], "core.cast");
+    assert!(!String::from_utf8_lossy(&aborted.stderr).contains("confidential-record-value"));
+
+    let path = folder.join("pipeline.json");
+    config["source"]["schema"][0]["dtype"] = json!(["confidential-config-value"]);
+    fs::write(&path, config.to_string()).unwrap();
+    let invalid = invoke(folder, &["validate", "pipeline.json"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    let failure = error_code(&invalid);
+    assert_eq!(failure["code"], "CONFIGURATION_ERROR");
+    assert_eq!(
+        failure["config_path"],
+        json!(["source", "schema", 0, "dtype"])
+    );
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("confidential-config-value"));
+
+    config["source"]["schema"][0]["dtype"] = json!("String");
+    config["steps"][0]["params"]["dtype"] = json!("confidential-config-value");
+    fs::write(&path, config.to_string()).unwrap();
+    let invalid = invoke(folder, &["validate", "pipeline.json"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    let failure = error_code(&invalid);
+    assert_eq!(failure["code"], "STEP_VALIDATION_ERROR");
+    assert_eq!(
+        failure["config_path"],
+        json!(["steps", 0, "params", "dtype"])
+    );
+    assert_eq!(failure["plugin_id"], "core.cast");
+    assert!(!String::from_utf8_lossy(&invalid.stderr).contains("confidential-config-value"));
+
+    config["steps"][0]["params"]["dtype"] = json!("Int64");
+    fs::write(folder.join("output.ndjson"), "existing output").unwrap();
+    let conflict = run(folder, &config);
+    assert_eq!(conflict.status.code(), Some(4));
+    assert_eq!(error_code(&conflict)["code"], "PUBLICATION_CONFLICT");
+    assert_eq!(
+        fs::read_to_string(folder.join("output.ndjson")).unwrap(),
+        "existing output"
+    );
+
+    let misuse = invoke(
+        folder,
+        &["run", "pipeline.json", "--confidential-config-value"],
+    );
+    assert_eq!(misuse.status.code(), Some(2));
+    assert_eq!(error_code(&misuse)["code"], "USAGE_ERROR");
+    assert!(!String::from_utf8_lossy(&misuse.stderr).contains("confidential-config-value"));
+}
+
+#[test]
+fn native_schema_and_inspect_report_the_versioned_contract_for_active_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = invoke(dir.path(), &["schema"]);
+    assert!(output.status.success());
+    let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(schema["$id"], "urn:chooong:datamorph:pipeline:1");
+    assert_eq!(
+        schema["required"],
+        json!(["schema_version", "source", "steps", "sink"])
+    );
+
+    let output = invoke(dir.path(), &["plugins", "inspect", "core.cast"]);
+    assert!(output.status.success());
+    let manifest: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(manifest["backend"], "rust");
+    assert_eq!(manifest["distribution"], Value::Null);
+    assert_eq!(manifest["input_roles"], json!(["value"]));
+    assert_eq!(manifest["parameters_schema"]["required"], json!(["dtype"]));
+
+    let inactive = invoke(dir.path(), &["plugins", "inspect", "privacy.pseudonymize"]);
+    assert_eq!(inactive.status.code(), Some(2));
+    assert_eq!(error_code(&inactive)["code"], "CONFIGURATION_ERROR");
+}
+
+#[test]
+#[cfg(unix)]
+fn cleanup_removes_only_an_expired_owned_unlocked_workspace() {
+    use rust::{publication::PublicationLock, workspace::mark_workspace};
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().canonicalize().unwrap();
+    let workspace = |suffix: &str| {
+        let path = folder.join(format!(".datamorph-run-{suffix}"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        path
+    };
+    use std::os::unix::fs::DirBuilderExt;
+    let active = workspace("active00");
+    let stale = workspace("stale000");
+    let foreign = workspace("foreign0");
+    let _lease = PublicationLock::acquire(&active).unwrap();
+    for path in [&active, &stale] {
+        mark_workspace(path).unwrap();
+    }
+    let cleanup = invoke(&folder, &["cleanup", ".", "--min-age-seconds=0"]);
+    assert!(
+        cleanup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cleanup.stderr)
+    );
+    let report: Value = serde_json::from_slice(&cleanup.stdout).unwrap();
+    assert_eq!(report, json!({"removed": [stale]}));
+    assert!(!stale.exists());
+    assert!(active.is_dir() && foreign.is_dir());
 }

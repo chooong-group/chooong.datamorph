@@ -24,7 +24,7 @@ use crate::{
     native_plugins::NativePlugins,
     ndjson::NdjsonWriter,
     parquet::{CheckpointReader, ParquetBatchWriter, ParquetSourceLimits, ROW_GROUP_ROWS},
-    run_budget::{RunBudget, RunLimits},
+    run_budget::{RunBudget, RunBudgetError, RunCancellation, RunLimits},
     text::{
         ColumnType, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES, NdjsonOptions,
         output::encode_batch,
@@ -93,6 +93,16 @@ pub struct FilePipeline {
     pub scratch_directory: Option<PathBuf>,
     pub publication: Option<GenerationTarget>,
     pub max_complete_table_bytes: Option<usize>,
+}
+
+/// Counts and the actual paths made visible by a file run.
+#[derive(Debug, serde::Serialize)]
+pub struct FileReport {
+    #[serde(flatten)]
+    pub report: Report,
+    pub output_file: PathBuf,
+    pub error_file: Option<PathBuf>,
+    pub manifest_file: Option<PathBuf>,
 }
 
 /// A bound file pipeline. Compiling opens the source for reading and creates no staging files.
@@ -609,24 +619,41 @@ impl StagedTarget {
         self.temporary.path().join("result")
     }
 
-    fn publish(&self) -> Result<(), ExecutionError> {
+    fn publish(&self, budget: Option<&RunBudget>) -> Result<(), ExecutionError> {
         #[cfg(unix)]
-        let _lock = crate::publication::PublicationLock::acquire(parent(&self.destination))
-            .map_err(component)?;
+        let lock = crate::publication::PublicationLock::acquire(parent(&self.destination))
+            .map_err(component);
         #[cfg(windows)]
-        let _lock = crate::windows_acl::PublicationLock::acquire(parent(&self.destination))?;
-        commit_file(
-            &self.staged(),
-            &self.destination,
-            self.prepare_commit(false)?,
-        )?;
+        let lock = crate::windows_acl::PublicationLock::acquire(parent(&self.destination))
+            .map_err(ExecutionError::from);
+        #[cfg(any(unix, windows))]
+        let _lock = lock.or_else(|error| {
+            if let Some(budget) = budget {
+                budget.deadline().map_err(component)?;
+            }
+            Err(error)
+        })?;
+        let mode = self.prepare_commit(false)?;
+        if let Some(budget) = budget {
+            budget.deadline().map_err(component)?;
+        }
+        commit_file(&self.staged(), &self.destination, mode)?;
         Ok(())
     }
 
     fn prepare_commit(&self, durable: bool) -> Result<CommitMode, ExecutionError> {
         let staged = self.staged();
         let mode = if let Some(before) = &self.before {
-            let current = self.destination.symlink_metadata()?;
+            let current = self.destination.symlink_metadata().map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "output changed during execution",
+                    )
+                } else {
+                    error
+                }
+            })?;
             #[cfg(windows)]
             if self.identity != Some(crate::windows_acl::identity(&self.destination)?) {
                 return Err(io::Error::new(
@@ -916,14 +943,25 @@ impl FilePlan {
         if !same_version(&self.source_metadata, &self.source.metadata()?)
             || self.source_identity != file_identity(&self.source)?
         {
-            return Err(ExecutionError::Configuration(
+            return Err(ExecutionError::SourceChanged(
                 "source changed after planning",
             ));
         }
         Ok(())
     }
 
-    pub fn run(mut self) -> Result<Report, ExecutionError> {
+    pub fn run(self) -> Result<Report, ExecutionError> {
+        self.run_published().map(|report| report.report)
+    }
+
+    pub fn run_published(self) -> Result<FileReport, ExecutionError> {
+        self.run_with_cancellation(None)
+    }
+
+    pub fn run_with_cancellation(
+        mut self,
+        cancellation: Option<&'static RunCancellation>,
+    ) -> Result<FileReport, ExecutionError> {
         self.check_source_version()?;
         let results = &self.sink.path;
         let errors = self.errors.as_ref().map(|target| target.path.as_path());
@@ -944,7 +982,11 @@ impl FilePlan {
                 "result and diagnostics name the same output entry",
             ));
         }
-        let budget = RunBudget::start(self.limits);
+        let mut budget = RunBudget::start(self.limits);
+        if let Some(flag) = cancellation {
+            budget = budget.with_cancellation(flag);
+        }
+        budget.deadline().map_err(component)?;
         let maximum = self.maximum;
         let scratch = self
             .scratch_directory
@@ -957,12 +999,12 @@ impl FilePlan {
             .map(Generation::prepare)
             .transpose()?;
         let generation_mode = generation.is_some();
-        let target = StagedTarget::prepare(self.sink.path, self.sink.overwrite, generation_mode)?;
+        let target = prepare_target(self.sink.path, self.sink.overwrite, generation_mode)?;
         let error_files = self
             .errors
             .take()
             .map(|target| {
-                let staged = StagedTarget::prepare(target.path, target.overwrite, generation_mode)?;
+                let staged = prepare_target(target.path, target.overwrite, generation_mode)?;
                 let sink = if matches!(target.format, OutputFormat::Ndjson) {
                     let file = BufWriter::new(
                         File::options()
@@ -1027,22 +1069,57 @@ impl FilePlan {
         if !same_version(&self.source_metadata, &self.source.metadata()?)
             || self.source_identity != file_identity(&self.source)?
         {
-            return Err(ExecutionError::Configuration(
+            return Err(ExecutionError::SourceChanged(
                 "source changed during execution",
             ));
         }
         if let Some(generation) = generation {
-            generation.publish(&target, errors.as_ref(), &report, &budget)?;
-        } else {
-            target.publish()?;
-            if let Some(errors) = &errors {
-                errors
-                    .publish()
-                    .map_err(|error| ExecutionError::PartialPublication(Box::new(error)))?;
-            }
+            let path = generation.path().to_owned();
+            return generation
+                .publish(&target, errors.as_ref(), report, &budget)
+                .map_err(|error| publish_error(&path, error));
         }
-        Ok(report)
+        target
+            .publish(Some(&budget))
+            .map_err(|error| publish_error(&target.destination, error))?;
+        if let Some(errors) = &errors {
+            // Once the result is visible, finish its companion publication as well.
+            errors
+                .publish(None)
+                .map_err(|cause| ExecutionError::PartialPublication {
+                    output: target.destination.clone(),
+                    path: errors.destination.clone(),
+                    cause: Box::new(cause),
+                })?;
+        }
+        Ok(FileReport {
+            report,
+            output_file: target.destination,
+            error_file: errors.map(|target| target.destination),
+            manifest_file: None,
+        })
     }
+}
+
+fn publish_error(path: &Path, cause: ExecutionError) -> ExecutionError {
+    if matches!(cause, ExecutionError::PublicationDurability(_))
+        || matches!(&cause, ExecutionError::Component(error) if error.is::<RunBudgetError>())
+    {
+        return cause;
+    }
+    ExecutionError::Publication {
+        path: path.to_owned(),
+        cause: Box::new(cause),
+    }
+}
+
+fn prepare_target(
+    path: PathBuf,
+    overwrite: bool,
+    generation: bool,
+) -> Result<StagedTarget, ExecutionError> {
+    StagedTarget::prepare(path.clone(), overwrite, generation)
+        .map_err(|cause| publish_error(&path, cause))
 }
 
 struct Workspace {
@@ -1196,6 +1273,16 @@ struct Generation {
 
 impl Generation {
     #[cfg(unix)]
+    fn path(&self) -> &Path {
+        &self.manifest.destination
+    }
+
+    #[cfg(not(unix))]
+    fn path(&self) -> &Path {
+        Path::new("")
+    }
+
+    #[cfg(unix)]
     fn validate(
         path: &Path,
         result: &Path,
@@ -1237,7 +1324,7 @@ impl Generation {
     #[cfg(unix)]
     fn prepare(config: GenerationTarget) -> Result<Self, ExecutionError> {
         Ok(Self {
-            manifest: StagedTarget::prepare(config.manifest, config.overwrite, false)?,
+            manifest: prepare_target(config.manifest, config.overwrite, false)?,
         })
     }
 
@@ -1253,9 +1340,9 @@ impl Generation {
         self,
         target: &StagedTarget,
         errors: Option<&StagedTarget>,
-        report: &Report,
+        report: Report,
         budget: &RunBudget,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<FileReport, ExecutionError> {
         use crate::{
             file_digest::hex_digest,
             publication::{StagedGeneration, stage_artifact, sync_directory, write_manifest},
@@ -1307,26 +1394,41 @@ impl Generation {
             run_id,
             output,
             errors,
-            report: report.clone(),
+            report,
         };
         let pending_manifest = self.manifest.staged();
         write_manifest(
             &pending_manifest,
             &serde_json::to_vec(&manifest).map_err(component)?,
         )?;
+        let generation = folder.join(manifest.generation()?);
         let staged = StagedGeneration {
             artifacts: &artifacts,
-            generation: &folder.join(manifest.generation()?),
+            generation: &generation,
             pending_manifest: &pending_manifest,
             manifest: &self.manifest.destination,
         };
         staged
             .publish(
                 || budget.deadline().map_err(component),
-                || self.manifest.prepare_commit(true),
+                || {
+                    let mode = self.manifest.prepare_commit(true)?;
+                    budget.deadline().map_err(component)?;
+                    Ok(mode)
+                },
                 |folder| sync_directory(folder).map_err(Into::into),
-            )?
-            .map_err(|error: ExecutionError| ExecutionError::PublicationDurability(Box::new(error)))
+            )
+            .or_else(|error| {
+                budget.deadline().map_err(component)?;
+                Err(error)
+            })?
+            .map_err(|error| ExecutionError::PublicationDurability(Box::new(error)))?;
+        Ok(FileReport {
+            report: manifest.report,
+            output_file: generation.join(manifest.output.name),
+            error_file: manifest.errors.map(|error| generation.join(error.name)),
+            manifest_file: Some(self.manifest.destination),
+        })
     }
 
     #[cfg(not(unix))]
@@ -1334,9 +1436,9 @@ impl Generation {
         self,
         _: &StagedTarget,
         _: Option<&StagedTarget>,
-        _: &Report,
+        _: Report,
         _: &RunBudget,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<FileReport, ExecutionError> {
         Err(ExecutionError::Configuration(
             "generation publication requires POSIX file descriptors",
         ))

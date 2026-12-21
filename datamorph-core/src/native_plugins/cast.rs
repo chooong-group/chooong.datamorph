@@ -674,7 +674,12 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         &[(VALUE, None)],
         super::IssueMode::Declared,
         |params: Params, fields| {
-            let target = dtype(&params.dtype.parse().map_err(execution)?)?;
+            let target = params.dtype.parse().map_err(|_| {
+                NativePluginError::InvalidParameterPath(vec![crate::config::ConfigLocation::Key(
+                    "dtype".to_owned(),
+                )])
+            })?;
+            let target = dtype(&target)?;
             let plan = Plan::bind(fields[0].1.dtype(), &target, params.float_rounding, 0)?;
             let message = format!(
                 "Non-null value cannot be cast to {} without loss",

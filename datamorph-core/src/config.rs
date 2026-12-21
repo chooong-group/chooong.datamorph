@@ -154,6 +154,26 @@ impl CsvDialect {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum ConfigLocation {
+    Key(String),
+    Index(usize),
+}
+
+pub(crate) fn config_path(path: &serde_path_to_error::Path) -> Vec<ConfigLocation> {
+    path.iter()
+        .filter_map(|segment| match segment {
+            serde_path_to_error::Segment::Seq { index } => Some(ConfigLocation::Index(*index)),
+            serde_path_to_error::Segment::Map { key } => Some(ConfigLocation::Key(key.clone())),
+            serde_path_to_error::Segment::Enum { variant } => {
+                Some(ConfigLocation::Key(variant.clone()))
+            }
+            serde_path_to_error::Segment::Unknown => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

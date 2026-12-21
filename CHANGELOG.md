@@ -11,6 +11,9 @@
   the plan with `datamorph-native explain` before running a pipeline.
 - List active native plugin IDs with `datamorph-native plugins list` and read
   validated plugin manifests from the Rust registry.
+- Export configuration and parameter schemas, inspect native plugins, and clean
+  up expired POSIX workspaces from the native CLI. File runs report published
+  paths and return structured JSON errors with command exit codes.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL

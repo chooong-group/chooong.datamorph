@@ -1,137 +1,306 @@
 use std::{
     collections::BTreeMap,
     env,
-    error::Error,
     ffi::{OsStr, OsString},
-    io,
-    path::PathBuf,
+    io::{self, Write},
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
 use polars_arrow::datatypes::{ArrowDataType, TimeUnit};
-
 use rust::{
     config_file::ConfigurationFile, edifact_native::EdifactDirectory, execution::FilePipeline,
-    native_plugins::NativePlugins,
+    native_plugins::NativePlugins, run_budget::RunCancellation,
 };
 
-const RUN_USAGE: &str = "datamorph-native <run|validate|explain> CONFIG [--diagnostic-key-file PATH] [--pseudonymization-key-file PATH] [--edifact-archive PATH] [--source-root DIR --output-root DIR --scratch-root DIR]";
+#[path = "datamorph_native/failure.rs"]
+mod failure;
 
-const LIST_USAGE: &str =
-    "datamorph-native plugins list [--pseudonymization-key-file PATH] [--edifact-archive PATH]";
+use failure::{CliResult, Exit, Failure, Operation};
+
+const HELP: &str = "usage: datamorph-native <run|validate|explain> CONFIG [HOST OPTIONS]
+       datamorph-native plugins list [PLUGIN OPTIONS]
+       datamorph-native plugins inspect ID [PLUGIN OPTIONS]
+       datamorph-native schema
+       datamorph-native cleanup PARENT [--min-age-seconds SECONDS]
+       datamorph-native recover MANIFEST
+       datamorph-native version
+
+Host options: --source-root DIR --output-root DIR --scratch-root DIR --diagnostic-key-file PATH
+Plugin options: --pseudonymization-key-file PATH --edifact-archive PATH --edifact-version 96A";
+
+static CANCELLATION: RunCancellation = RunCancellation::new();
+
+const SCHEMAS: &str = include_str!("../../data/cli-v1.json");
 
 #[derive(Default)]
-struct PluginOptions {
+struct Options {
     pseudonymization: Option<PathBuf>,
     edifact: Option<PathBuf>,
+    edifact_version: Option<OsString>,
+    diagnostic: Option<PathBuf>,
+    roots: [Vec<PathBuf>; 3],
+    allowed: Vec<OsString>,
+    trusted_distributions: Vec<Vec<u8>>,
+    min_age: Option<u128>,
 }
 
-impl PluginOptions {
-    fn option(&mut self, flag: &OsStr) -> Option<&mut Option<PathBuf>> {
-        match flag.to_str() {
-            Some("--pseudonymization-key-file") => Some(&mut self.pseudonymization),
-            Some("--edifact-archive") => Some(&mut self.edifact),
-            _ => None,
+impl Options {
+    fn registry(&self) -> CliResult<NativePlugins> {
+        rust::registry::parse_distribution_pins(&self.trusted_distributions)
+            .map_err(|_| Failure::configuration())?;
+        if !self.allowed.is_empty() {
+            return Err(Failure::new(
+                Exit::Failed,
+                "PLUGIN_REGISTRATION_ERROR",
+                None,
+            ));
         }
-    }
-
-    fn registry(self) -> Result<NativePlugins, Box<dyn Error>> {
         let mut plugins = NativePlugins::default();
-        if let Some(path) = self.pseudonymization {
-            plugins.enable_pseudonymization(&ConfigurationFile::Key.load(&path)?)?;
+        if let Some(path) = self.pseudonymization.as_ref() {
+            let key = load(ConfigurationFile::Key, path)?;
+            plugins
+                .enable_pseudonymization(&key)
+                .map_err(|_| Failure::configuration())?;
         }
-        if let Some(path) = self.edifact {
-            plugins.enable_edifact(EdifactDirectory::open_d96a(&path)?, None)?;
+        if let Some(path) = self.edifact.as_ref() {
+            if self
+                .edifact_version
+                .as_deref()
+                .is_some_and(|version| version != "96A")
+            {
+                return Err(Failure::new(
+                    Exit::Configuration,
+                    "EDI_DIRECTORY_VERSION_UNSUPPORTED",
+                    None,
+                ));
+            }
+            let directory = EdifactDirectory::open_d96a(path)
+                .map_err(|_| Failure::new(Exit::Configuration, "EDI_DIRECTORY_INVALID", None))?;
+            plugins
+                .enable_edifact(directory, None)
+                .map_err(|_| Failure::configuration())?;
         }
         Ok(plugins)
     }
 }
 
-fn list_plugins(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
-    if args.next().as_deref() != Some(OsStr::new("list")) {
-        return Err(LIST_USAGE.into());
-    }
-    let mut options = PluginOptions::default();
-    while let Some(flag) = args.next() {
-        let target = options
-            .option(&flag)
-            .filter(|target| target.is_none())
-            .ok_or(LIST_USAGE)?;
-        *target = Some(PathBuf::from(args.next().ok_or(LIST_USAGE)?));
-    }
-    let registry = options.registry()?;
-    let mut plugins = registry.ids().collect::<Vec<_>>();
-    plugins.sort_unstable();
-    print_json(&serde_json::json!({"plugins": plugins}))
+fn load(kind: ConfigurationFile, path: &Path) -> CliResult<Vec<u8>> {
+    kind.load(path)
+        .map_err(|error| Failure::config_file(&error, path.to_owned()))
 }
 
-fn run() -> Result<(), Box<dyn Error>> {
-    let mut args = env::args_os().skip(1);
-    let command = args.next();
-    if command.as_deref() == Some(OsStr::new("--help")) {
-        println!("{RUN_USAGE}");
-        println!("{LIST_USAGE}");
-        println!("datamorph-native version");
-        #[cfg(unix)]
-        println!("datamorph-native recover MANIFEST");
-        return Ok(());
-    }
-    if command.as_deref() == Some(OsStr::new("version")) && args.len() == 0 {
-        return print_json(&serde_json::json!({"version": env!("CARGO_PKG_VERSION")}));
-    }
-    if command.as_deref() == Some(OsStr::new("plugins")) {
-        return list_plugins(args);
-    }
-    let file = PathBuf::from(args.next().ok_or(RUN_USAGE)?);
-    #[cfg(unix)]
-    if command.as_deref() == Some(OsStr::new("recover")) && args.len() == 0 {
-        return print_json(&rust::execution::PublicationManifest::recover(&file)?);
-    }
-    let command = match command.as_deref().and_then(OsStr::to_str) {
-        Some("run") => PipelineCommand::Run,
-        Some("validate") => PipelineCommand::Validate,
-        Some("explain") => PipelineCommand::Explain,
-        _ => return Err(RUN_USAGE.into()),
-    };
-    let mut roots = [Vec::new(), Vec::new(), Vec::new()];
-    let mut diagnostic = None;
-    let mut plugins = PluginOptions::default();
-    while let Some(flag) = args.next() {
-        let path = PathBuf::from(args.next().ok_or(RUN_USAGE)?);
-        if let Some(index) = match flag.to_str() {
-            Some("--source-root") => Some(0),
-            Some("--output-root") => Some(1),
-            Some("--scratch-root") => Some(2),
-            _ => None,
-        } {
-            roots[index].push(path);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Pipeline,
+    Plugins,
+    Cleanup,
+}
+
+fn options<'a>(
+    args: impl IntoIterator<Item = &'a OsString>,
+    scope: Scope,
+) -> CliResult<(Vec<OsString>, Options)> {
+    let mut args = args.into_iter();
+    let mut positional = Vec::new();
+    let mut result = Options::default();
+    while let Some(argument) = args.next() {
+        if argument == "--" {
+            positional.extend(args.cloned());
+            break;
+        }
+        if !argument.as_encoded_bytes().starts_with(b"-") || argument == "-" {
+            positional.push(argument.clone());
             continue;
         }
-        let target = if flag == "--diagnostic-key-file" {
-            &mut diagnostic
-        } else {
-            plugins.option(&flag).ok_or(RUN_USAGE)?
-        };
-        if target.is_some() {
-            return Err(RUN_USAGE.into());
+        let flag = argument.to_str().ok_or_else(Failure::usage)?;
+        let (flag, inline) = flag
+            .split_once('=')
+            .map_or((flag, None), |(key, value)| (key, Some(OsStr::new(value))));
+        let value = inline
+            .or_else(|| args.next().map(OsString::as_os_str))
+            .filter(|value| inline.is_some() || !value.as_encoded_bytes().starts_with(b"--"))
+            .ok_or_else(Failure::usage)?;
+        match (scope, flag) {
+            (Scope::Pipeline, "--source-root") => result.roots[0].push(value.into()),
+            (Scope::Pipeline, "--output-root") => result.roots[1].push(value.into()),
+            (Scope::Pipeline, "--scratch-root") => result.roots[2].push(value.into()),
+            (Scope::Pipeline, "--diagnostic-key-file") => result.diagnostic = Some(value.into()),
+            (Scope::Plugins | Scope::Pipeline, "--pseudonymization-key-file") => {
+                result.pseudonymization = Some(value.into())
+            }
+            (Scope::Plugins | Scope::Pipeline, "--edifact-archive") => {
+                result.edifact = Some(value.into())
+            }
+            (Scope::Plugins | Scope::Pipeline, "--edifact-version") => {
+                result.edifact_version = Some(value.into())
+            }
+            (Scope::Plugins | Scope::Pipeline, "--allow-plugin") => {
+                result.allowed.push(value.into())
+            }
+            (Scope::Plugins | Scope::Pipeline, "--trust-distribution") => result
+                .trusted_distributions
+                .push(value.as_encoded_bytes().to_vec()),
+            (Scope::Cleanup, "--min-age-seconds") => {
+                let value = value.to_str().ok_or_else(Failure::usage)?;
+                let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+                if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(Failure::usage());
+                }
+                if value.starts_with('-') && digits.bytes().any(|byte| byte != b'0') {
+                    return Err(Failure::configuration());
+                }
+                result.min_age = Some(digits.parse().unwrap_or(u128::MAX));
+            }
+            _ => return Err(Failure::usage()),
         }
-        *target = Some(path);
     }
-    let diagnostic = diagnostic
+    Ok((positional, result))
+}
+
+fn schemas() -> CliResult<serde_json::Value> {
+    serde_json::from_str(SCHEMAS).map_err(|_| Failure::new(Exit::Failed, "CLI_SCHEMA_ERROR", None))
+}
+
+fn plugin_command(args: &[OsString]) -> CliResult<()> {
+    let (subcommand, tail) = args.split_first().ok_or_else(Failure::usage)?;
+    let (positional, options) = options(tail, Scope::Plugins)?;
+    match (subcommand.to_str(), positional.as_slice()) {
+        (Some("list"), []) => {
+            let registry = options.registry()?;
+            let mut plugins = registry.ids().collect::<Vec<_>>();
+            plugins.sort_unstable();
+            print_json(&serde_json::json!({"plugins": plugins}))
+        }
+        (Some("inspect"), [id]) => {
+            let id = id.to_str().ok_or_else(Failure::configuration)?;
+            let registry = options.registry()?;
+            let manifest = registry.manifest(id).ok_or_else(Failure::configuration)?;
+            let schema = schemas()?;
+            let parameters = schema["parameters"]
+                .get(id)
+                .ok_or_else(|| Failure::new(Exit::Failed, "CLI_SCHEMA_ERROR", None))?;
+            let kind = match manifest.kind() {
+                rust::plugin_contract::PluginKind::Expression => "expression",
+                rust::plugin_contract::PluginKind::Pipeline => "pipeline",
+            };
+            let roles = manifest.inputs().map(|(role, _)| role).collect::<Vec<_>>();
+            let dtypes = manifest
+                .inputs()
+                .filter_map(|(role, dtype)| dtype.map(|dtype| (role, dtype_name(dtype))))
+                .collect::<BTreeMap<_, _>>();
+            print_json(&serde_json::json!({
+                "id": manifest.id(), "api_version": manifest.api_version(), "kind": kind,
+                "backend": "rust", "distribution": null, "input_roles": roles, "input_dtypes": dtypes,
+                "row_preserving": manifest.row_preserving(), "streamable": manifest.streamable(),
+                "deterministic": manifest.deterministic(), "emits_issues": manifest.emits_issues(),
+                "parameters_schema": parameters,
+            }))
+        }
+        _ => Err(Failure::usage()),
+    }
+}
+
+fn recover(path: &Path) -> CliResult<()> {
+    #[cfg(unix)]
+    {
+        let manifest = rust::execution::PublicationManifest::recover(path)
+            .map_err(|error| Failure::recover(error, path.to_owned()))?;
+        print_json(&manifest)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(Failure::configuration())
+    }
+}
+
+fn cleanup(args: &[OsString]) -> CliResult<()> {
+    let (positional, options) = options(args, Scope::Cleanup)?;
+    let [path] = positional.as_slice() else {
+        return Err(Failure::usage());
+    };
+    #[cfg(unix)]
+    {
+        let removed =
+            rust::workspace::cleanup_workspaces(Path::new(path), options.min_age.unwrap_or(86_400))
+                .map_err(|error| {
+                    if error.is::<rust::path_policy::PathPolicyError>() {
+                        return Failure::new(Exit::Failed, "PATH_POLICY_ERROR", None);
+                    }
+                    Failure::new(Exit::Failed, "IO_ERROR", None)
+                })?;
+        print_json(&serde_json::json!({"removed": removed}))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, options);
+        Err(Failure::configuration())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PipelineCommand {
+    Run,
+    Validate,
+    Explain,
+}
+
+fn pipeline(command: PipelineCommand, args: &[OsString]) -> CliResult<()> {
+    let (positional, options) = options(args, Scope::Pipeline)?;
+    let [file] = positional.as_slice() else {
+        return Err(Failure::usage());
+    };
+    let data = load(ConfigurationFile::Pipeline, Path::new(file))?;
+    let diagnostic = options
+        .diagnostic
         .as_deref()
-        .map(|path| ConfigurationFile::Key.load(path))
+        .map(|path| load(ConfigurationFile::Key, path))
         .transpose()?;
-    let data = ConfigurationFile::Pipeline.load(&file)?;
-    let pipeline = FilePipeline::from_json(&data, &env::current_dir()?, diagnostic.as_deref())?;
-    if roots.iter().any(|paths| !paths.is_empty()) {
+    let current = env::current_dir().map_err(|error| {
+        Failure::io(
+            &error,
+            Exit::Configuration,
+            Some(Operation::Configure),
+            None,
+        )
+    })?;
+    let pipeline = FilePipeline::from_json(&data, &current, diagnostic.as_deref())
+        .map_err(|error| Failure::execution(error, Operation::Configure, Exit::Configuration))?;
+    if options.roots.iter().any(|paths| !paths.is_empty()) {
         #[cfg(unix)]
-        pipeline.check_paths(&roots[0], &roots[1], &roots[2])?;
+        pipeline
+            .check_paths(&options.roots[0], &options.roots[1], &options.roots[2])
+            .map_err(|_| {
+                Failure::new(
+                    Exit::Configuration,
+                    "PATH_POLICY_ERROR",
+                    Some(Operation::Configure),
+                )
+            })?;
         #[cfg(not(unix))]
-        return Err("restricted filesystem mode requires Linux".into());
+        return Err(Failure::new(
+            Exit::Configuration,
+            "PATH_POLICY_ERROR",
+            Some(Operation::Configure),
+        ));
     }
-    let plan = pipeline.compile(&plugins.registry()?)?;
+    let plugins = options.registry()?;
+    let exit = if command == PipelineCommand::Run {
+        Exit::Failed
+    } else {
+        Exit::Configuration
+    };
+    let plan = pipeline
+        .compile(&plugins)
+        .map_err(|error| Failure::execution(error, Operation::Compile, exit))?;
     match command {
-        PipelineCommand::Run => print_json(&plan.run()?),
+        PipelineCommand::Run => {
+            let report = plan
+                .run_with_cancellation(Some(&CANCELLATION))
+                .map_err(|error| Failure::execution(error, Operation::Run, Exit::Failed))?;
+            print_json(&report)
+        }
         PipelineCommand::Explain => print_json(&serde_json::json!({"plan": plan.explain()})),
         PipelineCommand::Validate => {
             let output_schema = plan
@@ -147,10 +316,32 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 }
 
-enum PipelineCommand {
-    Run,
-    Validate,
-    Explain,
+fn run() -> CliResult<()> {
+    let args = env::args_os().skip(1).collect::<Vec<_>>();
+    let (command, args) = args.split_first().ok_or_else(Failure::usage)?;
+    if command == "--help"
+        || command == "-h"
+        || args
+            .iter()
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("{HELP}");
+        return Ok(());
+    }
+    match (command.to_str(), args) {
+        (Some("version"), []) => {
+            print_json(&serde_json::json!({"version": env!("CARGO_PKG_VERSION")}))
+        }
+        (Some("schema"), []) => print_json(&schemas()?["pipeline"]),
+        (Some("recover"), [path]) => recover(Path::new(path)),
+        (Some("cleanup"), args) => cleanup(args),
+        (Some("plugins"), args) => plugin_command(args),
+        (Some("run"), args) => pipeline(PipelineCommand::Run, args),
+        (Some("validate"), args) => pipeline(PipelineCommand::Validate, args),
+        (Some("explain"), args) => pipeline(PipelineCommand::Explain, args),
+        _ => Err(Failure::usage()),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -218,18 +409,91 @@ fn dtype_name(dtype: &ArrowDataType) -> String {
     }
 }
 
-fn print_json(value: &impl serde::Serialize) -> Result<(), Box<dyn Error>> {
-    serde_json::to_writer(io::stdout().lock(), value)?;
-    println!();
+fn print_json(value: &impl serde::Serialize) -> CliResult<()> {
+    let mut stdout = io::stdout().lock();
+    let failure = || Failure::new(Exit::Failed, "CLI_OUTPUT_ERROR", None);
+    serde_json::to_writer(&mut stdout, value).map_err(|_| failure())?;
+    stdout.write_all(b"\n").map_err(|_| failure())
+}
+
+#[derive(serde::Serialize)]
+struct ErrorEnvelope<'a> {
+    error: &'a Failure,
+}
+
+#[cfg(unix)]
+fn install_signals() -> io::Result<()> {
+    extern "C" fn cancel(signal: libc::c_int) {
+        use rust::run_budget::Interruption;
+        let reason = if signal == libc::SIGINT {
+            Interruption::Keyboard
+        } else {
+            Interruption::Terminate
+        };
+        CANCELLATION.request(reason);
+    }
+    // SAFETY: all fields of sigaction are integers, a signal mask or a nullable handler.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = cancel as *const () as usize;
+    // SAFETY: action is writable and contains a valid signal handler with static lifetime.
+    if unsafe { libc::sigemptyset(&mut action.sa_mask) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for signal in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: action and its mask are initialized, and no old action is requested.
+        if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install_signals() -> io::Result<()> {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler,
+    };
+    unsafe extern "system" fn cancel(event: u32) -> i32 {
+        if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+            CANCELLATION.request(rust::run_budget::Interruption::Keyboard);
+            1
+        } else {
+            0
+        }
+    }
+
+    // SAFETY: cancel has the required calling convention and uses only static atomic state.
+    if unsafe { SetConsoleCtrlHandler(Some(cancel), 1) } == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE as i32)
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn install_signals() -> io::Result<()> {
     Ok(())
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let invocation = install_signals()
+        .map_err(|error| Failure::io(&error, Exit::Failed, None, None))
+        .and_then(|()| run());
+    match invocation {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
+        Err(mut error) => {
+            if error.exit != Exit::Publication
+                && let Some(reason) = CANCELLATION.requested()
+            {
+                error = Failure::interrupted(reason);
+            }
+            let mut stderr = io::stderr().lock();
+            let _ = serde_json::to_writer(&mut stderr, &ErrorEnvelope { error: &error });
+            let _ = stderr.write_all(b"\n");
+            error.exit.into()
         }
     }
 }

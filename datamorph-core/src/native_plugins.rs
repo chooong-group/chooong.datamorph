@@ -45,6 +45,7 @@ pub enum NativePluginError {
     UnknownPlugin,
     ParametersNotEmpty,
     InvalidParameters,
+    InvalidParameterPath(Vec<crate::config::ConfigLocation>),
     Roles {
         missing: Vec<String>,
         extra: Vec<String>,
@@ -66,7 +67,9 @@ impl fmt::Display for NativePluginError {
         match self {
             Self::UnknownPlugin => formatter.write_str("plugin is absent from the native registry"),
             Self::ParametersNotEmpty => formatter.write_str("plugin does not accept parameters"),
-            Self::InvalidParameters => formatter.write_str("invalid plugin parameters"),
+            Self::InvalidParameters | Self::InvalidParameterPath(_) => {
+                formatter.write_str("invalid plugin parameters")
+            }
             Self::Roles { missing, extra } => write!(
                 formatter,
                 "missing input roles {missing:?}, unexpected roles {extra:?}"
@@ -807,8 +810,14 @@ fn register_batch<P, K>(
 fn decode_parameters<P: serde::de::DeserializeOwned>(
     params: &Parameters,
 ) -> Result<P, NativePluginError> {
-    P::deserialize(&serde_json::Value::Object(params.clone()))
-        .map_err(|_| NativePluginError::InvalidParameters)
+    serde_path_to_error::deserialize(&serde_json::Value::Object(params.clone())).map_err(|error| {
+        let path = crate::config::config_path(error.path());
+        if path.is_empty() {
+            NativePluginError::InvalidParameters
+        } else {
+            NativePluginError::InvalidParameterPath(path)
+        }
+    })
 }
 
 fn plain_value(value: impl Array) -> NativeResult {

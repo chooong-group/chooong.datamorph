@@ -117,6 +117,26 @@ def test_schema_version_and_plugin_discovery_report_public_contracts(tmp_path: P
     assert "dtype" in manifest["parameters_schema"]["required"]
 
 
+def test_embedded_native_schema_matches_the_public_models() -> None:
+    from chooong.datamorph import PipelineConfig
+    from chooong.datamorph.plugins import PluginRegistry
+    from chooong.datamorph_specialized.edifact_directory import load_d96a
+
+    contract = Path(__file__).resolve().parents[1] / "datamorph-core/data/cli-v1.json"
+    snapshot = json.loads(contract.read_text(encoding="utf-8"))
+    archive = os.environ.get("DATAMORPH_EDIFACT_TEST_D96A")
+    registry = PluginRegistry.with_core(
+        pseudonymization_key=bytes(range(32)),
+        edifact_directory=load_d96a(Path(archive)) if archive else None,
+    )
+    assert snapshot["pipeline"] == PipelineConfig.model_json_schema()
+    for plugin_id in registry.plugin_ids:
+        if plugin_id == "reference.python_batch.increment":
+            continue
+        model = registry.manifest(plugin_id).params_model
+        assert snapshot["parameters"][plugin_id] == model.model_json_schema()
+
+
 def test_configuration_errors_do_not_echo_input_values(orders: Path) -> None:
     config = json.loads(orders.read_text(encoding="utf-8"))
     config["source"]["schema"][0]["dtype"] = ["private-config-value"]

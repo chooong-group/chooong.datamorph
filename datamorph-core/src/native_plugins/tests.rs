@@ -716,7 +716,8 @@ fn configured_plugin_checks_parameters_then_evaluates_bound_input() {
     let unknown = Parameters::from_iter([("pattern".into(), "%d.%m.%Y".into())]);
     assert!(matches!(
         registry.bind(date_text::DATE_PARSE_ID, &inputs, &unknown, &schema),
-        Err(NativePluginError::InvalidParameters)
+        Err(NativePluginError::InvalidParameterPath(path))
+            if path == [crate::config::ConfigLocation::Key("pattern".to_owned())]
     ));
 }
 

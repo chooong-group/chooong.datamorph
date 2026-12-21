@@ -25,6 +25,8 @@ use crate::{
     text::source::{SourceBatch, SourceIssue},
 };
 
+pub use crate::config::ConfigLocation;
+
 mod config;
 mod files;
 
@@ -32,8 +34,8 @@ mod files;
 pub use files::{PublicationArtifact, PublicationManifest};
 
 pub use files::{
-    FilePipeline, FilePlan, FileSource, FileTarget, GenerationTarget, HostLimits, OutputFormat,
-    SourceChecks,
+    FilePipeline, FilePlan, FileReport, FileSource, FileTarget, GenerationTarget, HostLimits,
+    OutputFormat, SourceChecks,
 };
 
 #[derive(Deserialize)]
@@ -86,8 +88,17 @@ pub struct Report {
 }
 
 #[derive(Debug)]
+pub struct ConfigFailure {
+    pub path: Vec<ConfigLocation>,
+    pub step: Option<String>,
+    pub plugin: Option<String>,
+}
+
+#[derive(Debug)]
 pub enum ExecutionError {
     Configuration(&'static str),
+    InvalidConfig(Box<ConfigFailure>),
+    SourceChanged(&'static str),
     Aborted(Box<DiagnosticEvent>),
     NullIssue {
         step: String,
@@ -95,11 +106,21 @@ pub enum ExecutionError {
     },
     Plugin {
         step: String,
+        plugin: String,
+        index: usize,
         cause: NativePluginError,
     },
     Resource(&'static str),
     Io(io::Error),
-    PartialPublication(Box<ExecutionError>),
+    Publication {
+        path: std::path::PathBuf,
+        cause: Box<ExecutionError>,
+    },
+    PartialPublication {
+        output: std::path::PathBuf,
+        path: std::path::PathBuf,
+        cause: Box<ExecutionError>,
+    },
     PublicationDurability(Box<ExecutionError>),
     Component(Box<dyn std::error::Error + Send + Sync>),
 }
@@ -107,16 +128,20 @@ pub enum ExecutionError {
 impl fmt::Display for ExecutionError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Configuration(message) | Self::Resource(message) => formatter.write_str(message),
+            Self::Configuration(message)
+            | Self::Resource(message)
+            | Self::SourceChanged(message) => formatter.write_str(message),
+            Self::InvalidConfig(_) => formatter.write_str("invalid pipeline configuration"),
             Self::Aborted(event) => write!(formatter, "{}: {}", event.code, event.message),
             Self::NullIssue { step, code } => write!(
                 formatter,
                 "step {step:?}: issue {code:?} produced a null mask value"
             ),
-            Self::Plugin { step, cause } => write!(formatter, "step {step:?}: {cause}"),
-            Self::PartialPublication(error) => write!(
+            Self::Plugin { step, cause, .. } => write!(formatter, "step {step:?}: {cause}"),
+            Self::Publication { cause, .. } => fmt::Display::fmt(cause, formatter),
+            Self::PartialPublication { cause, .. } => write!(
                 formatter,
-                "result published; diagnostics publication failed: {error}"
+                "result published; diagnostics publication failed: {cause}"
             ),
             Self::PublicationDurability(error) => write!(
                 formatter,
@@ -144,6 +169,7 @@ struct CompiledStep {
     id: String,
     plugin_id: String,
     output: Option<String>,
+    index: usize,
     plugin: BoundPlugin,
     identity: Option<String>,
     output_schema: StructArray,
@@ -170,9 +196,16 @@ fn empty(schema: Vec<Field>) -> StructArray {
     StructArray::new(ArrowDataType::Struct(schema), 0, columns, None)
 }
 
-fn plugin_error(step: &str, cause: NativePluginError) -> ExecutionError {
+fn plugin_error(
+    step: &str,
+    plugin: &str,
+    index: usize,
+    cause: NativePluginError,
+) -> ExecutionError {
     ExecutionError::Plugin {
         step: step.to_owned(),
+        plugin: plugin.to_owned(),
+        index,
         cause,
     }
 }
@@ -203,16 +236,16 @@ impl ExecutionPlan {
         let input_schema = empty(source.to_vec());
         let mut schema = input_schema.clone();
         let mut compiled = Vec::with_capacity(steps.len());
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
             let bind = |fields: &[Field]| {
                 plugins
                     .bind(&step.plugin, &step.inputs, &step.params, fields)
-                    .map_err(|error| plugin_error(&step.id, error))
+                    .map_err(|error| plugin_error(&step.id, &step.plugin, index, error))
             };
             let mut plugin = bind(schema.fields())?;
             let (mut output, _) = plugin
                 .apply_step(&schema, step.output.as_deref())
-                .map_err(|error| plugin_error(&step.id, error))?;
+                .map_err(|error| plugin_error(&step.id, &step.plugin, index, error))?;
             if output.fields().is_empty() {
                 return Err(ExecutionError::Configuration(
                     "a native step must retain at least one column",
@@ -224,7 +257,7 @@ impl ExecutionPlan {
                 plugin = bind(indexed.fields())?;
                 let (indexed_output, _) = plugin
                     .apply_step(&indexed, None)
-                    .map_err(|error| plugin_error(&step.id, error))?;
+                    .map_err(|error| plugin_error(&step.id, &step.plugin, index, error))?;
                 output = detach_index(indexed_output)?.0;
                 Some(name)
             } else {
@@ -235,6 +268,7 @@ impl ExecutionPlan {
                 id: step.id.clone(),
                 plugin_id: step.plugin.clone(),
                 output: step.output.clone(),
+                index,
                 plugin,
                 identity,
                 output_schema: schema.clone(),
@@ -495,7 +529,7 @@ impl CompiledStep {
             let (output, _) = self
                 .plugin
                 .apply_step(&indexed, None)
-                .map_err(|error| plugin_error(&self.id, error))?;
+                .map_err(|error| plugin_error(&self.id, &self.plugin_id, self.index, error))?;
             let count = indexed.len() - output.len();
             report.duplicate_rows_removed += count as u64;
             return detach_index(output);
@@ -503,7 +537,7 @@ impl CompiledStep {
         let (output, issues) = self
             .plugin
             .apply_step(&batch, self.output.as_deref())
-            .map_err(|error| plugin_error(&self.id, error))?;
+            .map_err(|error| plugin_error(&self.id, &self.plugin_id, self.index, error))?;
         if batch.len() != output.len() || output.fields() != self.output_schema.fields() {
             return Err(ExecutionError::Configuration(
                 "native step changed its declared shape",

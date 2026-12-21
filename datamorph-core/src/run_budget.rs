@@ -4,6 +4,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
 #[derive(Default)]
@@ -21,8 +22,43 @@ pub enum BudgetItem {
     Diagnostics,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Interruption {
+    Keyboard,
+    Terminate,
+}
+
+/// A signal-safe flag checked at the same boundaries as the run deadline.
+#[derive(Default)]
+pub struct RunCancellation(AtomicU8);
+
+impl RunCancellation {
+    pub const fn new() -> Self {
+        Self(AtomicU8::new(0))
+    }
+
+    pub fn request(&self, reason: Interruption) {
+        let value = match reason {
+            Interruption::Keyboard => 1,
+            Interruption::Terminate => 2,
+        };
+        let _ = self
+            .0
+            .compare_exchange(0, value, Ordering::Relaxed, Ordering::Relaxed);
+    }
+
+    pub fn requested(&self) -> Option<Interruption> {
+        match self.0.load(Ordering::Relaxed) {
+            1 => Some(Interruption::Keyboard),
+            2 => Some(Interruption::Terminate),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum RunBudgetError {
+    Interrupted(Interruption),
     Deadline(u128),
     Limit { item: BudgetItem, maximum: u128 },
     Stat { path: PathBuf, error: io::Error },
@@ -31,6 +67,7 @@ pub enum RunBudgetError {
 impl fmt::Display for RunBudgetError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Interrupted(_) => formatter.write_str("pipeline interrupted"),
             Self::Deadline(seconds) => {
                 write!(formatter, "pipeline exceeded its {seconds}-second deadline")
             }
@@ -59,6 +96,7 @@ impl std::error::Error for RunBudgetError {
 pub struct RunBudget {
     limits: RunLimits,
     started: Instant,
+    cancellation: Option<&'static RunCancellation>,
 }
 
 impl RunBudget {
@@ -66,10 +104,19 @@ impl RunBudget {
         Self {
             limits,
             started: Instant::now(),
+            cancellation: None,
         }
     }
 
+    pub fn with_cancellation(mut self, flag: &'static RunCancellation) -> Self {
+        self.cancellation = Some(flag);
+        self
+    }
+
     pub fn deadline(&self) -> Result<(), RunBudgetError> {
+        if let Some(reason) = self.cancellation.and_then(RunCancellation::requested) {
+            return Err(RunBudgetError::Interrupted(reason));
+        }
         if let Some(seconds) = self.limits.wall_seconds
             && u128::from(self.started.elapsed().as_secs()) >= seconds
         {
@@ -148,6 +195,7 @@ mod tests {
         let budget = RunBudget {
             limits,
             started: Instant::now().checked_sub(elapsed).unwrap(),
+            cancellation: None,
         };
         let paths = [PathBuf::new()];
         assert!(matches!(

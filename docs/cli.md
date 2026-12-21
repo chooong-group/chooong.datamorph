@@ -27,13 +27,25 @@ Use `run` to validate the records. The CLI accepts local JSON configuration
 files up to 8 MiB. It uses the same [publication and recovery guarantees](pipelines.md#target-publication)
 as Python.
 
-## Native plugin catalog
+## Native CLI
 
 `datamorph-native plugins list` returns the sorted IDs available to a native
 pipeline. The default list contains the bundled native plugins. Supply
 `--pseudonymization-key-file PATH` for `privacy.pseudonymize` and
 `--edifact-archive PATH` for the two plugins that use the UNECE D.96A directory.
-Use the same options when you run a pipeline with those plugins.
+Use the same options when you run a pipeline with those plugins. Use
+`plugins inspect ID` to inspect an active plugin. The native catalog reports
+`rust` as its backend. Native plugin options apply to the bundled registry.
+Installed Python distributions run through the Python CLI.
+
+`datamorph-native schema` exports the v1 configuration JSON Schema.
+`run` reports row counts and the paths it published. Failures are JSON on
+stderr. On POSIX, `recover` verifies a committed generation and `cleanup`
+removes expired workspaces owned by the current account.
+
+When changing a v1 schema, refresh the embedded CLI export with
+`python scripts/export_cli_contract.py D96A.zip datamorph-core/data/cli-v1.json`
+using a current installation from the checkout.
 
 ## Host options
 
