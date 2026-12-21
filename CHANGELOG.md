@@ -39,6 +39,8 @@
 
 ### Changed
 
+- Avoid intermediate Parquet checkpoints between row-preserving native steps
+  without issue rules in Parquet reject pipelines that have no scratch limit.
 - Stream Rust-only abort pipelines that preserve rows without intermediate
   Parquet files when no scratch limit is configured.
 - Serialize CSV and NDJSON results in Rust with the existing file formats and

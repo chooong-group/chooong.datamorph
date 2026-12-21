@@ -581,8 +581,9 @@ def test_pipeline_combines_core_and_approved_plugin(
     assert actual["qty"].to_list() == [42]
 
 
+@pytest.mark.parametrize("native", [False, True])
 def test_core_operations_across_reject_checkpoints(
-    tmp_path: Path, entry_points_fixture: tuple[list[EntryPoint], list[str]]
+    tmp_path: Path, entry_points_fixture: tuple[list[EntryPoint], list[str]], native: bool
 ) -> None:
     entries, _ = entry_points_fixture
     entries.append(entry(QUANTITY_ID))
@@ -656,8 +657,18 @@ def test_core_operations_across_reject_checkpoints(
             },
         }
     )
-    plan = Pipeline(config, registry=registry).compile()
-    assert plan.explain().count("Write Parquet checkpoint") == 3
+    pipeline = Pipeline(config, registry=registry)
+    plan = pipeline.compile_native() if native else pipeline.compile()
+    explanation = plan.explain()
+    if native:
+        assert [
+            line for line in explanation.splitlines() if "write Parquet checkpoint" in line
+        ] == [
+            "  After step 'quantity', write Parquet checkpoint native-step-0.parquet",
+            "  After step 'required', write Parquet checkpoint native-step-4.parquet",
+        ]
+    else:
+        assert explanation.count("Write Parquet checkpoint") == 3
     report = plan.run()
     result = pl.read_parquet(target)
     assert result.columns == ["__datamorph_issue_1", "id", "__datamorph_issue_0"]
@@ -674,7 +685,15 @@ def test_core_operations_across_reject_checkpoints(
         "REQUIRED_VALUE_MISSING": 1,
         "VALUE_OUT_OF_RANGE": 1,
     }
-    events = pl.read_parquet(errors).sort("record_index", "code")
+    events = pl.read_parquet(errors)
+    if native:
+        assert events["code"].to_list() == [
+            "BELOW_MIN",
+            "ABOVE_LIMIT",
+            "REQUIRED_VALUE_MISSING",
+            "VALUE_OUT_OF_RANGE",
+        ]
+    events = events.sort("record_index", "code")
     assert events.schema["record_index"] == pl.UInt64
     assert events.select("record_index", "step_id", "code", "field", "raw_value").rows() == [
         (1, "quantity", "ABOVE_LIMIT", None, None),

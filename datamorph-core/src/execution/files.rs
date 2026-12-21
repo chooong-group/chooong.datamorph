@@ -953,6 +953,14 @@ impl FilePipeline {
 }
 
 impl FilePlan {
+    fn merges_reject_steps(&self) -> bool {
+        // Parquet sources do not emit source diagnostics. Steps that can emit
+        // diagnostics still end a stage so output stays ordered by step.
+        self.action == ErrorAction::RejectRow
+            && matches!(self.format, FileSource::Parquet(_))
+            && self.limits.scratch_bytes.is_none()
+    }
+
     pub fn output_schema(&self) -> &[Field] {
         self.execution.output_schema()
     }
@@ -1007,7 +1015,7 @@ impl FilePlan {
             .execution
             .streams_abort(self.action, self.limits.scratch_bytes.is_some())
         {
-            for (position, step) in self.execution.checkpoint_steps() {
+            for (position, step) in self.execution.checkpoint_steps(self.merges_reject_steps()) {
                 let checkpoint = super::stage_checkpoint_name(position);
                 lines.push(format!(
                     "  After step '{step}', write Parquet checkpoint {checkpoint}"
@@ -1170,7 +1178,7 @@ impl FilePlan {
             record_limit: self.record_bytes,
             input_rows: 0,
         };
-        let report = self.execution.execute(
+        let report = self.execution.execute_file(
             &mut ports,
             ExecuteOptions {
                 scratch: scratch.as_ref().unwrap_or(&target.temporary).path(),
@@ -1179,6 +1187,7 @@ impl FilePlan {
                 diagnostics: &self.diagnostics,
                 max_complete_table_bytes: self.max_complete_table_bytes,
             },
+            self.merges_reject_steps(),
         )?;
         if report.input_rows < self.checks.min_rows {
             return Err(ExecutionError::Source(

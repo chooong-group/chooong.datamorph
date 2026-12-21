@@ -230,6 +230,10 @@ type HostKernel = dyn Fn(&StructArray) -> Result<crate::native_plugins::NativeRe
     + Sync;
 
 impl PlanPlugin {
+    fn is_native_streaming(&self) -> bool {
+        matches!(self, Self::Native(plugin) if !plugin.requires_complete_table() && !plugin.removes_rows())
+    }
+
     fn requires_complete_table(&self) -> bool {
         match self {
             Self::Native(plugin) => plugin.requires_complete_table(),
@@ -313,24 +317,40 @@ impl ExecutionPlan {
     pub(crate) fn streams_abort(&self, action: ErrorAction, limits_scratch: bool) -> bool {
         action == ErrorAction::Abort
             && !limits_scratch
-            && self.steps.iter().all(|step| {
-                matches!(&step.plugin, PlanPlugin::Native(plugin)
-                    if !plugin.requires_complete_table() && !plugin.removes_rows())
-            })
+            && self
+                .steps
+                .iter()
+                .all(|step| step.plugin.is_native_streaming())
     }
 
-    fn writes_checkpoint(&self, position: usize) -> bool {
-        position + 1 < self.steps.len()
-    }
-
-    pub(crate) fn checkpoint_steps(&self) -> impl Iterator<Item = (usize, &str)> {
+    fn stages(&self, merge_reject: bool) -> impl Iterator<Item = (usize, &[CompiledStep])> {
+        let mut start = 0;
         self.steps
             .iter()
             .enumerate()
-            .filter_map(|(position, step)| {
-                self.writes_checkpoint(position)
-                    .then_some((position, step.id.as_str()))
+            .filter_map(move |(position, step)| {
+                if merge_reject
+                    && let Some(next) = self.steps.get(position + 1)
+                    && let PlanPlugin::Native(plugin) = &step.plugin
+                    && !plugin.manifest().emits_issues()
+                    && step.plugin.is_native_streaming()
+                    && next.plugin.is_native_streaming()
+                {
+                    return None;
+                }
+                let steps = &self.steps[start..=position];
+                start = position + 1;
+                Some((position, steps))
             })
+    }
+
+    pub(crate) fn checkpoint_steps(
+        &self,
+        merge_reject: bool,
+    ) -> impl Iterator<Item = (usize, &str)> {
+        self.stages(merge_reject)
+            .filter(|(position, _)| *position + 1 < self.steps.len())
+            .map(|(position, _)| (position, self.steps[position].id.as_str()))
     }
 
     pub fn compile(
@@ -448,6 +468,15 @@ impl ExecutionPlan {
         ports: &mut impl ExecutionPorts,
         options: ExecuteOptions<'_>,
     ) -> Result<Report, ExecutionError> {
+        self.execute_file(ports, options, false)
+    }
+
+    pub(crate) fn execute_file(
+        &self,
+        ports: &mut impl ExecutionPorts,
+        options: ExecuteOptions<'_>,
+        merge_reject: bool,
+    ) -> Result<Report, ExecutionError> {
         let ExecuteOptions {
             scratch,
             budget,
@@ -471,12 +500,13 @@ impl ExecutionPlan {
             }
         } else {
             let mut previous: Option<std::path::PathBuf> = None;
-            for (position, step) in self.steps.iter().enumerate() {
-                let mut checkpoint = if self.writes_checkpoint(position) {
+            for (position, steps) in self.stages(merge_reject) {
+                let last = &self.steps[position];
+                let mut checkpoint = if position + 1 < self.steps.len() {
                     Some(StageCheckpoint::create(
                         scratch,
                         position,
-                        step.output_schema.fields(),
+                        last.output_schema.fields(),
                     )?)
                 } else {
                     None
@@ -486,8 +516,8 @@ impl ExecutionPlan {
                     .map(CheckpointReader::open)
                     .transpose()
                     .map_err(component)?;
-                if step.plugin.requires_complete_table() {
-                    let maximum = step
+                if last.plugin.requires_complete_table() {
+                    let maximum = last
                         .plugin
                         .complete_table_limit(max_complete_table_bytes)
                         .ok_or(ExecutionError::Configuration(
@@ -529,7 +559,7 @@ impl ExecutionPlan {
                         (table.clone(), PrimitiveArray::from_vec(indices))
                     };
                     let (batch, index) =
-                        step.execute(batch, index, ports, &options, &mut report)?;
+                        last.execute(batch, index, ports, &options, &mut report)?;
                     if estimated_bytes_size(&batch) > maximum {
                         return Err(ExecutionError::Resource(
                             "complete-table output exceeds the byte budget",
@@ -538,11 +568,14 @@ impl ExecutionPlan {
                     write_step(ports, checkpoint.as_mut(), batch, index)?;
                     account_scratch(budget, previous.as_ref(), checkpoint.as_ref())?;
                 } else {
-                    while let Some((batch, index)) =
+                    while let Some((mut batch, mut index)) =
                         self.step_input(reader.as_mut(), ports, &options, &mut report)?
                     {
-                        let (batch, index) =
-                            step.execute(batch, index, ports, &options, &mut report)?;
+                        for step in steps {
+                            options.budget.deadline().map_err(component)?;
+                            (batch, index) =
+                                step.execute(batch, index, ports, &options, &mut report)?;
+                        }
                         write_step(ports, checkpoint.as_mut(), batch, index)?;
                         account_scratch(budget, previous.as_ref(), checkpoint.as_ref())?;
                     }
