@@ -76,7 +76,7 @@ impl fmt::Display for NativePluginError {
             Self::UnknownPlugin => formatter.write_str("plugin is absent from the native registry"),
             Self::ParametersNotEmpty => formatter.write_str("plugin does not accept parameters"),
             Self::InvalidParameters | Self::InvalidParameterPath(_) => {
-                formatter.write_str("invalid plugin parameters")
+                formatter.write_str("params: invalid plugin parameters")
             }
             Self::InvalidParameter {
                 name: Some(name),
@@ -496,11 +496,7 @@ impl NativePlugins {
                 if let Some(expected) = dtype
                     && field.dtype() != expected
                 {
-                    return Err(NativePluginError::InputDtype(format!(
-                        "input column '{name}' requires {}, got {}",
-                        crate::dtypes::dtype_name(expected),
-                        crate::dtypes::dtype_name(field.dtype())
-                    )));
+                    return Err(input_dtype(field, &crate::dtypes::dtype_name(expected)));
                 }
                 Ok((index, field.clone()))
             })
@@ -772,6 +768,14 @@ fn invalid_parameter(name: Option<&'static str>, reason: impl fmt::Display) -> N
         name,
         detail: reason.to_string(),
     }
+}
+
+fn input_dtype(field: &Field, expected: &str) -> NativePluginError {
+    NativePluginError::InputDtype(format!(
+        "input column '{}' requires {expected}, got {}",
+        field.name,
+        crate::dtypes::dtype_name(field.dtype())
+    ))
 }
 
 fn register<P, K>(

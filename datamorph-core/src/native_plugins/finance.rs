@@ -68,13 +68,15 @@ struct HistoricalExchange {
 }
 
 impl HistoricalExchange {
-    fn new(params: FxParams, dtype: &ArrowDataType) -> Result<Self, NativePluginError> {
+    fn new(params: FxParams, field: &Field) -> Result<Self, NativePluginError> {
+        let dtype = field.dtype();
         let ArrowDataType::Decimal(precision, scale) = dtype else {
-            return Err(execution("input requires Decimal"));
+            return Err(input_dtype(field, "Decimal"));
         };
         if money::decimal_scale(dtype).is_none() {
-            return Err(execution(
-                "input requires a supported Decimal precision and scale",
+            return Err(input_dtype(
+                field,
+                "Decimal with supported precision and scale",
             ));
         }
         let snapshot = params.rates;
@@ -83,11 +85,14 @@ impl HistoricalExchange {
             .any(|value| value.trim().is_empty())
             || snapshot.entries.len() > 16_384
         {
-            return Err(NativePluginError::InvalidParameters);
+            return Err(invalid_parameter(
+                Some("rates"),
+                "invalid historical rate snapshot",
+            ));
         }
         let currencies = params.currencies.exponents()?;
         let exponent = MinorUnitExponent::from_snapshot(&params.target_currency, &currencies)
-            .map_err(execution)?
+            .map_err(|error| invalid_parameter(Some("target_currency"), error))?
             .value();
         let input_limit = 10_i128.pow(*precision as u32) - 1;
         let mut keys = HashSet::new();
@@ -95,27 +100,33 @@ impl HistoricalExchange {
         for entry in &snapshot.entries {
             let source = entry.source_currency.as_str();
             let target = entry.target_currency.as_str();
-            let day = temporal::parse_date(&entry.rate_date).map_err(execution)?;
-            let day = i32::try_from(day).map_err(execution)?;
+            let day = temporal::parse_date(&entry.rate_date)
+                .map_err(|error| invalid_parameter(Some("rates"), error))?;
+            let day =
+                i32::try_from(day).map_err(|error| invalid_parameter(Some("rates"), error))?;
             if !keys.insert((source, target, day)) {
-                return Err(execution(
+                return Err(invalid_parameter(
+                    Some("rates"),
                     "the rate snapshot contains duplicate currency pair and date keys",
                 ));
             }
-            MinorUnitExponent::from_snapshot(source, &currencies).map_err(execution)?;
-            MinorUnitExponent::from_snapshot(target, &currencies).map_err(execution)?;
+            MinorUnitExponent::from_snapshot(source, &currencies)
+                .map_err(|error| invalid_parameter(Some("rates"), error))?;
+            MinorUnitExponent::from_snapshot(target, &currencies)
+                .map_err(|error| invalid_parameter(Some("rates"), error))?;
             let rate = fx::RateQuote {
                 source,
                 target,
                 rate: &entry.rate,
             }
             .fixed_point()
-            .map_err(execution)?;
+            .map_err(|error| invalid_parameter(Some("rates"), error))?;
             if target != params.target_currency {
                 continue;
             }
             if rate.coefficient > i128::MAX / input_limit {
-                return Err(execution(
+                return Err(invalid_parameter(
+                    Some("rates"),
                     "input Decimal precision and rate coefficient exceed the exact Int128 range",
                 ));
             }
@@ -283,7 +294,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         |params: CurrencyParams, fields| {
             let dtype = fields[0].1.dtype().clone();
             let scale =
-                money::decimal_scale(&dtype).ok_or_else(|| execution("input requires Decimal"))?;
+                money::decimal_scale(&dtype).ok_or_else(|| input_dtype(&fields[0].1, "Decimal"))?;
             let divisors: [i128; 5] =
                 std::array::from_fn(|exponent| 10_i128.pow(scale.saturating_sub(exponent) as u32));
             let currencies = params.currencies.exponents()?;
@@ -335,7 +346,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         ],
         super::IssueMode::Declared,
         |params: FxParams, fields| {
-            let exchange = HistoricalExchange::new(params, fields[0].1.dtype())?;
+            let exchange = HistoricalExchange::new(params, &fields[0].1)?;
             Ok(move |inputs: &[Input<'_>]| exchange.apply(inputs))
         },
     );

@@ -4,7 +4,7 @@ use serde::Deserialize;
 
 use super::{
     ArrowDataType, BoundFields, Input, NativePluginError, NativeResult, Plugin, PluginRegistry,
-    VALUE, execution, register_with_schema,
+    VALUE, execution, input_dtype, invalid_parameter, register_with_schema,
 };
 use crate::{currency, exchange, minor_units, money, temporal};
 
@@ -30,7 +30,10 @@ impl CurrencySnapshot {
             || self.version.trim().is_empty()
             || !(1..=26_usize.pow(3)).contains(&self.entries.len())
         {
-            return Err(NativePluginError::InvalidParameters);
+            return Err(invalid_parameter(
+                Some("currencies"),
+                "invalid currency snapshot",
+            ));
         }
         let mut exponents = HashMap::with_capacity(self.entries.len());
         for entry in self.entries {
@@ -39,10 +42,16 @@ impl CurrencySnapshot {
                     .exponent
                     .is_some_and(|value| value > minor_units::MAX_CURRENCY_EXPONENT)
             {
-                return Err(NativePluginError::InvalidParameters);
+                return Err(invalid_parameter(
+                    Some("currencies"),
+                    "currency snapshot contains an invalid code or exponent",
+                ));
             }
             if exponents.insert(entry.code, entry.exponent).is_some() {
-                return Err(execution("the currency snapshot contains duplicate codes"));
+                return Err(invalid_parameter(
+                    Some("currencies"),
+                    "the currency snapshot contains duplicate codes",
+                ));
             }
         }
         Ok(exponents)
@@ -104,22 +113,29 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
                 &params.currency,
                 &params.currencies.exponents()?,
             )
-            .map_err(execution)?;
+            .map_err(|error| invalid_parameter(Some("currency"), error))?;
             let major_precision = match (params.direction, params.precision) {
                 (Direction::ToMinor, None) => {
                     if money::decimal_scale(field.dtype()).is_none() {
-                        return Err(NativePluginError::UnexpectedDtype(field.name.to_string()));
+                        return Err(input_dtype(field, "Decimal"));
                     }
                     None
                 }
                 (Direction::ToMajor, Some(precision)) => {
                     if field.dtype() != &ArrowDataType::Int64 {
-                        return Err(NativePluginError::UnexpectedDtype(field.name.to_string()));
+                        return Err(input_dtype(field, "Int64"));
                     }
-                    exponent.validate_precision(precision).map_err(execution)?;
+                    exponent
+                        .validate_precision(precision)
+                        .map_err(|error| invalid_parameter(Some("precision"), error))?;
                     Some(precision)
                 }
-                _ => return Err(NativePluginError::InvalidParameters),
+                _ => {
+                    return Err(invalid_parameter(
+                        Some("precision"),
+                        "precision is required when converting to major units and forbidden otherwise",
+                    ));
+                }
             };
             Ok(move |inputs: &[Input<'_>]| {
                 let input = &inputs[0];
@@ -153,11 +169,16 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         super::IssueMode::Declared,
         |params: ConvertParams, fields: &BoundFields| {
             if params.rates.source.trim().is_empty() || params.rates.version.trim().is_empty() {
-                return Err(NativePluginError::InvalidParameters);
+                return Err(invalid_parameter(
+                    Some("rates"),
+                    "rate snapshot requires a source and version",
+                ));
             }
-            temporal::parse_date(&params.rates.as_of).map_err(execution)?;
+            temporal::parse_date(&params.rates.as_of)
+                .map_err(|error| invalid_parameter(Some("rates"), error))?;
+            let field = &fields[0].1;
             let converter = exchange::Exchange::bind(
-                fields[0].1.dtype(),
+                field.dtype(),
                 &params.target_currency,
                 params.precision,
                 params.mode,
@@ -168,7 +189,18 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
                     rate: &rate.rate,
                 }),
             )
-            .map_err(execution)?;
+            .map_err(|error| {
+                use exchange::ExchangeError::*;
+                match error {
+                    InvalidInputDecimal => input_dtype(field, "Decimal"),
+                    InvalidSnapshot => invalid_parameter(Some("currencies"), error),
+                    InvalidTargetPrecision => invalid_parameter(Some("precision"), error),
+                    Currency(_) => invalid_parameter(None, error),
+                    InputChanged => execution(error),
+                    DuplicatePair | InvalidRate | NonPositiveRate | SameCurrencyRate
+                    | IntermediateRange => invalid_parameter(Some("rates"), error),
+                }
+            })?;
             Ok(move |inputs: &[Input<'_>]| {
                 let amount = &inputs[0];
                 let code = &inputs[1];

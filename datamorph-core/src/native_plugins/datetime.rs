@@ -6,7 +6,8 @@ use serde::Deserialize;
 
 use super::{
     Input, NativePluginError, NativeResult, Plugin, PluginRegistry, VALUE, VALUE_STRING,
-    checked_value, execution, plain_value, register as register_expression, register_with_schema,
+    checked_value, invalid_parameter, plain_value, register as register_expression,
+    register_with_schema,
 };
 use crate::datetime::{self, Ambiguous, DatetimeParser, Localized, Nonexistent};
 
@@ -37,7 +38,8 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         VALUE_STRING,
         super::IssueMode::Declared,
         |params: ParseParams| {
-            let parser = DatetimeParser::new(&params.format).map_err(execution)?;
+            let parser = DatetimeParser::new(&params.format)
+                .map_err(|error| invalid_parameter(Some("format"), error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let source = &inputs[0];
                 let input = source.array::<Utf8ViewArray>()?;
@@ -67,7 +69,8 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             let ArrowDataType::Timestamp(unit, Some(_)) = field.dtype() else {
                 return Err(NativePluginError::UnexpectedDtype(field.name.to_string()));
             };
-            let zone = datetime::zone(&params.timezone).map_err(execution)?;
+            let zone = datetime::zone(&params.timezone)
+                .map_err(|error| invalid_parameter(Some("timezone"), error))?;
             let dtype = ArrowDataType::Timestamp(*unit, Some(zone.name().into()));
             Ok(move |inputs: &[Input<'_>]| {
                 let source = inputs[0].array::<PrimitiveArray<i64>>()?;
@@ -86,7 +89,8 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             let ArrowDataType::Timestamp(unit, None) = *field.dtype() else {
                 return Err(NativePluginError::UnexpectedDtype(field.name.to_string()));
             };
-            let zone = datetime::zone(&params.timezone).map_err(execution)?;
+            let zone = datetime::zone(&params.timezone)
+                .map_err(|error| invalid_parameter(Some("timezone"), error))?;
             let dtype = ArrowDataType::Timestamp(unit, Some(zone.name().into()));
             Ok(move |inputs: &[Input<'_>]| {
                 let source = &inputs[0];

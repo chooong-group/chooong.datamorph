@@ -230,7 +230,10 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
                 CalendarConverter, ConversionError, INVALID_DATE, OUTSIDE_RANGE,
             };
             if params.source_calendar == params.target_calendar {
-                return Err(execution("source_calendar and target_calendar must differ"));
+                return Err(invalid_parameter(
+                    Some("target_calendar"),
+                    "source_calendar and target_calendar must differ",
+                ));
             }
             let converter = CalendarConverter::new(params.source_calendar).map_err(execution)?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -543,7 +546,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         |params: Fiscal| {
             let calendar =
                 date_arithmetic::FiscalCalendar::new(params.start_month, params.year_label)
-                    .map_err(execution)?;
+                    .map_err(|error| invalid_parameter(Some("start_month"), error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let input = &inputs[0];
                 let result = calendar.apply(input.array()?).map_err(execution)?;
@@ -582,12 +585,21 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
                 .holidays
                 .iter()
                 .map(|day| {
-                    let days = temporal::parse_date(day).map_err(execution)?;
-                    i32::try_from(days).map_err(execution)
+                    let days = temporal::parse_date(day)
+                        .map_err(|error| invalid_parameter(Some("holidays"), error))?;
+                    i32::try_from(days).map_err(|error| invalid_parameter(Some("holidays"), error))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let calendar = business_days::BusinessCalendar::new(&params.weekend, holidays)
-                .map_err(execution)?;
+                .map_err(|error| {
+                    use business_days::BusinessCalendarError;
+                    let parameter = match error {
+                        BusinessCalendarError::InvalidWeekend => "weekend",
+                        BusinessCalendarError::DuplicateHolidays
+                        | BusinessCalendarError::InvalidHoliday => "holidays",
+                    };
+                    invalid_parameter(Some(parameter), error)
+                })?;
             Ok(move |inputs: &[Input<'_>]| {
                 let result = calendar
                     .apply(inputs[0].array()?, inputs[1].array()?)
@@ -618,7 +630,8 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         VALUE_STRING,
         super::IssueMode::Declared,
         |params: DateFormat| {
-            let parser = date_text::DateParser::new(&params.format).map_err(execution)?;
+            let parser = date_text::DateParser::new(&params.format)
+                .map_err(|error| invalid_parameter(Some("format"), error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let input = &inputs[0];
                 let result = parser.apply(input.array()?);

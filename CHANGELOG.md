@@ -54,6 +54,9 @@
 
 ### Fixed
 
+- Report invalid currency snapshots, exchange rates and minor-unit settings
+  as well as invalid date formats and calendar settings with their configuration
+  context in the Rust-backed Python plan.
 - Keep Python batch opt-in checks for bundled plugins in the Rust-backed
   Python plan. Report source changes, incompatible input columns and path
   aliases through the existing Python errors.
