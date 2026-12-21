@@ -5,7 +5,7 @@ from __future__ import annotations
 import errno
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, WindowsPath
 from typing import TYPE_CHECKING, ClassVar
 
 import polars as pl
@@ -65,6 +65,19 @@ class _Failure(BaseModel):
     path: Path | None
     published_output: Path | None
     config_path: ConfigPath | None
+
+
+def _public_path(path: Path | None) -> Path | None:
+    if not isinstance(path, WindowsPath):
+        return path
+    extended = "\\\\?\\"
+    unc = extended + "UNC\\"
+    text = str(path)
+    if text.startswith(unc):
+        return Path("\\\\" + text[len(unc) :])
+    if text.startswith(extended) and len(path.drive) == len(extended) + 2:
+        return Path(text[len(extended) :])
+    return path
 
 
 _ERROR_TYPES: dict[str, type[DataMorphError]] = {
@@ -229,6 +242,8 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
     if not isinstance(payload, str):
         return ExecutionError("invalid native pipeline response")
     detail = _Failure.model_validate_json(payload)
+    path = _public_path(detail.path)
+    published_output = _public_path(detail.published_output)
     message = detail_message if isinstance(detail_message, str) else detail.message
     if (
         rejected is True
@@ -240,9 +255,9 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
             detail.code, detail.step_id, detail.plugin_id, detail.field, detail_message
         )
     elif detail.code == PartialPublicationError.code and (
-        detail.published_output is not None and detail.path is not None
+        published_output is not None and path is not None
     ):
-        failure = PartialPublicationError(detail.published_output, detail.path)
+        failure = PartialPublicationError(published_output, path)
         failure.__cause__ = exc.__cause__
     elif detail.code == PublicationDurabilityError.code and manifest is not None:
         failure = PublicationDurabilityError(manifest)
@@ -250,7 +265,7 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
         return failure
     elif detail.code in _IO_ERRORS:
         category, number = _IO_ERRORS[detail.code]
-        failure = category(number, detail.message, detail.path)
+        failure = category(number, detail.message, path)
     elif detail.code in SourceErrorCode:
         code = SourceErrorCode(detail.code)
         category_source = (
@@ -267,7 +282,7 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
     failure.field = detail.field
     if detail.operation is not None:
         failure.context = ErrorContext(
-            detail.operation, detail.path, detail.step_id, detail.plugin_id, detail.config_path
+            detail.operation, path, detail.step_id, detail.plugin_id, detail.config_path
         )
     return failure
 

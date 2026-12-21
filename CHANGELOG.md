@@ -59,6 +59,8 @@
 
 ### Fixed
 
+- Preserve conventional Windows paths in Python file errors and use the
+  approved Python UBL adapter when the system libxml2 is unavailable.
 - Preserve the operating-system error as the cause of a partial publication
   or a post-commit durability failure in the Rust-backed Python plan.
 - Report invalid currency snapshots, exchange rates and minor-unit settings

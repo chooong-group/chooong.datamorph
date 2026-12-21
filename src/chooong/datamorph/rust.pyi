@@ -300,6 +300,8 @@ class TextBatch(Protocol):
 
 class _NativePlanError(RuntimeError): ...
 
+def _native_ubl_available() -> bool: ...
+
 class _NativeFilePlan:
     def __init__(
         self,

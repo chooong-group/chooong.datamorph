@@ -114,7 +114,8 @@ from chooong.datamorph.core.schema import check_json_structure, check_parquet_ty
 from chooong.datamorph.plugins.columns.projection import ResolvedColumns
 from chooong.datamorph.plugins.records import Remove, ResolvedRecords
 from chooong.datamorph.registry import PluginRegistry
-from chooong.datamorph.rust import decode_validation_key, file_sha256
+from chooong.datamorph.rust import _native_ubl_available, decode_validation_key, file_sha256
+from chooong.datamorph_specialized.xml_order import XML_EXTRACT, XML_VALIDATE
 
 
 @cache
@@ -634,7 +635,15 @@ class Pipeline:
                 plugin = self.registry.registered_plugins.get(step.plugin)
                 if self._uses_bundled_plugin(step.plugin):
                     if isinstance(plugin, PythonBatchPlugin):
-                        self.resolve_plugin(step)
+                        resolved = self.resolve_plugin(step)
+                        if (
+                            (plugin is XML_VALIDATE or plugin is XML_EXTRACT)
+                            and not _native_ubl_available()
+                            and isinstance(resolved, ResolvedPythonBatch)
+                        ):
+                            host_steps[index] = NativeBatchStep(
+                                index, resolved, execution.python_batch_size, execution.budgets
+                            )
                     continue
                 if isinstance(plugin, (ExpressionPluginBase, PythonBatchPlugin)):
                     resolved = self.resolve_plugin(step)

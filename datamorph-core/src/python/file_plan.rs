@@ -308,6 +308,11 @@ fn check_signals() -> Result<(), RunBudgetError> {
     Python::attach(|py| py.check_signals()).map_err(|error| RunBudgetError::Host(Box::new(error)))
 }
 
+#[pyfunction]
+fn _native_ubl_available(py: Python<'_>) -> bool {
+    py.detach(|| crate::ubl::Library::load().is_ok())
+}
+
 #[pyclass(module = "chooong.datamorph.rust", frozen, name = "_NativeFilePlan")]
 struct PyNativeFilePlan(FilePlan);
 
@@ -374,6 +379,7 @@ impl PyNativeFilePlan {
 }
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(_native_ubl_available, module)?)?;
     module.add(
         "_NativePlanError",
         module.py().get_type::<_NativePlanError>(),

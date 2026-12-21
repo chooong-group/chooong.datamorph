@@ -28,6 +28,8 @@ Parquet inputs, text inputs in reject mode, and CSV and NDJSON conversions
 without plugin steps. These routes support bundled plugins and registered
 Python expressions and batches. Registry replacements run the registered
 implementation. Text inputs with plugin steps in abort mode use Polars.
+If the operating system does not provide libxml2, admitted UBL steps
+use the Python UBL adapter within the Rust file executor.
 
 ## Native file execution
 
