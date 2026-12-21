@@ -1424,7 +1424,10 @@ def test_ndjson_structure_budget_applies_before_ignoring_unknown_fields(
     assert not output.exists()
 
 
-def test_plugin_parameter_budget_counts_root_and_parameter_values(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_plugin_parameter_budget_counts_root_and_parameter_values(
+    tmp_path: Path, native: bool
+) -> None:
     source, output = tmp_path / "input", tmp_path / "output"
     source.write_text('{"value":"7"}\n', encoding="utf-8")
     raw: dict[str, object] = {
@@ -1438,12 +1441,14 @@ def test_plugin_parameter_budget_counts_root_and_parameter_values(tmp_path: Path
         "steps": [CAST],
         "execution": {"budgets": {"max_parameter_items": 2}},
     }
+    pipeline = Pipeline(PipelineConfig.model_validate(raw))
     with pytest.raises(ResourceLimitError, match="plugin parameters exceed"):
-        Pipeline(PipelineConfig.model_validate(raw)).compile()
+        pipeline.compile_native() if native else pipeline.compile()
     assert not output.exists()
 
     raw["execution"] = {"budgets": {"max_parameter_items": 3, "max_json_depth": 10**30}}
-    Pipeline(PipelineConfig.model_validate(raw)).compile().run()
+    pipeline = Pipeline(PipelineConfig.model_validate(raw))
+    (pipeline.compile_native() if native else pipeline.compile()).run()
     assert read_json(output) == [{"value": 7}]
 
 

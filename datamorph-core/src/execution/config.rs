@@ -186,11 +186,25 @@ struct Budgets {
     max_batch_rows: Option<usize>,
     max_batch_bytes: Option<usize>,
     max_record_bytes: Option<usize>,
+    #[serde(default, deserialize_with = "addressable_limit")]
     max_json_depth: Option<usize>,
     max_json_nodes: Option<usize>,
     max_scratch_bytes: Option<u128>,
     max_output_bytes: Option<u128>,
     max_errors: Option<u128>,
+}
+
+fn addressable_limit<'de, D: Deserializer<'de>>(value: D) -> Result<Option<usize>, D::Error> {
+    Option::<serde_json::Number>::deserialize(value)?
+        .map(|number| {
+            let digits = number.as_str();
+            if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(serde::de::Error::custom("expected a nonnegative integer"));
+            }
+            // A depth beyond the address space cannot constrain an in-memory JSON value.
+            Ok(digits.parse().unwrap_or(usize::MAX))
+        })
+        .transpose()
 }
 
 #[derive(Deserialize)]
