@@ -1399,7 +1399,10 @@ def test_reject_budgets_leave_data_and_diagnostics_in_place(
     assert set(tmp_path.iterdir()) == {source, output, error}
 
 
-def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("native", "scratch_limit"), [(False, 4096), (True, 1)])
+def test_text_reject_streams_result_with_small_scratch_budget(
+    tmp_path: Path, native: bool, scratch_limit: int
+) -> None:
     source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
     payloads = [hashlib.shake_256(str(i).encode()).hexdigest(256) for i in range(128)]
     with source.open("w", encoding="utf-8") as file:
@@ -1415,15 +1418,20 @@ def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) ->
             },
             "sink": {"format": "ndjson", "path": output},
             "steps": [],
-            "execution": {"budgets": {"max_scratch_bytes": 4096, "max_batch_rows": 32}},
+            "execution": {"budgets": {"max_scratch_bytes": scratch_limit, "max_batch_rows": 32}},
             "error_handling": {
                 "action": "reject_row",
                 "sink": {"format": "ndjson", "path": error},
             },
         }
     )
-    assert Pipeline(config).compile().run() == ExecutionReport(
-        128, 127, 1, 1, {"SOURCE_VALUE_INVALID": 1}, output, error
+    pipeline = Pipeline(config)
+    report = (pipeline.compile_native() if native else pipeline.compile()).run()
+    assert report.output_file.samefile(output)
+    assert report.error_file is not None
+    assert report.error_file.samefile(error)
+    assert report == ExecutionReport(
+        128, 127, 1, 1, {"SOURCE_VALUE_INVALID": 1}, report.output_file, report.error_file
     )
     assert read_json(output) == [
         {"id": i, "value": payload} for i, payload in enumerate(payloads) if i != 64

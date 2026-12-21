@@ -243,8 +243,11 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
         detail.published_output is not None and detail.path is not None
     ):
         failure = PartialPublicationError(detail.published_output, detail.path)
+        failure.__cause__ = exc.__cause__
     elif detail.code == PublicationDurabilityError.code and manifest is not None:
-        return PublicationDurabilityError(manifest)
+        failure = PublicationDurabilityError(manifest)
+        failure.__cause__ = exc.__cause__
+        return failure
     elif detail.code in _IO_ERRORS:
         category, number = _IO_ERRORS[detail.code]
         failure = category(number, detail.message, detail.path)

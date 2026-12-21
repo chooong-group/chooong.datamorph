@@ -1,12 +1,21 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 
 use polars_arrow::{
     array::{Array, BooleanArray, StructArray},
     datatypes::ArrowDataType,
 };
-use pyo3::{create_exception, exceptions::PyRuntimeError, prelude::*, types::PyCapsule};
+use pyo3::{
+    create_exception,
+    exceptions::{PyFileExistsError, PyRuntimeError},
+    prelude::*,
+    types::{PyCapsule, PyModule},
+};
 
-use super::{TextBatch, arrow_reader, arrow_struct, csv_encoding_error};
+use super::{TextBatch, arrow_reader, arrow_struct, csv_encoding_error, source_io_error};
 use crate::{
     cli_failure::{Exit, Failure, Operation},
     csv::CsvError,
@@ -73,6 +82,13 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
         ExecutionError::Component(component) => component_detail(component.as_ref(), phase),
         _ => None,
     };
+    let cause = match &error {
+        ExecutionError::PartialPublication { cause, path, .. } => {
+            publication_cause(py, cause, Some(path))
+        }
+        ExecutionError::PublicationDurability(cause) => publication_cause(py, cause, None),
+        _ => None,
+    };
     let failure = Failure::execution(error, phase, exit);
     match serde_json::to_string(&failure) {
         Ok(detail) => {
@@ -81,10 +97,43 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
             } else {
                 detail_message
             };
-            _NativePlanError::new_err((detail, detail_message, failure.exit == Exit::Rejected))
+            let error =
+                _NativePlanError::new_err((detail, detail_message, failure.exit == Exit::Rejected));
+            if cause.is_some() {
+                error.set_cause(py, cause);
+            }
+            error
         }
         Err(_) => PyRuntimeError::new_err("could not encode the native pipeline error"),
     }
+}
+
+fn publication_cause(py: Python<'_>, cause: &ExecutionError, path: Option<&Path>) -> Option<PyErr> {
+    let io_error = match cause {
+        ExecutionError::Io(error) => error,
+        ExecutionError::Component(error) => {
+            if let Some(io_error) = error.downcast_ref::<io::Error>() {
+                io_error
+            } else {
+                error.source()?.downcast_ref::<io::Error>()?
+            }
+        }
+        _ => return None,
+    };
+    if let Some(code) = io_error.raw_os_error() {
+        return Some(source_io_error(io::Error::from_raw_os_error(code), path));
+    }
+    if io_error.kind() == io::ErrorKind::AlreadyExists {
+        let errno = PyModule::import(py, "errno").and_then(|module| module.getattr("EEXIST"));
+        if let Ok(errno) = errno {
+            return Some(PyFileExistsError::new_err((
+                errno.unbind(),
+                "publication destination changed",
+                path.map(Path::to_owned),
+            )));
+        }
+    }
+    Some(io::Error::from(io_error.kind()).into())
 }
 
 fn component_detail(error: &(dyn std::error::Error + 'static), phase: Operation) -> Option<String> {

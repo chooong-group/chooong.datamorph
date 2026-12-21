@@ -3,7 +3,7 @@ import json
 import os
 import sys
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from multiprocessing import get_context
@@ -29,6 +29,9 @@ from chooong.datamorph.adapters.publication import publication_lock
 from chooong.datamorph.adapters.resources import RunBudget
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
+    BatchInput,
+    BatchIssue,
+    BatchResult,
     ExpressionPlugin,
     ExpressionResult,
     IssueRule,
@@ -37,6 +40,8 @@ from chooong.datamorph.plugins import (
     PluginKind,
     PluginManifest,
     PluginRegistry,
+    PythonBatchPlugin,
+    Step,
     StepValidationError,
 )
 from chooong.datamorph.rust import commit_staged_file
@@ -457,6 +462,96 @@ def test_second_publication_race_keeps_both_actual_artifacts(
     assert set(tmp_path.iterdir()) == {source, output, error}
 
 
+def pipeline_with_publication_interference(
+    source: Path,
+    output: Path,
+    error: Path,
+    interfere: Callable[[], None],
+    *,
+    overwrite: bool = False,
+) -> Pipeline:
+    def apply(batch: BatchInput, params: Params) -> BatchResult:
+        interfere()
+        ids = batch.frame["value"]
+        return BatchResult(batch.row_ids, ids, (ids == 1,))
+
+    plugin = PythonBatchPlugin(
+        PluginManifest(
+            name="test.publication",
+            api_version=PLUGIN_API_VERSION,
+            kind=PluginKind.EXPRESSION,
+            backend=PluginBackend.PYTHON_BATCH,
+            params_model=Params,
+            input_roles=("value",),
+            streamable=True,
+            deterministic=True,
+            row_preserving=True,
+            emits_issues=True,
+        ),
+        pl.Int64(),
+        apply,
+        (BatchIssue("TEST_REJECT", "Test issue"),),
+    )
+    settings = build_pipeline(source, output, error, overwrite=overwrite).config.model_dump()
+    settings["steps"] = (
+        Step(id="check", plugin=plugin.manifest.name, inputs={"value": "id"}, output="id"),
+    )
+    settings["execution"] = {"allow_python_batch": True}
+    return Pipeline(PipelineConfig.model_validate(settings), PluginRegistry([plugin]))
+
+
+def test_native_partial_publication_keeps_result_and_conflicting_diagnostics(
+    tmp_path: Path,
+) -> None:
+    source, output, error = (
+        tmp_path / name for name in ("in.parquet", "out.parquet", "err.ndjson")
+    )
+    input(source, [0, 1])
+
+    def create_competing_diagnostics() -> None:
+        with error.open("xb") as file:
+            file.write(b"racing writer")
+
+    plan = pipeline_with_publication_interference(
+        source, output, error, create_competing_diagnostics
+    ).compile_native()
+    with pytest.raises(PartialPublicationError) as exc:
+        plan.run()
+    assert exc.value.output_file.samefile(output)
+    assert exc.value.error_file.samefile(error)
+    assert isinstance(exc.value.__cause__, FileExistsError)
+    assert exc.value.__cause__.errno == errno.EEXIST
+    assert pl.read_parquet(output)["id"].to_list() == [0]
+    assert error.read_bytes() == b"racing writer"
+    assert set(tmp_path.iterdir()) == {source, output, error}
+
+
+def test_native_concurrent_overwrites_publish_only_one_result(tmp_path: Path) -> None:
+    source, output, error = (
+        tmp_path / name for name in ("in.parquet", "out.parquet", "err.ndjson")
+    )
+    input(source, [0, 1])
+    output.write_bytes(b"existing output")
+    error.write_bytes(b"existing error")
+    ready = Barrier(2)
+
+    def wait_for_peer() -> None:
+        ready.wait(timeout=10)
+
+    plan = pipeline_with_publication_interference(
+        source, output, error, wait_for_peer, overwrite=True
+    ).compile_native()
+
+    with ThreadPoolExecutor(2) as pool:
+        results = [pool.submit(plan.run) for _ in range(2)]
+        failures = [future.exception() for future in results]
+    assert sum(failure is None for failure in failures) == 1
+    assert any(isinstance(failure, FileExistsError) for failure in failures)
+    assert pl.read_parquet(output)["id"].to_list() == [0]
+    assert keys(read_events(error)) == Counter([(1, "check", "TEST_REJECT")])
+    assert set(tmp_path.iterdir()) == {source, output, error}
+
+
 def test_concurrent_overwrites_do_not_replace_another_runs_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -500,17 +595,32 @@ def test_reject_checks_lineage_at_compile(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("with_errors", [False, True])
+@pytest.mark.parametrize("native", [False, True])
 def test_explain_reject_reports_checkpoint_io_without_execution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_errors: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_errors: bool, native: bool
 ) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "out.parquet"
     error = tmp_path / "errors.ndjson" if with_errors else None
     input(source, [0, 1, 2, 3, 4])
-    plan = build_pipeline(source, output, error).compile()
+    pipeline = build_pipeline(source, output, error)
+    plan = pipeline.compile_native() if native else pipeline.compile()
     execute = Mock(side_effect=AssertionError("explain must not execute a Polars query"))
     for method in ("collect", "sink_parquet", "sink_ndjson"):
         monkeypatch.setattr(pl.LazyFrame, method, execute)
     explanation = plan.explain()
+    if native:
+        assert "Planned logical I/O" in explanation
+        assert "After step 'A', write Parquet checkpoint native-step-0.parquet" in explanation
+        assert "Read native-step-0.parquet for the next step" in explanation
+        assert "native-step-1.parquet" not in explanation
+        assert any(
+            line.startswith("Parquet sink: ") and output.name in line
+            for line in explanation.splitlines()
+        )
+        assert ("NDJSON diagnostics: " in explanation) is with_errors
+        execute.assert_not_called()
+        assert set(tmp_path.iterdir()) == {source}
+        return
     assert f"Parquet scan: {source}" in explanation
     assert "Planned logical I/O" in explanation
     assert f"Write Parquet result sink {output}" in explanation

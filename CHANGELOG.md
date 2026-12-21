@@ -54,6 +54,8 @@
 
 ### Fixed
 
+- Preserve the operating-system error as the cause of a partial publication
+  or a post-commit durability failure in the Rust-backed Python plan.
 - Report invalid currency snapshots, exchange rates and minor-unit settings
   as well as invalid date formats and calendar settings with their configuration
   context in the Rust-backed Python plan.

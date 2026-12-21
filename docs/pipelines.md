@@ -850,6 +850,10 @@ Set limits under `execution.budgets`. Omit a setting to use the normal engine de
 | `max_json_depth`, `max_json_nodes` | Limit the nesting and object/array contents of each JSON record or CSV JSON cell. |
 | `max_scratch_bytes`, `max_output_bytes`, `max_errors` | Check staged checkpoints and fragments, combined result and diagnostic bytes, and counted diagnostic events. A private disk quota on the staging volumes is needed for a hard disk-usage cap during writes. |
 
+The Rust file plan writes diagnostics directly to their staged output file.
+Those bytes count toward `max_output_bytes`. The scratch limit applies when
+the plan writes intermediate tables or diagnostic fragments.
+
 Exact deduplication retains state across records. Inspect `registry.manifest(plugin_id).streamable`
 when selecting plugins. For deduplication, bound input rows or run the pipeline under a hard
 memory cap. Installed plug-in manifests declare streaming behavior and trusted callbacks must
