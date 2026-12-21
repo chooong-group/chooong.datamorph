@@ -5,16 +5,14 @@ use std::{
     str::FromStr,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::{
     Diagnostics, ExecutionError, FilePipeline, FileSource, FileTarget, OutputFormat, SourceChecks,
     Step, component,
 };
 use crate::{
-    config::{
-        CsvDialect, PIPELINE_SCHEMA_VERSION, TextSchema, first_duplicate, validate_local_path,
-    },
+    config::{CsvDialect, PIPELINE_SCHEMA_VERSION, TextSchema, validate_local_path},
     config_file::MAX_CONFIG_BYTES,
     csv::CsvEncoding,
     csv_output::CsvOutputFormat,
@@ -93,12 +91,19 @@ struct Source {
     min_rows: u64,
     max_rows: Option<u64>,
     sha256: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     schema: Option<Vec<TextColumn>>,
+    #[serde(default, deserialize_with = "present")]
     delimiter: Option<char>,
+    #[serde(default, deserialize_with = "present")]
     null_marker: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     encoding: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     nested: Option<Nested>,
+    #[serde(default, deserialize_with = "present")]
     unknown_fields: Option<Unknown>,
+    #[serde(default, deserialize_with = "present")]
     missing_fields: Option<Missing>,
 }
 
@@ -109,12 +114,19 @@ struct Sink {
     path: String,
     #[serde(default)]
     overwrite: bool,
+    #[serde(default, deserialize_with = "present")]
     delimiter: Option<char>,
+    #[serde(default, deserialize_with = "present")]
     null_marker: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     encoding: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     nested: Option<Nested>,
+    #[serde(default, deserialize_with = "present")]
     bom: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
     spreadsheet_safe: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
     wide_integers: Option<Wide>,
 }
 
@@ -130,7 +142,8 @@ struct ErrorSink {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Errors {
-    action: Option<String>,
+    #[serde(default, deserialize_with = "parse_option_value")]
+    action: ErrorAction,
     #[serde(default)]
     include_raw_value: bool,
     sink: Option<ErrorSink>,
@@ -142,7 +155,8 @@ struct Errors {
 #[serde(deny_unknown_fields)]
 struct Rule {
     field: String,
-    action: String,
+    #[serde(deserialize_with = "parse_option_value")]
+    action: DiagnosticAction,
     domain: Option<String>,
 }
 
@@ -151,6 +165,7 @@ struct Rule {
 struct Execution {
     #[serde(default)]
     allow_python_batch: bool,
+    #[serde(default, deserialize_with = "present")]
     python_batch_size: Option<usize>,
     #[serde(default)]
     budgets: Budgets,
@@ -185,6 +200,24 @@ struct Publication {
     overwrite: bool,
 }
 
+// These options may be omitted, but an explicitly supplied value must have its declared type.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    value: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(value).map(Some)
+}
+
+fn parse_option_value<'de, D, T>(value: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    String::deserialize(value)?
+        .parse()
+        .map_err(serde::de::Error::custom)
+}
+
 impl FilePipeline {
     /// Load a version 1 pipeline without the Python runtime.
     pub fn from_json(
@@ -205,13 +238,17 @@ impl FilePipeline {
             ));
         }
         let runtime = config.execution;
-        if runtime.allow_python_batch
-            || runtime
-                .python_batch_size
-                .is_some_and(|size| !(1..=65_536).contains(&size))
-        {
+        if runtime.allow_python_batch {
             return Err(ExecutionError::Configuration(
                 "native execution does not load Python batch plugins",
+            ));
+        }
+        if runtime
+            .python_batch_size
+            .is_some_and(|size| !(1..=65_536).contains(&size))
+        {
+            return Err(ExecutionError::Configuration(
+                "python_batch_size must be between 1 and 65536",
             ));
         }
         let limits = runtime.budgets;
@@ -260,38 +297,29 @@ impl FilePipeline {
                 ExecutionError::Resource("plugin parameters exceed the configured structure budget")
             })?;
         }
-        let action = config
-            .error_handling
-            .action
-            .as_deref()
-            .map(ErrorAction::from_str)
-            .transpose()
-            .map_err(component)?
-            .unwrap_or(ErrorAction::Abort);
+        let action = config.error_handling.action;
+        action
+            .validate_diagnostics(
+                config.error_handling.include_raw_value,
+                config.error_handling.sink.is_some(),
+                config
+                    .error_handling
+                    .raw_value_rules
+                    .iter()
+                    .map(|rule| rule.field.as_str()),
+            )
+            .map_err(component)?;
         let mut diagnostics = Diagnostics {
             include_raw_value: config.error_handling.include_raw_value,
             ..Diagnostics::default()
         };
-        if first_duplicate(
-            config
-                .error_handling
-                .raw_value_rules
-                .iter()
-                .map(|rule| rule.field.as_str()),
-        )
-        .is_some()
-        {
-            return Err(ExecutionError::Configuration(
-                "diagnostic value policies must have distinct fields",
-            ));
-        }
         for rule in config.error_handling.raw_value_rules {
             if rule.field.is_empty() || rule.field.contains('\0') {
                 return Err(ExecutionError::Configuration(
                     "invalid diagnostic field name",
                 ));
             }
-            let action = DiagnosticAction::from_str(&rule.action).map_err(component)?;
+            let action = rule.action;
             action
                 .validate_domain(rule.domain.as_deref())
                 .map_err(component)?;

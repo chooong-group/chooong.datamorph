@@ -139,6 +139,7 @@ impl<'a> StringColumn<'a> {
     }
 }
 
+#[derive(Clone)]
 pub struct CsvOutputFormat {
     pub dialect: CsvDialect,
     pub encoding: CsvEncoding,

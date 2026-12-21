@@ -7,6 +7,8 @@
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,
   checkpointed processing, diagnostic sinks and POSIX generation recovery.
+- Check the native output schema with `datamorph-native validate` and inspect
+  the plan with `datamorph-native explain` before running a pipeline.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL

@@ -143,3 +143,98 @@ fn native_generation_keeps_source_identity_masks_raw_values_and_detects_tamperin
             .success()
     );
 }
+
+#[test]
+fn validate_binds_the_run_schema_without_staging_and_rejects_invalid_file_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    fs::write(folder.join("input.ndjson"), "{\"amount\":\"4\"}\n").unwrap();
+    let mut config = json!({
+        "schema_version": 1,
+        "source": {"format": "ndjson", "path": "input.ndjson",
+            "schema": [{"name": "amount", "dtype": "String"}]},
+        "steps": [
+            {"id": "cast", "plugin": "core.cast", "inputs": {"value": "amount"}, "output": "result",
+                "params": {"dtype": "Int64"}}
+        ],
+        "sink": {"format": "csv", "path": "output.csv"}
+    });
+    let config_file = folder.join("pipeline.json");
+    fs::write(&config_file, config.to_string()).unwrap();
+    let valid = invoke(folder, &["validate", "pipeline.json"]);
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&valid.stdout).unwrap(),
+        json!({"valid": true, "output_schema": {"amount": "String", "result": "Int64"}})
+    );
+    let explained = invoke(folder, &["explain", "pipeline.json"]);
+    assert!(explained.status.success());
+    let explanation: Value = serde_json::from_slice(&explained.stdout).unwrap();
+    let description = explanation["plan"].as_str().unwrap();
+    assert!(description.contains("cast: core.cast -> result"));
+    assert!(description.contains("CSV sink:"));
+    let version = invoke(folder, &["version"]);
+    assert!(version.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&version.stdout).unwrap(),
+        json!({"version": env!("CARGO_PKG_VERSION")})
+    );
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+
+    let result = invoke(folder, &["run", "pipeline.json"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        fs::read(folder.join("output.csv")).unwrap(),
+        b"\"amount\",\"result\"\r\n\"4\",\"4\"\r\n"
+    );
+
+    config["source"]["delimiter"] = Value::Null;
+    fs::write(&config_file, config.to_string()).unwrap();
+    assert!(
+        !invoke(folder, &["validate", "pipeline.json"])
+            .status
+            .success()
+    );
+    config["source"]
+        .as_object_mut()
+        .unwrap()
+        .remove("delimiter");
+    config["sink"]["bom"] = json!(true);
+    config["sink"]["encoding"] = json!("windows-1252");
+    fs::write(&config_file, config.to_string()).unwrap();
+    let invalid = invoke(folder, &["validate", "pipeline.json"]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("BOM"));
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 3);
+}
+
+#[test]
+fn compiled_file_plan_rejects_a_source_changed_after_binding() {
+    use rust::{execution::FilePipeline, native_plugins::NativePlugins};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.ndjson");
+    fs::write(&path, "{\"value\":1}\n").unwrap();
+    let pipeline = FilePipeline::from_json(
+        br#"{
+            "schema_version": 1,
+            "source": {"format": "ndjson", "path": "input.ndjson", "schema": [{"name": "value", "dtype": "Int64"}]},
+            "steps": [],
+            "sink": {"format": "ndjson", "path": "output.ndjson"}
+        }"#,
+        dir.path(),
+        None,
+    ).unwrap();
+    let plan = pipeline.compile(&NativePlugins::default()).unwrap();
+    fs::write(&path, "{\"value\":123456}\n").unwrap();
+    let error = plan.run().unwrap_err();
+    assert!(error.to_string().contains("source changed after planning"));
+    assert!(!dir.path().join("output.ndjson").exists());
+}

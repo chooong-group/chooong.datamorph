@@ -95,9 +95,53 @@ pub struct FilePipeline {
     pub max_complete_table_bytes: Option<usize>,
 }
 
+/// A bound file pipeline. Compiling opens the source for reading and creates no staging files.
+pub struct FilePlan {
+    source: PathBuf,
+    source_metadata: fs::Metadata,
+    source_identity: Option<FileIdentity>,
+    reader: Reader,
+    execution: ExecutionPlan,
+    sink: FileTarget,
+    errors: Option<FileTarget>,
+    publication: Option<GenerationTarget>,
+    scratch_directory: Option<PathBuf>,
+    diagnostics: Diagnostics,
+    action: ErrorAction,
+    limits: RunLimits,
+    checks: SourceChecks,
+    batch_rows: usize,
+    batch_bytes: usize,
+    record_bytes: Option<usize>,
+    max_complete_table_bytes: Option<usize>,
+    maximum: usize,
+}
+
 enum Reader {
     Parquet(CheckpointReader, Option<StructArray>),
-    Text(TextSource<BufReader<File>>, &'static str),
+    Text(TextSource<BufReader<File>>, TextFormat),
+}
+
+#[derive(Clone, Copy)]
+enum TextFormat {
+    Csv,
+    Ndjson,
+}
+
+impl TextFormat {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Csv => "CSV",
+            Self::Ndjson => "NDJSON",
+        }
+    }
+
+    fn source_id(self) -> &'static str {
+        match self {
+            Self::Csv => "source.csv",
+            Self::Ndjson => "source.ndjson",
+        }
+    }
 }
 
 impl Reader {
@@ -125,7 +169,7 @@ impl Reader {
                     SourcePosition::default(),
                 )
                 .map_err(component)?,
-                "source.csv",
+                TextFormat::Csv,
             ),
             FileSource::Ndjson { schema, options } => (
                 TextSource::ndjson(
@@ -137,7 +181,7 @@ impl Reader {
                     SourcePosition::default(),
                 )
                 .map_err(component)?,
-                "source.ndjson",
+                TextFormat::Ndjson,
             ),
         };
         let fields = text.empty_batch();
@@ -218,6 +262,51 @@ impl Reader {
     }
 }
 
+impl OutputFormat {
+    fn csv_columns(fields: &[Field], nested: bool) -> Result<Vec<CsvOutputColumn>, ExecutionError> {
+        if !nested && fields.iter().any(|field| is_nested(field.dtype())) {
+            return Err(ExecutionError::Configuration(
+                "CSV output contains nested values; set sink.nested to json",
+            ));
+        }
+        Ok(fields
+            .iter()
+            .map(|field| CsvOutputColumn {
+                name: field.name.to_string(),
+                is_string: matches!(
+                    field.dtype(),
+                    ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Utf8View
+                ),
+            })
+            .collect())
+    }
+
+    fn parquet_projection(&self, fields: &[Field]) -> Result<Vec<Field>, ExecutionError> {
+        let projected = fields.iter().map(parquet_field).collect::<Vec<_>>();
+        if fields != projected && matches!(self, Self::Parquet) {
+            return Err(ExecutionError::Configuration(
+                "Parquet output contains a 128-bit integer; narrow it with core.cast or set sink.wide_integers to string",
+            ));
+        }
+        Ok(projected)
+    }
+
+    fn validate(&self, fields: &[Field], limit: usize) -> Result<(), ExecutionError> {
+        match self {
+            Self::Csv(options, nested) => {
+                let columns = Self::csv_columns(fields, *nested)?;
+                CsvWriter::new(io::sink(), &columns, options.clone(), limit).map_err(component)?;
+            }
+            Self::Parquet | Self::ParquetWideStrings => {
+                let fields = self.parquet_projection(fields)?;
+                ParquetBatchWriter::new(io::sink(), &fields).map_err(component)?;
+            }
+            Self::Ndjson => {}
+        }
+        Ok(())
+    }
+}
+
 type WriteFile = BufWriter<File>;
 
 enum Sink {
@@ -236,36 +325,15 @@ impl Sink {
         let file = BufWriter::new(File::options().create_new(true).write(true).open(path)?);
         match format {
             OutputFormat::Csv(options, nested) => {
-                if !nested && fields.iter().any(|field| is_nested(field.dtype())) {
-                    return Err(ExecutionError::Configuration(
-                        "CSV output contains nested values; set sink.nested to json",
-                    ));
-                }
-                let columns = fields
-                    .iter()
-                    .map(|field| CsvOutputColumn {
-                        name: field.name.to_string(),
-                        is_string: matches!(
-                            field.dtype(),
-                            ArrowDataType::Utf8
-                                | ArrowDataType::LargeUtf8
-                                | ArrowDataType::Utf8View
-                        ),
-                    })
-                    .collect::<Vec<_>>();
+                let columns = OutputFormat::csv_columns(fields, nested)?;
                 Ok(Self::Csv(
                     CsvWriter::new(file, &columns, options, limit).map_err(component)?,
                 ))
             }
             OutputFormat::Ndjson => Ok(Self::Ndjson(NdjsonWriter::new(file, Some(limit)))),
             OutputFormat::Parquet | OutputFormat::ParquetWideStrings => {
-                let projected = fields.iter().map(parquet_field).collect::<Vec<_>>();
+                let projected = format.parquet_projection(fields)?;
                 let differs = fields != projected;
-                if differs && matches!(format, OutputFormat::Parquet) {
-                    return Err(ExecutionError::Configuration(
-                        "Parquet output contains a 128-bit integer; narrow it with core.cast or set sink.wide_integers to string",
-                    ));
-                }
                 Ok(Self::Parquet(
                     Box::new(ParquetBatchWriter::new(file, &projected).map_err(component)?),
                     differs.then_some(projected),
@@ -428,7 +496,7 @@ impl ExecutionPorts for Ports {
     fn source_id(&self) -> &'static str {
         match self.reader {
             Reader::Parquet(..) => "source.parquet",
-            Reader::Text(_, id) => id,
+            Reader::Text(_, format) => format.source_id(),
         }
     }
 
@@ -636,7 +704,12 @@ impl FilePipeline {
     }
 
     /// Run from local files through native plugins to staged file sinks.
-    pub fn run(mut self, plugins: &NativePlugins) -> Result<Report, ExecutionError> {
+    pub fn run(self, plugins: &NativePlugins) -> Result<Report, ExecutionError> {
+        self.compile(plugins)?.run()
+    }
+
+    /// Bind plugins and validate the logical file plan without staging any output.
+    pub fn compile(mut self, plugins: &NativePlugins) -> Result<FilePlan, ExecutionError> {
         self.host_limits.verify()?;
         if self.batch_rows == 0
             || self.batch_rows > ROW_GROUP_ROWS
@@ -672,35 +745,12 @@ impl FilePipeline {
             .map(|target| key(&target.path))
             .transpose()?;
         let source_identity = file_identity(&source_key)?;
-        let result_identity = file_identity(&result_key)?;
-        let error_identity = error_key
-            .as_deref()
-            .map(file_identity)
-            .transpose()?
-            .flatten();
-        if source_key == result_key
-            || error_key
-                .as_ref()
-                .is_some_and(|path| *path == source_key || *path == result_key)
-            || source_identity
-                .is_some_and(|id| Some(id) == result_identity || Some(id) == error_identity)
-            || result_identity.is_some_and(|id| Some(id) == error_identity)
-        {
-            return Err(ExecutionError::Configuration(
-                "source, result and diagnostics must designate different files",
-            ));
-        }
-        if self.publication.is_none()
-            && let Some(errors) = &error_key
-            && result_identity.is_none()
-            && error_identity.is_none()
-            && parent(&result_key) == parent(errors)
-            && names_alias(&result_key, errors)?
-        {
-            return Err(ExecutionError::Configuration(
-                "result and diagnostics name the same output entry",
-            ));
-        }
+        validate_destinations(
+            &source_key,
+            source_identity,
+            &result_key,
+            error_key.as_deref(),
+        )?;
         self.source = source_key.clone();
         self.sink.path = result_key.clone();
         if let Some(target) = self.errors.as_mut() {
@@ -722,14 +772,180 @@ impl FilePipeline {
                 "diagnostics require Parquet or NDJSON",
             ));
         }
-        let budget = RunBudget::start(self.limits);
         let maximum = self
             .record_bytes
             .unwrap_or(MAX_TEXT_RECORD_BYTES)
             .min(MAX_TEXT_RECORD_BYTES)
             .min(self.batch_bytes);
         let reader = Reader::open(&self.source, self.format, &self.diagnostics, maximum)?;
-        let plan = ExecutionPlan::compile(plugins, reader.schema().fields(), &self.steps)?;
+        if let Reader::Parquet(source, _) = &reader {
+            let count = source.num_rows() as u64;
+            if count < self.checks.min_rows {
+                return Err(ExecutionError::Configuration(
+                    "source has fewer rows than min_rows",
+                ));
+            }
+            if self.checks.max_rows.is_some_and(|max| count > max) {
+                return Err(ExecutionError::Resource("source exceeds max_rows"));
+            }
+        }
+        let scratch_directory = self
+            .scratch_directory
+            .as_deref()
+            .map(|directory| {
+                let directory = directory.canonicalize()?;
+                if !directory.metadata()?.is_dir() {
+                    return Err(ExecutionError::Configuration(
+                        "scratch_directory must be a directory",
+                    ));
+                }
+                Ok(directory)
+            })
+            .transpose()?;
+        let execution = ExecutionPlan::compile(plugins, reader.schema().fields(), &self.steps)?;
+        if execution.requires_complete_table() && self.max_complete_table_bytes.is_none() {
+            return Err(ExecutionError::Configuration(
+                "stateful duplicate processing requires a complete-table byte budget",
+            ));
+        }
+        self.sink
+            .format
+            .validate(execution.output_schema(), maximum)?;
+        let publication = self
+            .publication
+            .take()
+            .map(|mut generation| {
+                generation.manifest = Generation::validate(
+                    &generation.manifest,
+                    &result_key,
+                    error_key.as_deref(),
+                    &source_key,
+                )?;
+                Ok::<_, ExecutionError>(generation)
+            })
+            .transpose()?;
+        let plan = FilePlan {
+            source: self.source,
+            source_metadata: info,
+            source_identity,
+            reader,
+            execution,
+            sink: self.sink,
+            errors: self.errors,
+            publication,
+            scratch_directory,
+            diagnostics: self.diagnostics,
+            action: self.action,
+            limits: self.limits,
+            checks: self.checks,
+            batch_rows: self.batch_rows,
+            batch_bytes: self.batch_bytes,
+            record_bytes: self.record_bytes,
+            max_complete_table_bytes: self.max_complete_table_bytes,
+            maximum,
+        };
+        plan.check_source_version()?;
+        Ok(plan)
+    }
+}
+
+impl FilePlan {
+    pub fn output_schema(&self) -> &[Field] {
+        self.execution.output_schema()
+    }
+
+    /// Describe the bound file plan without executing a sink or exposing plugin parameters.
+    pub fn explain(&self) -> String {
+        let source_format = match self.reader {
+            Reader::Parquet(..) => "Parquet",
+            Reader::Text(_, format) => format.label(),
+        };
+        let mut lines = vec![
+            format!("{source_format} scan: {}", self.source.display()),
+            "Steps:".to_owned(),
+        ];
+        let steps = self.execution.steps();
+        if steps.len() == 0 {
+            lines.push("  (none)".to_owned());
+        }
+        lines.extend(steps.map(|step| {
+            let base = format!("  {}: {}", step.id, step.plugin);
+            match step.output {
+                Some(output) => format!("{base} -> {output}"),
+                None => base,
+            }
+        }));
+        if let Some(target) = &self.publication {
+            lines.push(format!(
+                "Generation manifest: {}",
+                target.manifest.display()
+            ));
+        }
+        let mode = if self.execution.requires_complete_table() {
+            "global duplicate processing"
+        } else {
+            "bounded batches"
+        };
+        let action = match self.action {
+            ErrorAction::Abort => "abort on issue",
+            ErrorAction::RejectRow => "reject rows",
+        };
+        lines.push(format!("Mode: native Rust, {mode}, {action}"));
+        let sink_label = |target: &FileTarget| match target.format {
+            OutputFormat::Parquet | OutputFormat::ParquetWideStrings => "Parquet",
+            OutputFormat::Csv(..) => "CSV",
+            OutputFormat::Ndjson => "NDJSON",
+        };
+        lines.push(format!(
+            "{} sink: {} (overwrite={})",
+            sink_label(&self.sink),
+            self.sink.path.display(),
+            self.sink.overwrite,
+        ));
+        if let Some(errors) = &self.errors {
+            lines.push(format!(
+                "{} diagnostics: {}",
+                sink_label(errors),
+                errors.path.display()
+            ));
+        }
+        lines.join("\n")
+    }
+
+    fn check_source_version(&self) -> Result<(), ExecutionError> {
+        if !same_version(&self.source_metadata, &self.source.metadata()?)
+            || self.source_identity != file_identity(&self.source)?
+        {
+            return Err(ExecutionError::Configuration(
+                "source changed after planning",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn run(mut self) -> Result<Report, ExecutionError> {
+        self.check_source_version()?;
+        let results = &self.sink.path;
+        let errors = self.errors.as_ref().map(|target| target.path.as_path());
+        validate_destinations(&self.source, self.source_identity, results, errors)?;
+        if let Some(target) = &self.publication {
+            Generation::validate(&target.manifest, results, errors, &self.source)?;
+        } else if let Some(errors) = errors
+            && results
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            && errors
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            && parent(results) == parent(errors)
+            && names_alias(results, errors)?
+        {
+            return Err(ExecutionError::Configuration(
+                "result and diagnostics name the same output entry",
+            ));
+        }
+        let budget = RunBudget::start(self.limits);
+        let maximum = self.maximum;
         let scratch = self
             .scratch_directory
             .as_ref()
@@ -738,9 +954,7 @@ impl FilePipeline {
         let generation = self
             .publication
             .take()
-            .map(|generation| {
-                Generation::prepare(generation, &result_key, error_key.as_deref(), &source_key)
-            })
+            .map(Generation::prepare)
             .transpose()?;
         let generation_mode = generation.is_some();
         let target = StagedTarget::prepare(self.sink.path, self.sink.overwrite, generation_mode)?;
@@ -771,10 +985,10 @@ impl FilePipeline {
         let (errors, sink) =
             error_files.map_or((None, None), |(path, sink)| (Some(path), Some(sink)));
         let mut ports = Ports {
-            reader,
+            reader: self.reader,
             result: Sink::open(
                 &target.staged(),
-                plan.output_schema(),
+                self.execution.output_schema(),
                 self.sink.format,
                 maximum,
             )?,
@@ -786,7 +1000,7 @@ impl FilePipeline {
             record_limit: self.record_bytes,
             input_rows: 0,
         };
-        let report = plan.execute(
+        let report = self.execution.execute(
             &mut ports,
             ExecuteOptions {
                 scratch: scratch.as_ref().unwrap_or(&target.temporary).path(),
@@ -810,8 +1024,8 @@ impl FilePipeline {
             .chain(errors.iter().map(StagedTarget::staged))
             .collect::<Vec<_>>();
         budget.outputs(&paths).map_err(component)?;
-        if !same_version(&info, &self.source.metadata()?)
-            || source_identity != file_identity(&self.source)?
+        if !same_version(&self.source_metadata, &self.source.metadata()?)
+            || self.source_identity != file_identity(&self.source)?
         {
             return Err(ExecutionError::Configuration(
                 "source changed during execution",
@@ -910,6 +1124,26 @@ fn file_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
     Ok(None)
 }
 
+fn validate_destinations(
+    source: &Path,
+    source_id: Option<FileIdentity>,
+    result: &Path,
+    errors: Option<&Path>,
+) -> Result<(), ExecutionError> {
+    let result_id = file_identity(result)?;
+    let error_id = errors.map(file_identity).transpose()?.flatten();
+    if source == result
+        || errors.is_some_and(|path| path == source || path == result)
+        || source_id.is_some_and(|id| Some(id) == result_id || Some(id) == error_id)
+        || result_id.is_some_and(|id| Some(id) == error_id)
+    {
+        return Err(ExecutionError::Configuration(
+            "source, result and diagnostics must designate different files",
+        ));
+    }
+    Ok(())
+}
+
 impl HostLimits {
     fn verify(&self) -> Result<(), ExecutionError> {
         use crate::cgroup::{CgroupV2, Controller};
@@ -962,14 +1196,14 @@ struct Generation {
 
 impl Generation {
     #[cfg(unix)]
-    fn prepare(
-        config: GenerationTarget,
+    fn validate(
+        path: &Path,
         result: &Path,
         errors: Option<&Path>,
         source: &Path,
-    ) -> Result<Self, ExecutionError> {
-        let folder = parent(&config.manifest).canonicalize()?;
-        let name = artifact_name(&config.manifest)?;
+    ) -> Result<PathBuf, ExecutionError> {
+        let folder = parent(path).canonicalize()?;
+        let name = artifact_name(path)?;
         let manifest = folder.join(name);
         let manifest_identity = file_identity(&manifest)?;
         let source_identity = file_identity(source)?;
@@ -990,18 +1224,25 @@ impl Generation {
                 ));
             }
         }
+        Ok(manifest)
+    }
+
+    #[cfg(not(unix))]
+    fn validate(_: &Path, _: &Path, _: Option<&Path>, _: &Path) -> Result<PathBuf, ExecutionError> {
+        Err(ExecutionError::Configuration(
+            "generation publication requires POSIX file descriptors",
+        ))
+    }
+
+    #[cfg(unix)]
+    fn prepare(config: GenerationTarget) -> Result<Self, ExecutionError> {
         Ok(Self {
-            manifest: StagedTarget::prepare(manifest, config.overwrite, false)?,
+            manifest: StagedTarget::prepare(config.manifest, config.overwrite, false)?,
         })
     }
 
     #[cfg(not(unix))]
-    fn prepare(
-        _: GenerationTarget,
-        _: &Path,
-        _: Option<&Path>,
-        _: &Path,
-    ) -> Result<Self, ExecutionError> {
+    fn prepare(_: GenerationTarget) -> Result<Self, ExecutionError> {
         Err(ExecutionError::Configuration(
             "generation publication requires POSIX file descriptors",
         ))

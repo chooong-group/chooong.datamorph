@@ -32,7 +32,8 @@ mod files;
 pub use files::{PublicationArtifact, PublicationManifest};
 
 pub use files::{
-    FilePipeline, FileSource, FileTarget, GenerationTarget, HostLimits, OutputFormat, SourceChecks,
+    FilePipeline, FilePlan, FileSource, FileTarget, GenerationTarget, HostLimits, OutputFormat,
+    SourceChecks,
 };
 
 #[derive(Deserialize)]
@@ -139,15 +140,24 @@ fn component(error: impl std::error::Error + Send + Sync + 'static) -> Execution
     ExecutionError::Component(Box::new(error))
 }
 
-struct CompiledStep<'a> {
-    step: &'a Step,
+struct CompiledStep {
+    id: String,
+    plugin_id: String,
+    output: Option<String>,
     plugin: BoundPlugin,
     identity: Option<String>,
     output_schema: StructArray,
 }
 
-pub struct ExecutionPlan<'a> {
-    steps: Vec<CompiledStep<'a>>,
+/// An ordered, bound step with its configured output, if it produces one column.
+pub struct PlannedStep<'a> {
+    pub id: &'a str,
+    pub plugin: &'a str,
+    pub output: Option<&'a str>,
+}
+
+pub struct ExecutionPlan {
+    steps: Vec<CompiledStep>,
     input_schema: StructArray,
     output_schema: StructArray,
 }
@@ -160,18 +170,18 @@ fn empty(schema: Vec<Field>) -> StructArray {
     StructArray::new(ArrowDataType::Struct(schema), 0, columns, None)
 }
 
-fn plugin_error(step: &Step, cause: NativePluginError) -> ExecutionError {
+fn plugin_error(step: &str, cause: NativePluginError) -> ExecutionError {
     ExecutionError::Plugin {
-        step: step.id.clone(),
+        step: step.to_owned(),
         cause,
     }
 }
 
-impl<'a> ExecutionPlan<'a> {
+impl ExecutionPlan {
     pub fn compile(
         plugins: &NativePlugins,
         source: &[Field],
-        steps: &'a [Step],
+        steps: &[Step],
     ) -> Result<Self, ExecutionError> {
         let blank = |name: &str| name.trim_matches(is_config_whitespace).is_empty();
         if source.is_empty()
@@ -197,12 +207,12 @@ impl<'a> ExecutionPlan<'a> {
             let bind = |fields: &[Field]| {
                 plugins
                     .bind(&step.plugin, &step.inputs, &step.params, fields)
-                    .map_err(|error| plugin_error(step, error))
+                    .map_err(|error| plugin_error(&step.id, error))
             };
             let mut plugin = bind(schema.fields())?;
             let (mut output, _) = plugin
                 .apply_step(&schema, step.output.as_deref())
-                .map_err(|error| plugin_error(step, error))?;
+                .map_err(|error| plugin_error(&step.id, error))?;
             if output.fields().is_empty() {
                 return Err(ExecutionError::Configuration(
                     "a native step must retain at least one column",
@@ -214,7 +224,7 @@ impl<'a> ExecutionPlan<'a> {
                 plugin = bind(indexed.fields())?;
                 let (indexed_output, _) = plugin
                     .apply_step(&indexed, None)
-                    .map_err(|error| plugin_error(step, error))?;
+                    .map_err(|error| plugin_error(&step.id, error))?;
                 output = detach_index(indexed_output)?.0;
                 Some(name)
             } else {
@@ -222,7 +232,9 @@ impl<'a> ExecutionPlan<'a> {
             };
             schema = empty(output.fields().to_vec());
             compiled.push(CompiledStep {
-                step,
+                id: step.id.clone(),
+                plugin_id: step.plugin.clone(),
+                output: step.output.clone(),
                 plugin,
                 identity,
                 output_schema: schema.clone(),
@@ -237,6 +249,20 @@ impl<'a> ExecutionPlan<'a> {
 
     pub fn output_schema(&self) -> &[Field] {
         self.output_schema.fields()
+    }
+
+    pub fn steps(&self) -> impl ExactSizeIterator<Item = PlannedStep<'_>> {
+        self.steps.iter().map(|step| PlannedStep {
+            id: &step.id,
+            plugin: &step.plugin_id,
+            output: step.output.as_deref(),
+        })
+    }
+
+    pub fn requires_complete_table(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| step.plugin.requires_complete_table())
     }
 
     /// Drive source, result and diagnostic ports in source order within each step.
@@ -455,7 +481,7 @@ pub trait ExecutionPorts {
 
 type Indexed = (StructArray, PrimitiveArray<u64>);
 
-impl CompiledStep<'_> {
+impl CompiledStep {
     fn execute(
         &self,
         batch: StructArray,
@@ -469,15 +495,15 @@ impl CompiledStep<'_> {
             let (output, _) = self
                 .plugin
                 .apply_step(&indexed, None)
-                .map_err(|error| plugin_error(self.step, error))?;
+                .map_err(|error| plugin_error(&self.id, error))?;
             let count = indexed.len() - output.len();
             report.duplicate_rows_removed += count as u64;
             return detach_index(output);
         }
         let (output, issues) = self
             .plugin
-            .apply_step(&batch, self.step.output.as_deref())
-            .map_err(|error| plugin_error(self.step, error))?;
+            .apply_step(&batch, self.output.as_deref())
+            .map_err(|error| plugin_error(&self.id, error))?;
         if batch.len() != output.len() || output.fields() != self.output_schema.fields() {
             return Err(ExecutionError::Configuration(
                 "native step changed its declared shape",
@@ -489,7 +515,7 @@ impl CompiledStep<'_> {
         for issue in &issues {
             if issue.mask.len() != batch.len() || issue.mask.null_count() != 0 {
                 return Err(ExecutionError::NullIssue {
-                    step: self.step.id.clone(),
+                    step: self.id.clone(),
                     code: issue.code,
                 });
             }
@@ -553,8 +579,8 @@ impl CompiledStep<'_> {
         };
         Ok(DiagnosticEvent {
             record_index,
-            step_id: self.step.id.clone(),
-            plugin: self.step.plugin.clone(),
+            step_id: self.id.clone(),
+            plugin: self.plugin_id.clone(),
             code: issue.code.to_owned(),
             message: issue.message.to_string(),
             field: issue.field.clone(),

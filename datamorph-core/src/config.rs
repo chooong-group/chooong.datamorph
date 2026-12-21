@@ -91,6 +91,7 @@ pub fn validate_text_columns<'a>(
 }
 
 /// The delimiter and null marker for a CSV source or sink.
+#[derive(Clone)]
 pub struct CsvDialect {
     delimiter: char,
     null_marker: String,

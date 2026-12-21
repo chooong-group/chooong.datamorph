@@ -42,10 +42,13 @@ from the directory its relative paths refer to.
 
 ```sh
 cargo build --manifest-path datamorph-core/Cargo.toml --release --locked --no-default-features --bin datamorph-native
+datamorph-core/target/release/datamorph-native validate pipeline.json
 datamorph-core/target/release/datamorph-native run pipeline.json
 ```
 
-The runner loads native plugins and writes the row counts as JSON. It supports
+`validate` reports the output schema. `explain` shows the planned steps and
+file destinations. Both commands leave the result files untouched.
+`run` loads native plugins and writes the row counts as JSON. It supports
 CSV, NDJSON and Parquet inputs and outputs, and NDJSON and Parquet diagnostics.
 On POSIX, use `datamorph-native recover MANIFEST` to verify a published
 generation. Linux also supports the file root options described in the
