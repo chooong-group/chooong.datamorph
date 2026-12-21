@@ -126,6 +126,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         MARK_ID,
         PluginKind::Pipeline,
+        super::RowContract::PreserveTable,
         |params: MarkParams, schema| {
             if params.output.trim().is_empty() {
                 return Err(NativePluginError::InvalidParameters);
@@ -172,6 +173,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         REMOVE_ID,
         PluginKind::Pipeline,
+        super::RowContract::FilterTable,
         |params: RemoveParams, schema| {
             let keys = Keys::bind(params.columns, schema)?;
             Ok(move |batch: &StructArray| {

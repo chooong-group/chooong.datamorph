@@ -133,7 +133,7 @@ pub(super) fn register(
     }
     let directory = Arc::new(Directory { directory, profile });
     let extraction = Arc::clone(&directory);
-    super::register(registry, EXTRACT, MESSAGE, move |params: Extract| {
+    let bind_extract = move |params: Extract| {
         if !params.field.valid() || !(1..=LIMIT).contains(&params.max_message_bytes) {
             return Err(NativePluginError::InvalidParameters);
         }
@@ -184,8 +184,8 @@ pub(super) fn register(
                 issues: masks.finish(),
             })
         })
-    });
-    super::register(registry, TRANSFORM, MESSAGE, move |params: Transform| {
+    };
+    let bind_transform = move |params: Transform| {
         if !(1..=LIMIT).contains(&params.max_message_bytes)
             || !(1..=32).contains(&params.replacements.len())
             || params
@@ -214,6 +214,20 @@ pub(super) fn register(
                 issues: masks.finish(),
             })
         })
-    });
+    };
+    super::register(
+        registry,
+        EXTRACT,
+        MESSAGE,
+        IssueMode::Declared,
+        bind_extract,
+    );
+    super::register(
+        registry,
+        TRANSFORM,
+        MESSAGE,
+        IssueMode::Declared,
+        bind_transform,
+    );
     Ok(())
 }

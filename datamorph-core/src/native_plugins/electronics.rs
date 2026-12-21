@@ -265,6 +265,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "electronics.component_value.parse",
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: ComponentParams| {
             let inline =
                 Regex::new(r"\A([0-9]+)([RmkMGT])([0-9]+)\z").expect("valid inline value pattern");
@@ -337,6 +338,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "electronics.mpn.normalize",
         PART_ROLES,
+        super::IssueMode::Declared,
         |params: MpnParams| {
             params.version.validate()?;
             if !(1..=32).contains(&params.profiles.len()) {
@@ -405,6 +407,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "electronics.bom.lookup",
         PART_ROLES,
+        super::IssueMode::Declared,
         |params: BomParams| {
             params.version.validate()?;
             if params.entries.len() > LIMIT {
@@ -476,6 +479,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "electronics.package.normalize",
         &[("package_label", Some(ArrowDataType::Utf8View))],
+        super::IssueMode::Declared,
         |params: PackageParams| {
             params.version.validate()?;
             if !(1..=LIMIT).contains(&params.entries.len()) {
@@ -552,6 +556,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             (METADATA[4], Some(ArrowDataType::Utf8View)),
             (METADATA[5], Some(ArrowDataType::Date32)),
         ],
+        super::IssueMode::Declared,
         |params: Version| {
             params.validate()?;
             Ok(move |inputs: &[Input<'_>]| {

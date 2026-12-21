@@ -28,7 +28,9 @@ mod vat;
 mod vies;
 mod xml;
 
-use crate::plugin_contract::{PluginKind, check_expression_roles};
+use crate::plugin_contract::{
+    InputRoleError, PLUGIN_API_VERSION, PluginKind, check_expression_roles, validate_manifest_roles,
+};
 use crate::registry::PluginRegistry;
 use crate::text_transform::TextTransform;
 use crate::{
@@ -51,6 +53,11 @@ pub enum NativePluginError {
     UnexpectedDtype(String),
     ChangedSchema,
     InvalidOutput,
+    InvalidManifest(InputRoleError),
+    InvalidManifestName,
+    InvalidManifestSchedule,
+    UnexpectedIssues,
+    UnexpectedRowCount,
     Execution(String),
 }
 
@@ -74,6 +81,18 @@ impl fmt::Display for NativePluginError {
             Self::InvalidOutput => formatter.write_str(
                 "expression plugins require an output column and pipeline plugins forbid it",
             ),
+            Self::InvalidManifest(error) => fmt::Display::fmt(error, formatter),
+            Self::InvalidManifestName => {
+                formatter.write_str("manifest name must be a non-empty ID")
+            }
+            Self::InvalidManifestSchedule => formatter
+                .write_str("native expressions must preserve rows and support bounded batches"),
+            Self::UnexpectedIssues => {
+                formatter.write_str("plugin emitted undeclared diagnostic issues")
+            }
+            Self::UnexpectedRowCount => {
+                formatter.write_str("plugin violated its declared row count contract")
+            }
             Self::Execution(error) => formatter.write_str(error),
         }
     }
@@ -145,17 +164,117 @@ impl Input<'_> {
     }
 }
 
-struct Plugin {
+#[derive(Clone, Copy)]
+enum IssueMode {
+    None,
+    Declared,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowContract {
+    PreserveBatch,
+    PreserveTable,
+    FilterTable,
+}
+
+/// Metadata of an admitted native plugin, drawn from the implementation's registration.
+#[derive(Clone)]
+pub struct NativePluginManifest {
+    id: &'static str,
     kind: PluginKind,
     roles: Roles,
+    rows: RowContract,
+    issues: IssueMode,
+}
+
+impl NativePluginManifest {
+    fn new(
+        id: &'static str,
+        kind: PluginKind,
+        roles: Roles,
+        rows: RowContract,
+        issues: IssueMode,
+    ) -> Result<Self, NativePluginError> {
+        if id
+            .trim_matches(crate::config::is_config_whitespace)
+            .is_empty()
+        {
+            return Err(NativePluginError::InvalidManifestName);
+        }
+        validate_manifest_roles(
+            kind,
+            &roles.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        )
+        .map_err(NativePluginError::InvalidManifest)?;
+        if kind == PluginKind::Expression && rows != RowContract::PreserveBatch {
+            return Err(NativePluginError::InvalidManifestSchedule);
+        }
+        Ok(Self {
+            id,
+            kind,
+            roles,
+            rows,
+            issues,
+        })
+    }
+
+    pub fn id(&self) -> &'static str {
+        self.id
+    }
+
+    pub fn api_version(&self) -> u32 {
+        PLUGIN_API_VERSION
+    }
+
+    pub fn kind(&self) -> PluginKind {
+        self.kind
+    }
+
+    /// The ordered input role names and their optional Arrow type requirements.
+    pub fn inputs(
+        &self,
+    ) -> impl ExactSizeIterator<Item = (&'static str, Option<&'static ArrowDataType>)> {
+        self.roles
+            .iter()
+            .map(|(role, dtype)| (*role, dtype.as_ref()))
+    }
+
+    pub fn streamable(&self) -> bool {
+        self.rows == RowContract::PreserveBatch
+    }
+
+    pub fn row_preserving(&self) -> bool {
+        self.rows != RowContract::FilterTable
+    }
+
+    /// Bundled native plugins evaluate locally against their bound parameters and input.
+    pub fn deterministic(&self) -> bool {
+        true
+    }
+
+    pub fn emits_issues(&self) -> bool {
+        matches!(self.issues, IssueMode::Declared)
+    }
+}
+
+struct Plugin {
+    manifest: NativePluginManifest,
     bind: Box<Binder>,
+}
+
+fn register_definition(
+    registry: &mut PluginRegistry<&'static str, Plugin>,
+    manifest: NativePluginManifest,
+    bind: Box<Binder>,
+) -> bool {
+    registry.register(manifest.id(), Plugin { manifest, bind })
 }
 
 pub struct NativePlugins(PluginRegistry<&'static str, Plugin>);
 
 pub struct BoundPlugin {
     pub kind: PluginKind,
-    id: &'static str,
+    manifest: NativePluginManifest,
     fields: Vec<(usize, Field)>,
     kernel: Box<Kernel>,
 }
@@ -163,23 +282,43 @@ pub struct BoundPlugin {
 impl Default for NativePlugins {
     fn default() -> Self {
         type PlainKernel = fn(&[Input<'_>]) -> Result<NativeResult, NativePluginError>;
-        let entries: [(&str, Roles, PlainKernel); 13] = [
+        let entries: [(&str, Roles, IssueMode, PlainKernel); 13] = [
             (
                 reference::INCREMENT_ID,
                 &[(VALUE, Some(ArrowDataType::Int64))],
+                IssueMode::Declared,
                 increment,
             ),
-            (nulls::REQUIRED_ID, &[(VALUE, None)], required),
-            (TextTransform::Strip.plugin_id(), VALUE_STRING, |inputs| {
-                text(inputs, TextTransform::Strip)
-            }),
-            (TextTransform::Upper.plugin_id(), VALUE_STRING, |inputs| {
-                text(inputs, TextTransform::Upper)
-            }),
-            (TextTransform::Lower.plugin_id(), VALUE_STRING, |inputs| {
-                text(inputs, TextTransform::Lower)
-            }),
-            (date_arithmetic::DATE_DIFF_ID, DATE_PAIR, date_diff),
+            (
+                nulls::REQUIRED_ID,
+                &[(VALUE, None)],
+                IssueMode::Declared,
+                required,
+            ),
+            (
+                TextTransform::Strip.plugin_id(),
+                VALUE_STRING,
+                IssueMode::None,
+                |inputs| text(inputs, TextTransform::Strip),
+            ),
+            (
+                TextTransform::Upper.plugin_id(),
+                VALUE_STRING,
+                IssueMode::None,
+                |inputs| text(inputs, TextTransform::Upper),
+            ),
+            (
+                TextTransform::Lower.plugin_id(),
+                VALUE_STRING,
+                IssueMode::None,
+                |inputs| text(inputs, TextTransform::Lower),
+            ),
+            (
+                date_arithmetic::DATE_DIFF_ID,
+                DATE_PAIR,
+                IssueMode::None,
+                date_diff,
+            ),
             (
                 conditional::CONDITIONAL_WHEN_ID,
                 &[
@@ -187,30 +326,53 @@ impl Default for NativePlugins {
                     ("then", None),
                     ("otherwise", None),
                 ],
+                IssueMode::None,
                 choose,
             ),
-            (contact::PHONE_ID, VALUE_STRING, |inputs| {
-                contact(inputs, contact::phone, contact::PHONE_INVALID)
-            }),
-            (contact::EMAIL_ID, VALUE_STRING, |inputs| {
-                contact(inputs, contact::email, contact::EMAIL_INVALID)
-            }),
-            (gtin::VALIDATE_ID, VALUE_STRING, |inputs| {
-                gtin(inputs, false)
-            }),
-            (gtin::NORMALIZE_ID, VALUE_STRING, |inputs| {
-                gtin(inputs, true)
-            }),
-            ("banking.bic.validate", VALUE_STRING, bic),
-            ("privacy.anonymize", VALUE_STRING, |inputs| {
-                Ok(plain_value(Utf8ViewArray::new_null(
-                    ArrowDataType::Utf8View,
-                    inputs[0].values.len(),
-                )))
-            }),
+            (
+                contact::PHONE_ID,
+                VALUE_STRING,
+                IssueMode::Declared,
+                |inputs| contact(inputs, contact::phone, contact::PHONE_INVALID),
+            ),
+            (
+                contact::EMAIL_ID,
+                VALUE_STRING,
+                IssueMode::Declared,
+                |inputs| contact(inputs, contact::email, contact::EMAIL_INVALID),
+            ),
+            (
+                gtin::VALIDATE_ID,
+                VALUE_STRING,
+                IssueMode::Declared,
+                |inputs| gtin(inputs, false),
+            ),
+            (
+                gtin::NORMALIZE_ID,
+                VALUE_STRING,
+                IssueMode::Declared,
+                |inputs| gtin(inputs, true),
+            ),
+            (
+                "banking.bic.validate",
+                VALUE_STRING,
+                IssueMode::Declared,
+                bic,
+            ),
+            (
+                "privacy.anonymize",
+                VALUE_STRING,
+                IssueMode::None,
+                |inputs| {
+                    Ok(plain_value(Utf8ViewArray::new_null(
+                        ArrowDataType::Utf8View,
+                        inputs[0].values.len(),
+                    )))
+                },
+            ),
         ];
         let mut registry = PluginRegistry::default();
-        for (id, roles, kernel) in entries {
+        for (id, roles, issues, kernel) in entries {
             let bind = Box::new(
                 move |params: &Parameters,
                       _: &BoundFields,
@@ -222,14 +384,15 @@ impl Default for NativePlugins {
                     Ok(Box::new(move |_, inputs| kernel(inputs)))
                 },
             );
-            assert!(registry.register(
+            let manifest = NativePluginManifest::new(
                 id,
-                Plugin {
-                    kind: PluginKind::Expression,
-                    roles,
-                    bind
-                }
-            ));
+                PluginKind::Expression,
+                roles,
+                RowContract::PreserveBatch,
+                issues,
+            )
+            .expect("bundled expression manifest");
+            assert!(register_definition(&mut registry, manifest, bind));
         }
         configured::register_batch_plugins(&mut registry);
         configured::register_configured(&mut registry);
@@ -271,6 +434,10 @@ impl NativePlugins {
         self.0.ids().copied()
     }
 
+    pub fn manifest(&self, id: &str) -> Option<&NativePluginManifest> {
+        self.0.get(id).map(|plugin| &plugin.manifest)
+    }
+
     pub fn bind(
         &self,
         id: &str,
@@ -278,11 +445,10 @@ impl NativePlugins {
         params: &Parameters,
         schema: &[Field],
     ) -> Result<BoundPlugin, NativePluginError> {
-        let (&id, plugin) = self
-            .0
-            .get_entry(id)
-            .ok_or(NativePluginError::UnknownPlugin)?;
-        let expected: Vec<_> = plugin.roles.iter().map(|(role, _)| *role).collect();
+        let plugin = self.0.get(id).ok_or(NativePluginError::UnknownPlugin)?;
+        let manifest = &plugin.manifest;
+        let id = manifest.id();
+        let expected: Vec<_> = manifest.inputs().map(|(role, _)| role).collect();
         let supplied: Vec<_> = inputs.keys().map(String::as_str).collect();
         check_expression_roles(&expected, &supplied).map_err(|error| NativePluginError::Roles {
             missing: error
@@ -296,17 +462,16 @@ impl NativePlugins {
                 .map(|role| (*role).to_owned())
                 .collect(),
         })?;
-        let fields = plugin
-            .roles
-            .iter()
+        let fields = manifest
+            .inputs()
             .map(|(role, dtype)| {
-                let name = &inputs[*role];
+                let name = &inputs[role];
                 let (index, field) = schema
                     .iter()
                     .enumerate()
                     .find(|(_, field)| field.name.as_str() == name)
                     .ok_or_else(|| NativePluginError::MissingColumn(name.clone()))?;
-                if dtype.as_ref().is_some_and(|dtype| field.dtype() != dtype) {
+                if dtype.is_some_and(|dtype| field.dtype() != dtype) {
                     return Err(NativePluginError::UnexpectedDtype(name.clone()));
                 }
                 Ok((index, field.clone()))
@@ -319,8 +484,8 @@ impl NativePlugins {
         }
         let kernel = (plugin.bind)(params, &fields, schema)?;
         Ok(BoundPlugin {
-            kind: plugin.kind,
-            id,
+            kind: manifest.kind(),
+            manifest: manifest.clone(),
             fields,
             kernel,
         })
@@ -328,13 +493,17 @@ impl NativePlugins {
 }
 
 impl BoundPlugin {
+    pub fn manifest(&self) -> &NativePluginManifest {
+        &self.manifest
+    }
+
     /// Global duplicate detection and removal require the entire input table.
     pub fn requires_complete_table(&self) -> bool {
-        matches!(self.id, records::MARK_ID | records::REMOVE_ID)
+        !self.manifest.streamable()
     }
 
     pub(crate) fn removes_rows(&self) -> bool {
-        self.id == records::REMOVE_ID
+        !self.manifest.row_preserving()
     }
 
     /// Apply a configured step. Expressions replace or append their named
@@ -345,7 +514,7 @@ impl BoundPlugin {
         batch: &StructArray,
         output: Option<&str>,
     ) -> Result<(StructArray, Vec<NativeIssue>), NativePluginError> {
-        match (self.kind, output) {
+        match (self.manifest.kind(), output) {
             (PluginKind::Pipeline, None) => {
                 let result = self.apply(batch)?;
                 let table = result
@@ -395,7 +564,15 @@ impl BoundPlugin {
         if batch.null_count() != 0 {
             return Err(NativePluginError::ChangedSchema);
         }
-        (self.kernel)(batch, &inputs)
+        let result = (self.kernel)(batch, &inputs)?;
+        if !self.manifest.emits_issues() && !result.issues.is_empty() {
+            return Err(NativePluginError::UnexpectedIssues);
+        }
+        let length = result.value.len();
+        if length > batch.len() || (length != batch.len() && self.manifest.row_preserving()) {
+            return Err(NativePluginError::UnexpectedRowCount);
+        }
+        Ok(result)
     }
 }
 
@@ -558,18 +735,20 @@ fn register<P, K>(
     registry: &mut PluginRegistry<&'static str, Plugin>,
     id: &'static str,
     roles: Roles,
+    issues: IssueMode,
     bind: impl Fn(P) -> Result<K, NativePluginError> + Send + Sync + 'static,
 ) where
     P: serde::de::DeserializeOwned + 'static,
     K: Fn(&[Input<'_>]) -> Result<NativeResult, NativePluginError> + Send + Sync + 'static,
 {
-    register_with_schema(registry, id, roles, move |params, _| bind(params));
+    register_with_schema(registry, id, roles, issues, move |params, _| bind(params));
 }
 
 fn register_with_schema<P, K>(
     registry: &mut PluginRegistry<&'static str, Plugin>,
     id: &'static str,
     roles: Roles,
+    issues: IssueMode,
     bind: impl Fn(P, &BoundFields) -> Result<K, NativePluginError> + Send + Sync + 'static,
 ) where
     P: serde::de::DeserializeOwned + 'static,
@@ -584,20 +763,22 @@ fn register_with_schema<P, K>(
             Ok(Box::new(move |_, inputs| kernel(inputs)))
         },
     );
-    assert!(registry.register(
+    let manifest = NativePluginManifest::new(
         id,
-        Plugin {
-            kind: PluginKind::Expression,
-            roles,
-            bind
-        }
-    ));
+        PluginKind::Expression,
+        roles,
+        RowContract::PreserveBatch,
+        issues,
+    )
+    .expect("bundled expression manifest");
+    assert!(register_definition(registry, manifest, bind));
 }
 
 fn register_batch<P, K>(
     registry: &mut PluginRegistry<&'static str, Plugin>,
     id: &'static str,
     kind: PluginKind,
+    rows: RowContract,
     bind: impl Fn(P, &[Field]) -> Result<K, NativePluginError> + Send + Sync + 'static,
 ) where
     P: serde::de::DeserializeOwned + 'static,
@@ -618,14 +799,9 @@ fn register_batch<P, K>(
             }))
         },
     );
-    assert!(registry.register(
-        id,
-        Plugin {
-            kind,
-            roles: &[],
-            bind
-        }
-    ));
+    let manifest = NativePluginManifest::new(id, kind, &[], rows, IssueMode::None)
+        .expect("bundled table manifest");
+    assert!(register_definition(registry, manifest, bind));
 }
 
 fn decode_parameters<P: serde::de::DeserializeOwned>(

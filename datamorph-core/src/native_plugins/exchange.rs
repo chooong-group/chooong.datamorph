@@ -97,6 +97,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         minor_units::MINOR_UNITS_ID,
         &[(VALUE, None)],
+        super::IssueMode::Declared,
         |params: MinorParams, fields| {
             let (_, field) = &fields[0];
             let exponent = minor_units::MinorUnitExponent::from_snapshot(
@@ -149,6 +150,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             ("amount", None),
             ("source_currency", Some(ArrowDataType::Utf8View)),
         ],
+        super::IssueMode::Declared,
         |params: ConvertParams, fields: &BoundFields| {
             if params.rates.source.trim().is_empty() || params.rates.version.trim().is_empty() {
                 return Err(NativePluginError::InvalidParameters);

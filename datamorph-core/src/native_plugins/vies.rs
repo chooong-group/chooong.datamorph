@@ -249,6 +249,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "tax.vat.vies.validate",
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: Params| {
             let replay = Replay::new(params.snapshot)?;
             Ok(move |inputs: &[Input<'_>]| replay.apply(inputs))

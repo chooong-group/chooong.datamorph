@@ -238,3 +238,80 @@ fn compiled_file_plan_rejects_a_source_changed_after_binding() {
     assert!(error.to_string().contains("source changed after planning"));
     assert!(!dir.path().join("output.ndjson").exists());
 }
+
+#[test]
+fn native_catalog_and_binding_require_explicit_plugin_admission() {
+    use polars_arrow::datatypes::{ArrowDataType, Field};
+    use rust::{
+        native_plugins::{NativePluginError, NativePlugins},
+        plugin_contract::{PLUGIN_API_VERSION, PluginKind},
+    };
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let list = invoke(folder, &["plugins", "list"]);
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let defaults: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let defaults = defaults["plugins"].as_array().unwrap();
+    assert!(
+        defaults
+            .windows(2)
+            .all(|pair| pair[0].as_str() < pair[1].as_str())
+    );
+    assert!(!defaults.contains(&json!("privacy.pseudonymize")));
+    assert!(!defaults.contains(&json!("industry.edifact.extract")));
+    assert!(!defaults.contains(&json!("reference.python_batch.increment")));
+
+    let mut registry = NativePlugins::default();
+    let id = "privacy.pseudonymize";
+    assert!(registry.manifest(id).is_none());
+    let fields = [Field::new("source".into(), ArrowDataType::Utf8View, true)];
+    let inputs = BTreeMap::from([("value".to_owned(), "source".to_owned())]);
+    let params = json!({"scope": "test-registry"})
+        .as_object()
+        .unwrap()
+        .clone();
+    assert!(matches!(
+        registry.bind(id, &inputs, &params, &fields),
+        Err(NativePluginError::UnknownPlugin)
+    ));
+    assert!(registry.enable_pseudonymization(b"too short").is_err());
+    assert!(registry.manifest(id).is_none());
+
+    let key = [42; 32];
+    fs::write(folder.join("key"), key).unwrap();
+    let listed = invoke(
+        folder,
+        &["plugins", "list", "--pseudonymization-key-file", "key"],
+    );
+    assert!(
+        listed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&listed.stderr)
+    );
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    let listed = listed["plugins"].as_array().unwrap();
+    assert_eq!(listed.len(), defaults.len() + 1);
+    assert!(listed.contains(&json!(id)));
+
+    registry.enable_pseudonymization(&key).unwrap();
+    assert!(registry.enable_pseudonymization(&[1; 32]).is_err());
+    let bound = registry.bind(id, &inputs, &params, &fields).unwrap();
+    let manifest = bound.manifest();
+    assert_eq!(manifest.id(), id);
+    assert_eq!(manifest.api_version(), PLUGIN_API_VERSION);
+    assert!(manifest.kind() == PluginKind::Expression);
+    assert_eq!(
+        manifest.inputs().collect::<Vec<_>>(),
+        vec![("value", Some(&ArrowDataType::Utf8View))]
+    );
+    assert!(manifest.streamable() && manifest.row_preserving() && manifest.deterministic());
+    assert!(!manifest.emits_issues());
+    let records = registry.manifest("records.deduplicate").unwrap();
+    assert!(!records.streamable() && !records.row_preserving());
+}

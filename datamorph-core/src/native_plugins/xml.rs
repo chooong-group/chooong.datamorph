@@ -443,9 +443,15 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         ("industry.xml.validate", false),
         ("industry.xml.extract", true),
     ] {
-        super::register(registry, id, DOCUMENT, move |params: Params| {
-            let operation = Bound::new(params, extract)?;
-            Ok(move |inputs: &[Input<'_>]| operation.apply(inputs))
-        });
+        super::register(
+            registry,
+            id,
+            DOCUMENT,
+            super::IssueMode::Declared,
+            move |params: Params| {
+                let operation = Bound::new(params, extract)?;
+                Ok(move |inputs: &[Input<'_>]| operation.apply(inputs))
+            },
+        );
     }
 }

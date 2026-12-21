@@ -45,7 +45,7 @@ fn validate(text: &str) -> Option<Issue> {
 struct NoParams {}
 
 pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
-    super::register(registry, "tax.vat.validate", VALUE_STRING, |_: NoParams| {
+    let bind = |_: NoParams| {
         Ok(|inputs: &[Input<'_>]| {
             let source = &inputs[0];
             let values = source.array::<Utf8ViewArray>()?;
@@ -89,5 +89,12 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
                 issues,
             })
         })
-    });
+    };
+    super::register(
+        registry,
+        "tax.vat.validate",
+        VALUE_STRING,
+        IssueMode::Declared,
+        bind,
+    );
 }

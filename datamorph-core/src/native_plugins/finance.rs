@@ -245,6 +245,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "finance.currency.minor_units",
         &[(CURRENCY, Some(ArrowDataType::Utf8View))],
+        super::IssueMode::Declared,
         |params: CurrencyParams| {
             let currencies = params.currencies.exponents()?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -278,6 +279,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "finance.amount.validate_scale",
         &[(AMOUNT, None), (CURRENCY, Some(ArrowDataType::Utf8View))],
+        super::IssueMode::Declared,
         |params: CurrencyParams, fields| {
             let dtype = fields[0].1.dtype().clone();
             let scale =
@@ -331,6 +333,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             ("source_currency", Some(ArrowDataType::Utf8View)),
             (RATE_DATE, Some(ArrowDataType::Date32)),
         ],
+        super::IssueMode::Declared,
         |params: FxParams, fields| {
             let exchange = HistoricalExchange::new(params, fields[0].1.dtype())?;
             Ok(move |inputs: &[Input<'_>]| exchange.apply(inputs))

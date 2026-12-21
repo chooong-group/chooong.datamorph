@@ -64,14 +64,14 @@ pub(super) fn register(
             }))
         },
     );
-    if !registry.register(
+    let manifest = super::NativePluginManifest::new(
         ID,
-        Plugin {
-            kind: PluginKind::Expression,
-            roles: VALUE_STRING,
-            bind,
-        },
-    ) {
+        PluginKind::Expression,
+        VALUE_STRING,
+        super::RowContract::PreserveBatch,
+        super::IssueMode::None,
+    )?;
+    if !super::register_definition(registry, manifest, bind) {
         return Err(execution("privacy.pseudonymize is already registered"));
     }
     Ok(())

@@ -48,6 +48,9 @@ datamorph-core/target/release/datamorph-native run pipeline.json
 
 `validate` reports the output schema. `explain` shows the planned steps and
 file destinations. Both commands leave the result files untouched.
+`plugins list` shows the available native plugin IDs. Pass
+`--pseudonymization-key-file` or `--edifact-archive` to enable the matching
+plugins for a command.
 `run` loads native plugins and writes the row counts as JSON. It supports
 CSV, NDJSON and Parquet inputs and outputs, and NDJSON and Parquet diagnostics.
 On POSIX, use `datamorph-native recover MANIFEST` to verify a published
@@ -74,7 +77,8 @@ handles CSV and NDJSON result encoding, typed text batches including nested
 records, Parquet checkpoints, diagnostic events, resource checks and POSIX
 publication.
 Rust hosts can bind the bundled plugins through `native_plugins::NativePlugins`
-and apply them to Arrow batches without Python. EDIFACT extraction and
+and apply them to Arrow batches without Python. Its `manifest(id)` method
+reports the active plugin's input roles, types and execution capabilities. EDIFACT extraction and
 transformation require the original D.96A archive at registration.
 Native UBL validation and extraction use the bundled schemas and require
 libxml2 from the host. On Windows, install the DLL in a trusted loader directory.

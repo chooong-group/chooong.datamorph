@@ -28,6 +28,7 @@ def approved_entries(
                 (name, version if isinstance(version, str) else None)
                 for name, version in distributions.items()
             ],
+            allowed,
         )
         approved: list[tuple[EntryPoint, PluginDistribution]] = []
         for entry in sorted(

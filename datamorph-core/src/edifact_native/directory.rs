@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     io::{Cursor, Read},
+    path::Path,
     sync::LazyLock,
 };
 
@@ -413,6 +414,19 @@ pub struct EdifactDirectory {
 }
 
 impl EdifactDirectory {
+    /// Open a local D.96A archive without waiting for a writer on a named pipe.
+    pub fn open_d96a(path: &Path) -> Result<Self, crate::native_plugins::NativePluginError> {
+        use crate::{config_file::ConfigFileError, native_plugins::NativePluginError};
+        let file = crate::config_file::open_regular(path).map_err(|error| {
+            let message = match error {
+                ConfigFileError::NotRegular => "expected a regular EDIFACT archive file".to_owned(),
+                error => error.to_string(),
+            };
+            NativePluginError::Execution(message)
+        })?;
+        Self::from_d96a(file)
+    }
+
     /// Load the original, integrity-pinned UN/EDIFACT D.96A archive.
     pub fn from_d96a<R: Read>(source: R) -> Result<Self, crate::native_plugins::NativePluginError> {
         Self::load(source).map_err(|_| {

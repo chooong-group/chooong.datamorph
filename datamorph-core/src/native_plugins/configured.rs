@@ -18,6 +18,7 @@ pub(super) fn register_batch_plugins(registry: &mut PluginRegistry<&'static str,
         registry,
         projection::SELECT_ID,
         PluginKind::Pipeline,
+        super::RowContract::PreserveBatch,
         |params: SelectParams, schema| {
             if !params.columns.iter().all(|name| is_identifier(name)) {
                 return Err(NativePluginError::InvalidParameters);
@@ -40,6 +41,7 @@ pub(super) fn register_batch_plugins(registry: &mut PluginRegistry<&'static str,
         registry,
         projection::RENAME_ID,
         PluginKind::Pipeline,
+        super::RowContract::PreserveBatch,
         |params: RenameParams, schema| {
             if !params
                 .mapping
@@ -68,6 +70,7 @@ pub(super) fn register_batch_plugins(registry: &mut PluginRegistry<&'static str,
         registry,
         column_concat::CONCAT_ID,
         PluginKind::Expression,
+        super::RowContract::PreserveBatch,
         |params: ConcatParams, schema| {
             if !params.columns.iter().all(|name| is_identifier(name)) {
                 return Err(NativePluginError::InvalidParameters);
@@ -105,6 +108,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         "privacy.mask",
         VALUE_STRING,
+        super::IssueMode::None,
         |params: MaskParams| {
             if params.keep_last > 128 {
                 return Err(NativePluginError::InvalidParameters);
@@ -154,6 +158,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::country::NORMALIZE_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: CountryParams| {
             use crate::country::{CountryLookup, UNKNOWN};
             let country =
@@ -186,6 +191,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         units::CONVERT_ID,
         &[(VALUE, Some(ArrowDataType::Float64))],
+        super::IssueMode::Declared,
         |params: UnitParams| {
             let conversion =
                 units::Conversion::new(params.from_unit, params.to_unit).map_err(execution)?;
@@ -218,6 +224,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::calendar::CONVERT_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: CalendarParams| {
             use crate::calendar::{
                 CalendarConverter, ConversionError, INVALID_DATE, OUTSIDE_RANGE,
@@ -258,6 +265,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         comparison::VALIDATE_COMPARE_ID,
         &[(VALUE, None), ("other", None)],
+        super::IssueMode::Declared,
         |params: CompareParams, fields| {
             comparison::validate_dtypes(fields[0].1.dtype(), fields[1].1.dtype())
                 .map_err(execution)?;
@@ -294,6 +302,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::projection::STRUCT_FIELD_ID,
         &[(VALUE, None)],
+        super::IssueMode::None,
         |params: FieldParams, fields| {
             let (_, source) = &fields[0];
             let ArrowDataType::Struct(children) = source.dtype() else {
@@ -325,6 +334,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
             ("left", Some(ArrowDataType::Float64)),
             ("right", Some(ArrowDataType::Float64)),
         ],
+        super::IssueMode::Declared,
         |params: CalculateParams| {
             Ok(move |inputs: &[Input<'_>]| {
                 let [left, right] = inputs else {
@@ -363,6 +373,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::iban::NORMALIZE_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: IbanNormalize| {
             Ok(move |inputs: &[Input<'_>]| {
                 contact(
@@ -384,6 +395,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::iban::VALIDATE_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: IbanValidate| {
             use crate::iban::{self, Issue};
             let validator = iban::Validator::new(&params.registry_version, params.formats)
@@ -425,6 +437,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
             ("supplier", Some(ArrowDataType::Utf8View)),
             ("sku", Some(ArrowDataType::Utf8View)),
         ],
+        super::IssueMode::Declared,
         |params: SkuParams| {
             let catalog = crate::sku::Catalog::new(&params.catalog_version, params.entries)
                 .map_err(execution)?;
@@ -459,6 +472,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         date_arithmetic::DATE_ADD_ID,
         VALUE_DATE,
+        super::IssueMode::Declared,
         |params: Offset| {
             let offset =
                 date_arithmetic::DateOffset::new(params.months, params.days).map_err(execution)?;
@@ -488,6 +502,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         date_arithmetic::DATE_EXTRACT_ID,
         VALUE_DATE,
+        super::IssueMode::Declared,
         |params: Extract| {
             Ok(move |inputs: &[Input<'_>]| {
                 let input = &inputs[0];
@@ -516,6 +531,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         date_arithmetic::FISCAL_PERIOD_ID,
         VALUE_DATE,
+        super::IssueMode::Declared,
         |params: Fiscal| {
             let calendar =
                 date_arithmetic::FiscalCalendar::new(params.start_month, params.year_label)
@@ -552,6 +568,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         business_days::BUSINESS_DAYS_ID,
         DATE_PAIR,
+        super::IssueMode::Declared,
         |params: Business| {
             let holidays = params
                 .holidays
@@ -591,6 +608,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         date_text::DATE_PARSE_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: DateFormat| {
             let parser = date_text::DateParser::new(&params.format).map_err(execution)?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -610,6 +628,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         date_text::DATE_FORMAT_ID,
         VALUE_DATE,
+        super::IssueMode::Declared,
         |params: DateFormat| {
             let formatter = date_text::DateFormatter::new(&params.format).map_err(execution)?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -639,6 +658,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         column_split::SPLIT_ID,
         VALUE_STRING,
+        super::IssueMode::None,
         |params: Split| {
             let split = column_split::ColumnSplit::new(params.separator, params.fields)
                 .map_err(execution)?;
@@ -655,6 +675,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         text_transform::VALIDATE_REGEX_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: Pattern| {
             let regex = text_transform::TextRegex::new(&params.pattern).map_err(execution)?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -690,6 +711,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         text_transform::REPLACE_ID,
         VALUE_STRING,
+        super::IssueMode::None,
         |params: Replace| {
             let replace =
                 text_transform::TextReplace::new(params.pattern, params.replacement, params.regex)
@@ -709,6 +731,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::currency::CURRENCY_NORMALIZE_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: AliasParams| {
             let aliases =
                 crate::currency::CurrencyAliases::new(params.aliases).map_err(execution)?;
@@ -738,6 +761,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::mapping::MAPPING_REPLACE_ID,
         VALUE_STRING,
+        super::IssueMode::None,
         |params: MapParams| {
             let mapping = crate::mapping::StringMapping::new(params.mapping).map_err(execution)?;
             Ok(move |inputs: &[Input<'_>]| Ok(plain_value(mapping.replace(inputs[0].array()?))))
@@ -753,6 +777,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::mapping::LOOKUP_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: LookupParams| {
             let mapping = crate::mapping::StringMapping::new(params.mapping).map_err(execution)?;
             let lookup =
@@ -783,6 +808,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         nulls::NULL_NORMALIZE_ID,
         VALUE_STRING,
+        super::IssueMode::None,
         |params: NullParams| {
             let markers = nulls::NullMarkers::new(params.values).map_err(execution)?;
             Ok(move |inputs: &[Input<'_>]| Ok(plain_value(markers.apply(inputs[0].array()?))))
@@ -799,6 +825,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         text_transform::NORMALIZE_ID,
         VALUE_STRING,
+        super::IssueMode::None,
         |params: NormalizeParams| {
             Ok(move |inputs: &[Input<'_>]| {
                 let value = params.form.apply(inputs[0].array()?).map_err(execution)?;
@@ -819,6 +846,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         registry,
         crate::regional_decimal::PARSE_DECIMAL_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: DecimalParams| {
             let parser = crate::regional_decimal::RegionalDecimal::new(
                 params.decimal_separator,
@@ -891,6 +919,7 @@ pub(super) fn register_money(registry: &mut PluginRegistry<&'static str, Plugin>
         registry,
         money::MONEY_PARSE_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: ParseParams| {
             let format = params.format;
             let amount = regional_decimal::RegionalDecimal::new(
@@ -925,6 +954,7 @@ pub(super) fn register_money(registry: &mut PluginRegistry<&'static str, Plugin>
         registry,
         money::MONEY_FORMAT_ID,
         &[(VALUE, None)],
+        super::IssueMode::None,
         |params: FormatParams, fields| {
             decimal_scale(fields)?;
             let formatter = money::MoneyFormatter::new(
@@ -946,6 +976,7 @@ pub(super) fn register_money(registry: &mut PluginRegistry<&'static str, Plugin>
         registry,
         money::MONEY_ROUND_ID,
         &[(VALUE, None)],
+        super::IssueMode::None,
         |params: RoundParams, fields| {
             if usize::from(params.scale) > decimal_scale(fields)? {
                 return Err(execution(money::MONEY_ROUND_SCALE_ERROR));

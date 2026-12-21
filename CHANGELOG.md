@@ -9,6 +9,8 @@
   checkpointed processing, diagnostic sinks and POSIX generation recovery.
 - Check the native output schema with `datamorph-native validate` and inspect
   the plan with `datamorph-native explain` before running a pipeline.
+- List active native plugin IDs with `datamorph-native plugins list` and read
+  validated plugin manifests from the Rust registry.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL

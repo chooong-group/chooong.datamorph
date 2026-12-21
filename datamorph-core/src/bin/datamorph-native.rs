@@ -1,5 +1,10 @@
 use std::{
-    collections::BTreeMap, env, error::Error, ffi::OsStr, fs::File, io, path::PathBuf,
+    collections::BTreeMap,
+    env,
+    error::Error,
+    ffi::{OsStr, OsString},
+    io,
+    path::PathBuf,
     process::ExitCode,
 };
 
@@ -12,11 +17,60 @@ use rust::{
 
 const RUN_USAGE: &str = "datamorph-native <run|validate|explain> CONFIG [--diagnostic-key-file PATH] [--pseudonymization-key-file PATH] [--edifact-archive PATH] [--source-root DIR --output-root DIR --scratch-root DIR]";
 
+const LIST_USAGE: &str =
+    "datamorph-native plugins list [--pseudonymization-key-file PATH] [--edifact-archive PATH]";
+
+#[derive(Default)]
+struct PluginOptions {
+    pseudonymization: Option<PathBuf>,
+    edifact: Option<PathBuf>,
+}
+
+impl PluginOptions {
+    fn option(&mut self, flag: &OsStr) -> Option<&mut Option<PathBuf>> {
+        match flag.to_str() {
+            Some("--pseudonymization-key-file") => Some(&mut self.pseudonymization),
+            Some("--edifact-archive") => Some(&mut self.edifact),
+            _ => None,
+        }
+    }
+
+    fn registry(self) -> Result<NativePlugins, Box<dyn Error>> {
+        let mut plugins = NativePlugins::default();
+        if let Some(path) = self.pseudonymization {
+            plugins.enable_pseudonymization(&ConfigurationFile::Key.load(&path)?)?;
+        }
+        if let Some(path) = self.edifact {
+            plugins.enable_edifact(EdifactDirectory::open_d96a(&path)?, None)?;
+        }
+        Ok(plugins)
+    }
+}
+
+fn list_plugins(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    if args.next().as_deref() != Some(OsStr::new("list")) {
+        return Err(LIST_USAGE.into());
+    }
+    let mut options = PluginOptions::default();
+    while let Some(flag) = args.next() {
+        let target = options
+            .option(&flag)
+            .filter(|target| target.is_none())
+            .ok_or(LIST_USAGE)?;
+        *target = Some(PathBuf::from(args.next().ok_or(LIST_USAGE)?));
+    }
+    let registry = options.registry()?;
+    let mut plugins = registry.ids().collect::<Vec<_>>();
+    plugins.sort_unstable();
+    print_json(&serde_json::json!({"plugins": plugins}))
+}
+
 fn run() -> Result<(), Box<dyn Error>> {
     let mut args = env::args_os().skip(1);
     let command = args.next();
     if command.as_deref() == Some(OsStr::new("--help")) {
         println!("{RUN_USAGE}");
+        println!("{LIST_USAGE}");
         println!("datamorph-native version");
         #[cfg(unix)]
         println!("datamorph-native recover MANIFEST");
@@ -24,6 +78,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
     if command.as_deref() == Some(OsStr::new("version")) && args.len() == 0 {
         return print_json(&serde_json::json!({"version": env!("CARGO_PKG_VERSION")}));
+    }
+    if command.as_deref() == Some(OsStr::new("plugins")) {
+        return list_plugins(args);
     }
     let file = PathBuf::from(args.next().ok_or(RUN_USAGE)?);
     #[cfg(unix)]
@@ -37,7 +94,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         _ => return Err(RUN_USAGE.into()),
     };
     let mut roots = [Vec::new(), Vec::new(), Vec::new()];
-    let (mut diagnostic, mut pseudonymization, mut edifact) = (None, None, None);
+    let mut diagnostic = None;
+    let mut plugins = PluginOptions::default();
     while let Some(flag) = args.next() {
         let path = PathBuf::from(args.next().ok_or(RUN_USAGE)?);
         if let Some(index) = match flag.to_str() {
@@ -49,11 +107,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             roots[index].push(path);
             continue;
         }
-        let target = match flag.to_str() {
-            Some("--diagnostic-key-file") => &mut diagnostic,
-            Some("--pseudonymization-key-file") => &mut pseudonymization,
-            Some("--edifact-archive") => &mut edifact,
-            _ => return Err(RUN_USAGE.into()),
+        let target = if flag == "--diagnostic-key-file" {
+            &mut diagnostic
+        } else {
+            plugins.option(&flag).ok_or(RUN_USAGE)?
         };
         if target.is_some() {
             return Err(RUN_USAGE.into());
@@ -72,14 +129,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(not(unix))]
         return Err("restricted filesystem mode requires Linux".into());
     }
-    let mut plugins = NativePlugins::default();
-    if let Some(path) = pseudonymization {
-        plugins.enable_pseudonymization(&ConfigurationFile::Key.load(&path)?)?;
-    }
-    if let Some(path) = edifact {
-        plugins.enable_edifact(EdifactDirectory::from_d96a(File::open(path)?)?, None)?;
-    }
-    let plan = pipeline.compile(&plugins)?;
+    let plan = pipeline.compile(&plugins.registry()?)?;
     match command {
         PipelineCommand::Run => print_json(&plan.run()?),
         PipelineCommand::Explain => print_json(&serde_json::json!({"plan": plan.explain()})),

@@ -35,6 +35,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         datetime::PARSE_ID,
         VALUE_STRING,
+        super::IssueMode::Declared,
         |params: ParseParams| {
             let parser = DatetimeParser::new(&params.format).map_err(execution)?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -60,6 +61,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         datetime::CONVERT_ID,
         &[(VALUE, None)],
+        super::IssueMode::None,
         |params: ZoneParams, fields| {
             let (_, field) = &fields[0];
             let ArrowDataType::Timestamp(unit, Some(_)) = field.dtype() else {
@@ -78,6 +80,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         datetime::LOCALIZE_ID,
         &[(VALUE, None)],
+        super::IssueMode::Declared,
         |params: LocalizeParams, fields| {
             let (_, field) = &fields[0];
             let ArrowDataType::Timestamp(unit, None) = *field.dtype() else {

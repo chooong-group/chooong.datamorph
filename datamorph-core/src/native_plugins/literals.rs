@@ -203,6 +203,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         nulls::FILL_NULL_ID,
         &[(VALUE, None)],
+        super::IssueMode::None,
         |params: FillParams, fields| {
             let literal = replacement(fields[0].1.dtype(), &params.value)?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -218,6 +219,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         numeric_range::VALIDATE_RANGE_ID,
         &[(VALUE, None)],
+        super::IssueMode::Declared,
         |params: RangeParams, fields| {
             let check = range_check(fields[0].1.dtype(), params)?;
             Ok(move |inputs: &[Input<'_>]| {

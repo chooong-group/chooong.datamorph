@@ -39,14 +39,6 @@ impl<Id: Eq + Hash, Plugin> PluginRegistry<Id, Plugin> {
         self.0.get(id)
     }
 
-    pub(crate) fn get_entry<Key>(&self, id: &Key) -> Option<(&Id, &Plugin)>
-    where
-        Id: Borrow<Key>,
-        Key: Eq + Hash + ?Sized,
-    {
-        self.0.get_key_value(id)
-    }
-
     pub fn ids(&self) -> impl Iterator<Item = &Id> {
         self.0.keys()
     }
@@ -58,6 +50,7 @@ impl<Id: Eq + Hash, Plugin> PluginRegistry<Id, Plugin> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PinError {
+    InvalidAllowedId,
     InvalidDistributionName,
     InvalidPins,
     MissingPins,
@@ -67,6 +60,7 @@ pub enum PinError {
 impl fmt::Display for PinError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            Self::InvalidAllowedId => "allowed_external_ids must contain non-empty IDs",
             Self::InvalidDistributionName => "invalid plugin distribution name",
             Self::InvalidPins => "expected distinct distributions and exact package versions",
             Self::MissingPins => {
@@ -132,22 +126,30 @@ pub fn normalized_distribution_name(name: &str) -> Result<String, PinError> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum EntryPointRejection {
+    UnapprovedId,
     UnapprovedVersion,
     DuplicateId,
 }
 
 /// Validate package pins and reserve IDs before an adapter imports any code.
-/// The caller selects the candidate entry-point IDs from its explicit allowlist.
 pub struct EntryPointAdmission {
     trusted: BTreeMap<String, String>,
     occupied: HashSet<String>,
+    allowed: HashSet<String>,
 }
 
 impl EntryPointAdmission {
     pub fn new(
         occupied: HashSet<String>,
         pins: Vec<(String, Option<String>)>,
+        allowed: HashSet<String>,
     ) -> Result<Self, PinError> {
+        if allowed
+            .iter()
+            .any(|id| id.trim_matches(is_config_whitespace).is_empty())
+        {
+            return Err(PinError::InvalidAllowedId);
+        }
         if pins.is_empty() {
             return Err(PinError::MissingPins);
         }
@@ -168,7 +170,11 @@ impl EntryPointAdmission {
                 Ok((name, version))
             })
             .collect::<Result<_, PinError>>()?;
-        Ok(Self { trusted, occupied })
+        Ok(Self {
+            trusted,
+            occupied,
+            allowed,
+        })
     }
 
     pub fn trusted_name(&self, name: &str) -> Result<Option<String>, PinError> {
@@ -183,6 +189,9 @@ impl EntryPointAdmission {
         normalized_name: &str,
         version: Option<&'a str>,
     ) -> Result<&'a str, EntryPointRejection> {
+        if !self.allowed.contains(id) {
+            return Err(EntryPointRejection::UnapprovedId);
+        }
         let version = version
             .filter(|value| self.trusted.get(normalized_name).map(String::as_str) == Some(*value))
             .ok_or(EntryPointRejection::UnapprovedVersion)?;
@@ -223,9 +232,14 @@ mod tests {
         let mut policy = EntryPointAdmission::new(
             HashSet::from(["core.cast".into()]),
             vec![("DATA-Morph.Tools".into(), Some("1.2.0".into()))],
+            HashSet::from(["example.import".into(), "core.cast".into()]),
         )
         .unwrap();
         let name = policy.trusted_name("Data_Morph--Tools").unwrap().unwrap();
+        assert_eq!(
+            policy.approve("example.unlisted", &name, Some("1.2.0")),
+            Err(EntryPointRejection::UnapprovedId)
+        );
         assert_eq!(name, "data-morph-tools");
         assert_eq!(policy.trusted_name("other-tools").unwrap(), None);
         assert_eq!(

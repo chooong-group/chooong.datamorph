@@ -560,6 +560,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "industry.edifact.orders.parse",
         &[("message", Some(ArrowDataType::Utf8View))],
+        super::IssueMode::Declared,
         |params: Params| {
             if !(1..=LIMIT_BYTES).contains(&params.max_message_bytes)
                 || !(1..=LIMIT_LINES).contains(&params.max_lines)

@@ -27,6 +27,14 @@ Use `run` to validate the records. The CLI accepts local JSON configuration
 files up to 8 MiB. It uses the same [publication and recovery guarantees](pipelines.md#target-publication)
 as Python.
 
+## Native plugin catalog
+
+`datamorph-native plugins list` returns the sorted IDs available to a native
+pipeline. The default list contains the bundled native plugins. Supply
+`--pseudonymization-key-file PATH` for `privacy.pseudonymize` and
+`--edifact-archive PATH` for the two plugins that use the UNECE D.96A directory.
+Use the same options when you run a pipeline with those plugins.
+
 ## Host options
 
 - On Linux, restrict pipeline paths with `--source-root DIR`,

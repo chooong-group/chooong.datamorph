@@ -677,8 +677,14 @@ impl PluginCatalog {
 #[pymethods]
 impl EntryPointAdmission {
     #[new]
-    fn new(occupied: HashSet<String>, pins: Vec<(String, Option<String>)>) -> PyResult<Self> {
-        Ok(Self(registry::EntryPointAdmission::new(occupied, pins)?))
+    fn new(
+        occupied: HashSet<String>,
+        pins: Vec<(String, Option<String>)>,
+        allowed: HashSet<String>,
+    ) -> PyResult<Self> {
+        Ok(Self(registry::EntryPointAdmission::new(
+            occupied, pins, allowed,
+        )?))
     }
 
     fn trusted_name(&self, name: &Bound<'_, PyString>) -> PyResult<Option<String>> {
@@ -700,6 +706,10 @@ impl EntryPointAdmission {
             .approve(id.to_str()?, normalized_name.to_str()?, version)
         {
             Ok(version) => Ok(version.to_owned()),
+            Err(EntryPointRejection::UnapprovedId) => Err(PyValueError::new_err(format!(
+                "plugin {}: entry point ID is not approved",
+                id.repr()?.to_str()?,
+            ))),
             Err(EntryPointRejection::UnapprovedVersion) => Err(PyValueError::new_err(format!(
                 "plugin {}: installed version of {} is not approved",
                 id.repr()?.to_str()?,

@@ -258,6 +258,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "geo.coordinates.validate",
         POINT,
+        super::IssueMode::Declared,
         |_: NoParams| {
             Ok(|inputs: &[Input<'_>]| {
                 point(
@@ -270,9 +271,13 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             })
         },
     );
-    super::register(registry, "geo.geojson.point", POINT, |_: NoParams| {
-        Ok(geojson)
-    });
+    super::register(
+        registry,
+        "geo.geojson.point",
+        POINT,
+        super::IssueMode::Declared,
+        |_: NoParams| Ok(geojson),
+    );
     super::register(
         registry,
         "geo.distance.haversine",
@@ -282,6 +287,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             ("to_lon", Some(ArrowDataType::Float64)),
             ("to_lat", Some(ArrowDataType::Float64)),
         ],
+        super::IssueMode::Declared,
         |_: NoParams| Ok(distance),
     );
     super::register(
@@ -291,6 +297,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             (X, Some(ArrowDataType::Float64)),
             (Y, Some(ArrowDataType::Float64)),
         ],
+        super::IssueMode::Declared,
         |params: TransformParams| {
             if params.source.crs == params.target.crs {
                 return Err(execution(

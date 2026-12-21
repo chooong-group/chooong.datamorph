@@ -456,6 +456,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "insurance.policy.id.normalize",
         &[(POLICY_ID, Some(ArrowDataType::Utf8View))],
+        super::IssueMode::Declared,
         |params: IdParams| {
             let normalizer = CanonicalId::new(params.profile)?;
             Ok(move |inputs: &[Input<'_>]| {
@@ -477,6 +478,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             (START, Some(ArrowDataType::Date32)),
             (END, Some(ArrowDataType::Date32)),
         ],
+        super::IssueMode::Declared,
         |params: PeriodParams| Ok(move |inputs: &[Input<'_>]| period(inputs, &params)),
     );
     super::register(
@@ -488,6 +490,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             (START, Some(ArrowDataType::Date32)),
             (END, Some(ArrowDataType::Date32)),
         ],
+        super::IssueMode::Declared,
         |params: ClaimParams| Ok(move |inputs: &[Input<'_>]| claim(inputs, params.end_inclusive)),
     );
     super::register(
@@ -498,6 +501,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             (POLICY_ID, Some(ArrowDataType::Utf8View)),
             ("reference_date", Some(ArrowDataType::Date32)),
         ],
+        super::IssueMode::Declared,
         |params: LookupParams| {
             let histories = Histories::new(params)?;
             Ok(move |inputs: &[Input<'_>]| lookup(inputs, &histories))

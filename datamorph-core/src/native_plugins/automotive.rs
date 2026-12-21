@@ -169,6 +169,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "automotive.vin.normalize",
         VIN,
+        super::IssueMode::Declared,
         |params: Normalize| {
             Ok(move |inputs: &[Input<'_>]| {
                 contact(
@@ -186,6 +187,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "automotive.vin.validate",
         VIN,
+        super::IssueMode::Declared,
         |params: Validate| Ok(move |inputs: &[Input<'_>]| validate_vin(inputs, params.profile)),
     );
 
@@ -193,6 +195,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "automotive.odometer.convert",
         &[("reading", None), ("unit", Some(ArrowDataType::Utf8View))],
+        super::IssueMode::Declared,
         |_: NoParams, fields| {
             let (_, field) = &fields[0];
             let scale = money::decimal_scale(field.dtype())
@@ -265,6 +268,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             ("current_at", None),
             ("current_km", None),
         ],
+        super::IssueMode::Declared,
         |_: NoParams, fields| {
             let previous_time = fields[0].1.dtype();
             if !matches!(previous_time, ArrowDataType::Timestamp(_, _))

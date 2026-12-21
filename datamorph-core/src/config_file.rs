@@ -1,7 +1,7 @@
 //! Bounded loading for local pipeline configuration and diagnostic key files.
 
 use std::fmt;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -72,19 +72,24 @@ impl std::error::Error for ConfigFileError {
     }
 }
 
+pub(crate) fn open_regular(path: &Path) -> Result<File, ConfigFileError> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(ConfigFileError::Open)?;
+    if !file.metadata().map_err(ConfigFileError::Read)?.is_file() {
+        return Err(ConfigFileError::NotRegular);
+    }
+    Ok(file)
+}
+
 impl ConfigurationFile {
     pub fn load(self, path: &Path) -> Result<Vec<u8>, ConfigFileError> {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = options.open(path).map_err(ConfigFileError::Open)?;
-        if !file.metadata().map_err(ConfigFileError::Read)?.is_file() {
-            return Err(ConfigFileError::NotRegular);
-        }
+        let file = open_regular(path)?;
         let maximum = match self {
             Self::Pipeline => MAX_CONFIG_BYTES,
             Self::Key => MAX_KEY_BYTES,

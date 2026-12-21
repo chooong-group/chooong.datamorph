@@ -672,6 +672,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         registry,
         "core.cast",
         &[(VALUE, None)],
+        super::IssueMode::Declared,
         |params: Params, fields| {
             let target = dtype(&params.dtype.parse().map_err(execution)?)?;
             let plan = Plan::bind(fields[0].1.dtype(), &target, params.float_rounding, 0)?;
