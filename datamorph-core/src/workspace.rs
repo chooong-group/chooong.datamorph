@@ -37,7 +37,7 @@ pub fn lease_for_cleanup(
     if suffix.len() != 8
         || !suffix
             .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
     {
         return Ok(None);
     }

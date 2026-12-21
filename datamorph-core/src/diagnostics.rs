@@ -53,6 +53,46 @@ impl DiagnosticAction {
     }
 }
 
+pub const RAW_VALUE_CHARS: usize = 256;
+pub const MIN_KEY_BYTES: usize = 32;
+
+/// A policy bound to one field by the host. A missing policy excludes the raw value.
+#[derive(Clone)]
+pub enum DiagnosticValue {
+    Include,
+    Mask,
+    Pseudonymize {
+        prefix: Vec<u8>,
+        key: ring::hmac::Key,
+    },
+}
+
+impl DiagnosticValue {
+    pub fn pseudonymize(prefix: Vec<u8>, key: &[u8]) -> Result<Self, DiagnosticConfigError> {
+        if key.len() < MIN_KEY_BYTES {
+            return Err(DiagnosticConfigError::ShortKey);
+        }
+        Ok(Self::Pseudonymize {
+            prefix,
+            key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key),
+        })
+    }
+
+    pub fn render(&self, value: &str) -> String {
+        match self {
+            Self::Include => value.chars().take(RAW_VALUE_CHARS).collect(),
+            Self::Mask => "***".to_owned(),
+            Self::Pseudonymize { prefix, key } => {
+                let mut context = ring::hmac::Context::with_key(key);
+                context.update(prefix);
+                context.update(value.as_bytes());
+                let tag = context.sign();
+                crate::file_digest::hex_digest(tag.as_ref())
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ErrorAction {
     Abort,
@@ -100,6 +140,7 @@ pub enum DiagnosticConfigError {
     RejectRowsRequired,
     ErrorSinkRequired,
     DuplicateField,
+    ShortKey,
 }
 
 impl fmt::Display for DiagnosticConfigError {
@@ -112,6 +153,9 @@ impl fmt::Display for DiagnosticConfigError {
             Self::InvalidDomain => "invalid diagnostic domain",
             Self::RejectRowsRequired => "the error sink and raw values require action 'reject_row'",
             Self::ErrorSinkRequired => "diagnostic value policies require an error sink",
+            Self::ShortKey => {
+                "diagnostic pseudonymization requires a runtime key of at least 32 bytes"
+            }
             Self::DuplicateField => "diagnostic value policies must have distinct fields",
         })
     }

@@ -11,6 +11,21 @@ use polars_arrow::{
 
 use crate::parquet::{CheckpointReadError, CheckpointReader, ROW_GROUP_ROWS};
 
+pub(crate) fn diagnostic_fields() -> Vec<Field> {
+    [
+        ("record_index", ArrowDataType::UInt64),
+        ("step_id", ArrowDataType::Utf8View),
+        ("plugin", ArrowDataType::Utf8View),
+        ("code", ArrowDataType::Utf8View),
+        ("message", ArrowDataType::Utf8View),
+        ("field", ArrowDataType::Utf8View),
+        ("raw_value", ArrowDataType::Utf8View),
+    ]
+    .into_iter()
+    .map(|(name, dtype)| Field::new(name.into(), dtype, true))
+    .collect()
+}
+
 pub struct DiagnosticRule {
     pub flag: String,
     pub step_id: String,
@@ -111,15 +126,6 @@ impl DiagnosticEvents {
     }
 
     pub fn read_batch(&mut self, maximum: usize) -> Result<Option<StructArray>, EventReadError> {
-        const FIELDS: [&str; 7] = [
-            "record_index",
-            "step_id",
-            "plugin",
-            "code",
-            "message",
-            "field",
-            "raw_value",
-        ];
         if maximum == 0 || maximum > ROW_GROUP_ROWS {
             return Err(EventReadError::Layout);
         }
@@ -191,11 +197,7 @@ impl DiagnosticEvents {
                 .into_iter()
                 .map(|column| Utf8ViewArray::from(column).boxed()),
         );
-        let fields = FIELDS
-            .into_iter()
-            .zip(&arrays)
-            .map(|(name, array)| Field::new(name.into(), array.dtype().clone(), true))
-            .collect();
+        let fields = diagnostic_fields();
         StructArray::try_new(ArrowDataType::Struct(fields), rows, arrays, None)
             .map(Some)
             .map_err(|_| EventReadError::Layout)

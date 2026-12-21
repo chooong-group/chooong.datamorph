@@ -102,6 +102,23 @@ pub fn encode_batch(batch: &StructArray, csv: bool) -> Result<StructArray, TextE
         .map_err(|_| TextEncodingError::Unsupported)
 }
 
+pub(crate) fn diagnostic_scalar(
+    array: &dyn Array,
+    row: usize,
+) -> Result<Option<String>, TextEncodingError> {
+    if array.dtype().is_nested() {
+        return Ok(None);
+    }
+    let scalar = array.sliced(row, 1);
+    let scalar = normalize(scalar.as_ref(), None).map_err(|_| TextEncodingError::Value(0))?;
+    let text = cast_default(scalar.as_ref(), &Dtype::Utf8View)
+        .map_err(|_| TextEncodingError::Unsupported)?;
+    Ok(typed::<Utf8ViewArray>(text.as_ref())
+        .map_err(|_| TextEncodingError::Unsupported)?
+        .get(0)
+        .map(str::to_owned))
+}
+
 fn typed<T: Array + 'static>(array: &dyn Array) -> Result<&T, Invalid> {
     array.as_any().downcast_ref().ok_or(Invalid::Layout)
 }

@@ -80,6 +80,7 @@ impl RunBudget {
 
     /// Account for checkpoint and fragment paths after checking the deadline.
     pub fn scratch(&self, files: &[PathBuf]) -> Result<(), RunBudgetError> {
+        self.deadline()?;
         check_files(files, self.limits.scratch_bytes, BudgetItem::Scratch)
     }
 

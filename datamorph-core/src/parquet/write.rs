@@ -7,7 +7,7 @@ use std::{
 
 use polars_arrow::{
     array::{Array, StructArray},
-    datatypes::{ArrowSchema, Field},
+    datatypes::{ArrowDataType, ArrowSchema, Field},
 };
 use polars_error::PolarsError;
 use polars_parquet::{
@@ -15,6 +15,7 @@ use polars_parquet::{
     write::{
         CompressionOptions, Compressor, DynIter, DynStreamingIterator, FallibleStreamingIterator,
         FileWriter, StatisticsOptions, Version, WriteOptions, array_to_columns, get_dtype_encoding,
+        schema_to_metadata_key,
     },
 };
 
@@ -114,10 +115,49 @@ impl<W: Write> ParquetBatchWriter<W> {
 
     pub fn finish(mut self) -> Result<u64, ParquetWriteError> {
         self.writer.end(None)?;
+        self.flush()
+    }
+
+    /// Keep Arrow views in memory and publish offsets-based Arrow metadata for readers.
+    pub(crate) fn finish_interoperable(mut self) -> Result<u64, ParquetWriteError> {
+        let schema = self
+            .writer
+            .schema()
+            .iter_values()
+            .map(|field| {
+                let field = interoperable_field(field.clone());
+                (field.name.clone(), field)
+            })
+            .collect();
+        self.writer
+            .end(Some(vec![schema_to_metadata_key(&schema)]))?;
+        self.flush()
+    }
+
+    fn flush(self) -> Result<u64, ParquetWriteError> {
         self.writer
             .into_inner()
             .flush()
             .map_err(ParquetWriteError::Io)?;
         Ok(self.rows)
     }
+}
+
+fn interoperable_field(mut field: Field) -> Field {
+    use ArrowDataType as Dtype;
+    field.dtype = match field.dtype {
+        Dtype::Utf8View => Dtype::LargeUtf8,
+        Dtype::BinaryView => Dtype::LargeBinary,
+        Dtype::List(item) => Dtype::List(Box::new(interoperable_field(*item))),
+        Dtype::LargeList(item) => Dtype::LargeList(Box::new(interoperable_field(*item))),
+        Dtype::FixedSizeList(item, size) => {
+            Dtype::FixedSizeList(Box::new(interoperable_field(*item)), size)
+        }
+        Dtype::Struct(fields) => {
+            Dtype::Struct(fields.into_iter().map(interoperable_field).collect())
+        }
+        Dtype::Map(item, sorted) => Dtype::Map(Box::new(interoperable_field(*item)), sorted),
+        dtype => dtype,
+    };
+    field
 }

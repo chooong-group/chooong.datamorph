@@ -805,6 +805,28 @@ fn source_io_error(error: io::Error, path: Option<&Path>) -> PyErr {
     PyOSError::new_err((code, message, filename))
 }
 
+#[cfg(windows)]
+#[pyfunction]
+fn private_windows_directory(py: Python<'_>, path: PathBuf) -> PyResult<()> {
+    py.detach(|| crate::windows_acl::private_directory(&path))
+        .map_err(|error| source_io_error(error, Some(&path)))
+}
+
+#[cfg(windows)]
+#[pyfunction]
+fn copy_windows_acl(py: Python<'_>, staged: PathBuf, destination: PathBuf) -> PyResult<()> {
+    py.detach(|| crate::windows_acl::copy(&staged, &destination))
+        .map_err(|error| source_io_error(error, Some(&destination)))
+}
+
+#[cfg(windows)]
+#[pyfunction]
+fn windows_publication_identity(py: Python<'_>, path: PathBuf) -> PyResult<(u64, u128)> {
+    py.detach(|| crate::windows_acl::identity(&path))
+        .map(|identity| (identity.volume, identity.file))
+        .map_err(|error| source_io_error(error, Some(&path)))
+}
+
 #[pyfunction]
 fn file_sha256(py: Python<'_>, path: PathBuf) -> PyResult<String> {
     py.detach(|| {
@@ -1790,10 +1812,13 @@ impl PyNdjsonOutputWriter {
     }
 }
 
+type RawDiagnosticInput = (String, bool, Vec<u8>, Option<Vec<u8>>);
+
 #[pyclass(module = "chooong.datamorph.rust", name = "RejectingTextReader")]
 struct PyRejectingTextReader {
     source: text::source::TextSource<BufReader<File>>,
     flags: Vec<String>,
+    raw_columns: Vec<Option<String>>,
     resume: Option<(u64, u64)>,
 }
 
@@ -1848,6 +1873,7 @@ impl PyRejectingTextReader {
             Ok(source) => Ok(Some(Self {
                 source,
                 flags,
+                raw_columns: Vec::new(),
                 resume: None,
             })),
             Err(TextSourceError::Csv {
@@ -1896,8 +1922,37 @@ impl PyRejectingTextReader {
         Ok(Some(Self {
             source,
             flags,
+            raw_columns: Vec::new(),
             resume: None,
         }))
+    }
+
+    fn bind_raw(&mut self, columns: Vec<Option<RawDiagnosticInput>>) -> PyResult<()> {
+        use crate::diagnostics::DiagnosticValue;
+        let mut aliases = Vec::with_capacity(columns.len());
+        let mut policies = Vec::with_capacity(columns.len());
+        for column in columns {
+            if let Some((alias, mask, prefix, key)) = column {
+                aliases.push(Some(alias));
+                let policy = if mask {
+                    DiagnosticValue::Mask
+                } else if let Some(key) = key {
+                    DiagnosticValue::pseudonymize(prefix, &key)
+                        .map_err(|error| PyValueError::new_err(error.to_string()))?
+                } else {
+                    DiagnosticValue::Include
+                };
+                policies.push(Some(policy));
+            } else {
+                aliases.push(None);
+                policies.push(None);
+            }
+        }
+        self.source
+            .set_raw_policy(policies)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        self.raw_columns = aliases;
+        Ok(())
     }
 
     #[getter]
@@ -1906,12 +1961,13 @@ impl PyRejectingTextReader {
     }
 
     fn read(&mut self, py: Python<'_>, rows: usize, bytes: usize) -> PyResult<Option<TextBatch>> {
-        use polars_arrow::array::BooleanArray;
+        use polars_arrow::array::{BooleanArray, MutableBinaryViewArray, Utf8ViewArray};
         use text::source::{SourceBatch, TextSourceError};
         let position = self.source.position();
         let SourceBatch {
             rows: batch,
             issues,
+            raw_values,
         } = match py.detach(|| self.source.read_batch(rows, bytes)) {
             Ok(Some(batch)) => batch,
             Ok(None) => return Ok(None),
@@ -1935,8 +1991,17 @@ impl PyRejectingTextReader {
             let mut fields = batch.fields().to_vec();
             let mut columns = batch.values().to_vec();
             let mut masks = vec![vec![false; count]; self.flags.len()];
-            for issue in issues {
-                masks[issue.column][(issue.record_index - position.index) as usize] = true;
+            let mut raw = self
+                .raw_columns
+                .iter()
+                .map(|name| name.as_ref().map(|_| vec![None; count]))
+                .collect::<Vec<_>>();
+            for (issue, value) in issues.into_iter().zip(raw_values) {
+                let row = (issue.record_index - position.index) as usize;
+                masks[issue.column][row] = true;
+                if let Some(Some(column)) = raw.get_mut(issue.column) {
+                    column[row] = value;
+                }
             }
             for (name, mask) in self.flags.iter().zip(masks) {
                 fields.push(Field::new(
@@ -1945,6 +2010,24 @@ impl PyRejectingTextReader {
                     true,
                 ));
                 columns.push(BooleanArray::from_slice(mask).boxed());
+            }
+            for (name, values) in self.raw_columns.iter().zip(raw) {
+                if let (Some(name), Some(values)) = (name, values) {
+                    let mut array = MutableBinaryViewArray::<str>::new();
+                    for value in values {
+                        if let Some(text) = value {
+                            array.push_value(text);
+                        } else {
+                            array.push_null();
+                        }
+                    }
+                    fields.push(Field::new(
+                        name.as_str().into(),
+                        ArrowDataType::Utf8View,
+                        true,
+                    ));
+                    columns.push(Utf8ViewArray::from(array).boxed());
+                }
             }
             StructArray::try_new(ArrowDataType::Struct(fields), count, columns, None)
                 .map(TextBatch)
@@ -2306,6 +2389,12 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_base64, module)?)?;
     module.add_function(wrap_pyfunction!(parse_timestamp_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(read_configuration_file, module)?)?;
+    #[cfg(windows)]
+    {
+        module.add_function(wrap_pyfunction!(private_windows_directory, module)?)?;
+        module.add_function(wrap_pyfunction!(copy_windows_acl, module)?)?;
+        module.add_function(wrap_pyfunction!(windows_publication_identity, module)?)?;
+    }
     module.add_function(wrap_pyfunction!(file_sha256, module)?)?;
     module.add_function(wrap_pyfunction!(commit_staged_file, module)?)?;
     #[cfg(unix)]

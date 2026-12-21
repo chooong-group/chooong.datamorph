@@ -11,6 +11,8 @@ from chooong.datamorph.adapters.acl import set_extended_acl
 if sys.platform == "win32":
     from ctypes import WinDLL, WinError
     from ctypes.wintypes import BOOL, DWORD, HANDLE, LPCWSTR, LPVOID
+
+    from chooong.datamorph.rust import windows_publication_identity
 else:
     from chooong.datamorph.rust import PublicationLock, prepare_publication_permissions
 
@@ -27,8 +29,8 @@ def publication_lock(directory: Path) -> Iterator[None]:
     # Lock the directory identity. All spellings of a target entry must use
     # the same lock, and replacing an entry must not replace its lock.
     if sys.platform == "win32":
-        info = directory.stat()
-        name = f"Global\\DataMorph.Publish.{info.st_dev:x}.{info.st_ino:x}"
+        volume, file = windows_publication_identity(directory)
+        name = f"Global\\DataMorph.Publish.{volume:x}.{file:x}"
         kernel = WinDLL("kernel32", use_last_error=True)
         kernel.CreateMutexW.argtypes = (LPVOID, BOOL, LPCWSTR)
         kernel.CreateMutexW.restype = HANDLE

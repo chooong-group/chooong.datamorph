@@ -29,7 +29,7 @@ from chooong.datamorph.core.config import (
     TextSourceConfig,
     UnknownFields,
 )
-from chooong.datamorph.core.diagnostics import DiagnosticPolicy
+from chooong.datamorph.core.diagnostics import DiagnosticAction, DiagnosticPolicy
 from chooong.datamorph.core.errors import (
     DataMorphError,
     ErrorOperation,
@@ -424,11 +424,13 @@ class TextReader:
                 return
             offset = resume
             native = None
-        if self.issues and all(issue.raw_alias is None for issue in self.issues):
+        if self.issues:
             checked = self.rejection_reader(limit, decoder, (offset, index))
             if checked is not None:
                 while (arrow := checked.read(size, max_bytes)) is not None:
-                    batch = pl.DataFrame(arrow)
+                    batch = pl.DataFrame(arrow).select(
+                        cs.by_name(*(column.name for column in self.columns), *self.issue_schema())
+                    )
                     index += batch.height
                     self.check_row_index(index)
                     yield batch
@@ -447,7 +449,7 @@ class TextReader:
         ]
         limits = (decoder.depth, decoder.nodes)
         if isinstance(source, CsvSource):
-            return RejectingTextReader.csv(
+            reader = RejectingTextReader.csv(
                 self.path,
                 columns,
                 limit,
@@ -456,17 +458,33 @@ class TextReader:
                 source.encoding,
                 limits if source.nested is CsvNested.JSON else None,
             )
-        return RejectingTextReader.ndjson(
-            self.path,
-            columns,
-            limit,
-            position,
-            limits,
-            (
-                source.missing_fields is MissingFields.ERROR,
-                source.unknown_fields is UnknownFields.IGNORE,
-            ),
-        )
+        else:
+            reader = RejectingTextReader.ndjson(
+                self.path,
+                columns,
+                limit,
+                position,
+                limits,
+                (
+                    source.missing_fields is MissingFields.ERROR,
+                    source.unknown_fields is UnknownFields.IGNORE,
+                ),
+            )
+        if reader is not None and any(issue.raw_alias is not None for issue in self.issues):
+            reader.bind_raw(
+                [
+                    (
+                        issue.raw_alias,
+                        value.action is DiagnosticAction.MASK,
+                        value.prefix,
+                        value.key,
+                    )
+                    if issue.raw_alias is not None and (value := issue.diagnostic_value) is not None
+                    else None
+                    for issue in self.issues
+                ]
+            )
+        return reader
 
     def generic_batches(
         self,

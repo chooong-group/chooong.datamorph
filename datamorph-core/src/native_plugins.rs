@@ -333,6 +333,10 @@ impl BoundPlugin {
         matches!(self.id, records::MARK_ID | records::REMOVE_ID)
     }
 
+    pub(crate) fn removes_rows(&self) -> bool {
+        self.id == records::REMOVE_ID
+    }
+
     /// Apply a configured step. Expressions replace or append their named
     /// output column. Table plugins return the next table themselves.
     /// Issue masks and source fields refer to the input of this step.

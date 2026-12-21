@@ -1,6 +1,6 @@
 //! Typed source batches and field-level diagnostics for logical text records.
 
-use std::{borrow::Cow, fmt, io::BufRead};
+use std::{borrow::Cow, fmt, fmt::Write, io::BufRead};
 
 use polars_arrow::array::StructArray;
 
@@ -12,6 +12,7 @@ use super::{
 use crate::{
     config::{CsvDialect, TextSchema},
     csv::{CsvEncoding, CsvError, CsvReader, CsvRecord},
+    diagnostics::DiagnosticValue,
     json_record::{self, JsonDecodeError, JsonErrorKind, JsonValue},
     ndjson::{NdjsonError, NdjsonLines},
 };
@@ -47,6 +48,8 @@ pub enum TextSourceError {
     ExpandedRecord(u64),
     Compatibility(u64),
     Batch(FlatTextError),
+    PolicyWidth,
+    PositionOverflow,
 }
 
 impl From<FlatTextError> for TextSourceError {
@@ -66,19 +69,23 @@ impl fmt::Display for TextSourceError {
             Self::Value(issue) => write!(
                 formatter,
                 "record {}, column {}: value does not match the declared type",
-                issue.record_index + 1,
+                u128::from(issue.record_index) + 1,
                 issue.column
             ),
             Self::ExpandedRecord(index) => write!(
                 formatter,
                 "record {} exceeds the native Arrow batch capacity",
-                index + 1
+                u128::from(*index) + 1
             ),
             Self::Compatibility(index) => write!(
                 formatter,
                 "record {} needs the compatibility decoder",
-                index + 1
+                u128::from(*index) + 1
             ),
+            Self::PolicyWidth => {
+                formatter.write_str("diagnostic policies must match the text source schema")
+            }
+            Self::PositionOverflow => formatter.write_str("text source position exceeds UInt64"),
             Self::Batch(error) => fmt::Display::fmt(error, formatter),
         }
     }
@@ -126,6 +133,8 @@ enum Input<R> {
 pub struct SourceBatch {
     pub rows: StructArray,
     pub issues: Vec<SourceIssue>,
+    /// Redacted values in issue order. No original value crosses the source boundary.
+    pub raw_values: Vec<Option<String>>,
 }
 
 pub struct TextSource<R> {
@@ -137,6 +146,7 @@ pub struct TextSource<R> {
     index: u64,
     finished: bool,
     on_value_error: ValueErrors,
+    raw_policy: Vec<Option<DiagnosticValue>>,
 }
 
 impl<R: BufRead> TextSource<R> {
@@ -182,6 +192,7 @@ impl<R: BufRead> TextSource<R> {
             index,
             finished,
             on_value_error,
+            raw_policy: Vec::new(),
         })
     }
 
@@ -205,7 +216,40 @@ impl<R: BufRead> TextSource<R> {
             index,
             finished: false,
             on_value_error,
+            raw_policy: Vec::new(),
         })
+    }
+
+    pub fn set_raw_policy(
+        &mut self,
+        policy: Vec<Option<DiagnosticValue>>,
+    ) -> Result<(), TextSourceError> {
+        if policy.len() != self.columns.len() {
+            return Err(TextSourceError::PolicyWidth);
+        }
+        self.raw_policy = policy;
+        Ok(())
+    }
+
+    fn policy(&self, column: usize) -> Option<&DiagnosticValue> {
+        self.raw_policy.get(column).and_then(Option::as_ref)
+    }
+
+    pub fn empty_batch(&self) -> StructArray {
+        use polars_arrow::{
+            array::new_empty_array,
+            datatypes::{ArrowDataType, Field},
+        };
+        let fields = self
+            .columns
+            .iter()
+            .map(|column| Field::new(column.name.as_str().into(), column.kind.dtype(), true))
+            .collect::<Vec<_>>();
+        let arrays = fields
+            .iter()
+            .map(|field| new_empty_array(field.dtype().clone()))
+            .collect();
+        StructArray::new(ArrowDataType::Struct(fields), 0, arrays, None)
     }
 
     pub fn position(&self) -> SourcePosition {
@@ -243,6 +287,7 @@ impl<R: BufRead> TextSource<R> {
             .collect();
         let mut slots = ValueSlots::new(true);
         let mut issues = Vec::new();
+        let mut raw_values = Vec::new();
         let (mut count, mut size) = (0, 0);
         while count < rows {
             let Some(record) = self.next_record()? else {
@@ -257,7 +302,8 @@ impl<R: BufRead> TextSource<R> {
             let parsed = self.parse_record(&record)?;
             let mut row = Vec::with_capacity(parsed.len());
             let mut row_issues = Vec::new();
-            for (column, cell) in parsed.into_iter().enumerate() {
+            let mut row_raw = Vec::new();
+            for (column, (cell, raw)) in parsed.into_iter().enumerate() {
                 if let Some(value) = cell {
                     row.push(value);
                 } else {
@@ -269,6 +315,7 @@ impl<R: BufRead> TextSource<R> {
                         return Err(TextSourceError::Value(issue));
                     }
                     row_issues.push(issue);
+                    row_raw.push(raw);
                     row.push(Value::Null);
                 }
             }
@@ -281,12 +328,25 @@ impl<R: BufRead> TextSource<R> {
             }
             append_row(&mut values, row);
             issues.extend(row_issues);
+            raw_values.extend(row_raw);
             count += 1;
             size += length;
-            self.offset += length as u64;
-            self.index += 1;
+            self.offset = self
+                .offset
+                .checked_add(length as u64)
+                .ok_or(TextSourceError::PositionOverflow)?;
+            self.index = self
+                .index
+                .checked_add(1)
+                .ok_or(TextSourceError::PositionOverflow)?;
         }
-        Ok(finish_batch(&self.columns, values, count)?.map(|rows| SourceBatch { rows, issues }))
+        Ok(
+            finish_batch(&self.columns, values, count)?.map(|rows| SourceBatch {
+                rows,
+                issues,
+                raw_values,
+            }),
+        )
     }
 
     fn next_record(&mut self) -> Result<Option<Record>, TextSourceError> {
@@ -311,10 +371,7 @@ impl<R: BufRead> TextSource<R> {
         }
     }
 
-    fn parse_record<'a>(
-        &self,
-        record: &'a Record,
-    ) -> Result<Vec<Option<Value<'a>>>, TextSourceError> {
+    fn parse_record<'a>(&self, record: &'a Record) -> Result<Vec<ParsedCell<'a>>, TextSourceError> {
         match (&self.input, record) {
             (Input::Csv(_, json), Record::Csv(record)) => self
                 .columns
@@ -323,28 +380,28 @@ impl<R: BufRead> TextSource<R> {
                 .enumerate()
                 .map(|(index, (column, value))| {
                     let Some(cell) = value.as_deref() else {
-                        return Ok(Some(Value::Null));
+                        return Ok((Some(Value::Null), None));
                     };
-                    if column.kind.is_nested() {
+                    let value = if column.kind.is_nested() {
                         let limits = json.expect("nested CSV source requires JSON options");
                         match json_record::decode(cell, limits.max_depth, limits.max_nodes) {
                             Ok(value) if !compatible_numbers(&value) => {
-                                Err(TextSourceError::Compatibility(self.index))
+                                return Err(TextSourceError::Compatibility(self.index));
                             }
-                            Ok(value) => Ok(FieldPolicy::default().convert(&column.kind, value)),
+                            Ok(value) => FieldPolicy::default().convert(&column.kind, value),
                             Err(cause)
                                 if matches!(
                                     cause.kind,
                                     JsonErrorKind::StructureLimit | JsonErrorKind::NativeDepth
                                 ) =>
                             {
-                                Err(TextSourceError::Json {
+                                return Err(TextSourceError::Json {
                                     index: self.index,
                                     column: Some(index),
                                     cause,
-                                })
+                                });
                             }
-                            Err(_) => Ok(None),
+                            Err(_) => None,
                         }
                     } else {
                         if matches!(column.kind, ColumnType::Float32 | ColumnType::Float64)
@@ -352,8 +409,14 @@ impl<R: BufRead> TextSource<R> {
                         {
                             return Err(TextSourceError::Compatibility(self.index));
                         }
-                        Ok(column.kind.parse(Cow::Borrowed(cell), true))
-                    }
+                        column.kind.parse(Cow::Borrowed(cell), true)
+                    };
+                    let raw = if value.is_none() {
+                        self.policy(index).map(|policy| policy.render(cell))
+                    } else {
+                        None
+                    };
+                    Ok((value, raw))
                 })
                 .collect(),
             (Input::Ndjson(_, options), Record::Ndjson(line, _)) => {
@@ -377,7 +440,22 @@ impl<R: BufRead> TextSource<R> {
                 let values = self
                     .columns
                     .iter()
-                    .map(|column| policy.member(&mut object, &column.name, &column.kind))
+                    .enumerate()
+                    .map(|(index, column)| {
+                        let Some(cell) = object.swap_remove(column.name.as_str()) else {
+                            return ((!policy.missing_error).then_some(Value::Null), None);
+                        };
+                        let raw = self.policy(index).and_then(|_| RawJson::capture(&cell));
+                        let value = policy.convert(&column.kind, cell);
+                        let rendered = if value.is_none() {
+                            self.policy(index)
+                                .zip(raw)
+                                .map(|(policy, raw)| raw.render(policy))
+                        } else {
+                            None
+                        };
+                        (value, rendered)
+                    })
                     .collect();
                 if !options.ignore_unknown_fields && !object.is_empty() {
                     return Err(TextSourceError::UnknownKey(self.index));
@@ -387,6 +465,86 @@ impl<R: BufRead> TextSource<R> {
             _ => unreachable!("record comes from the reader's input format"),
         }
     }
+}
+
+type ParsedCell<'a> = (Option<Value<'a>>, Option<String>);
+
+enum RawJson<'a> {
+    Text(Cow<'a, str>),
+    Decimal(&'a str),
+}
+
+impl<'a> RawJson<'a> {
+    fn capture(value: &JsonValue<'a>) -> Option<Self> {
+        match value {
+            JsonValue::String(text) => Some(Self::Text(text.clone())),
+            JsonValue::Boolean(value) => Some(Self::Text(Cow::Borrowed(if *value {
+                "True"
+            } else {
+                "False"
+            }))),
+            JsonValue::Number(number) if number.integer => {
+                Some(Self::Text(Cow::Borrowed(if number.text == "-0" {
+                    "0"
+                } else {
+                    number.text
+                })))
+            }
+            JsonValue::Number(number) => Some(Self::Decimal(number.text)),
+            _ => None,
+        }
+    }
+
+    fn render(self, policy: &DiagnosticValue) -> String {
+        match self {
+            Self::Text(text) => policy.render(&text),
+            Self::Decimal(text) => policy.render(&decimal_repr(text)),
+        }
+    }
+}
+
+// Match the decimal spelling exposed by version 1 for an invalid JSON numeric field.
+fn decimal_repr(text: &str) -> String {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    let (mantissa, exponent) = unsigned
+        .split_once(['e', 'E'])
+        .map_or((unsigned, 0), |(m, e)| {
+            (m, e.parse::<i64>().expect("compatible JSON exponent"))
+        });
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = whole.to_owned() + fraction;
+    let digits = digits.trim_start_matches('0');
+    let digits = if digits.is_empty() { "0" } else { digits };
+    let exponent = exponent - fraction.len() as i64;
+    let adjusted = exponent + digits.len() as i64 - 1;
+    let mut formatted = String::new();
+    if unsigned.len() != text.len() {
+        formatted.push('-');
+    }
+    if exponent <= 0 && adjusted >= -6 {
+        let point = digits.len() as i64 + exponent;
+        if point <= 0 {
+            formatted.push_str("0.");
+            formatted.extend(std::iter::repeat_n('0', (-point) as usize));
+            formatted.push_str(digits);
+        } else {
+            let (whole, fraction) = digits.split_at(point as usize);
+            formatted.push_str(whole);
+            if !fraction.is_empty() {
+                formatted.push('.');
+                formatted.push_str(fraction);
+            }
+        }
+    } else {
+        let (head, tail) = digits.split_at(1);
+        formatted.push_str(head);
+        if !tail.is_empty() {
+            formatted.push('.');
+            formatted.push_str(tail);
+        }
+        write!(&mut formatted, "E{adjusted:+}").expect("write to string");
+    }
+    formatted
 }
 
 fn source_columns(schema: TextSchema<ColumnType>) -> Vec<Column> {

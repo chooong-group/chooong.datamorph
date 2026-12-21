@@ -1,0 +1,1195 @@
+//! Local file ports for the native executor.
+
+use std::{
+    fs::{self, File},
+    io::{self, BufReader, BufWriter},
+    path::{Path, PathBuf},
+};
+
+use polars_arrow::{
+    array::{MutableBinaryViewArray, PrimitiveArray, StructArray, Utf8ViewArray},
+    compute::aggregate::estimated_bytes_size,
+    datatypes::{ArrowDataType, Field},
+};
+
+use super::{
+    DiagnosticEvent, Diagnostics, ExecuteOptions, ExecutionError, ExecutionPlan, ExecutionPorts,
+    Report, Step, component,
+};
+use crate::{
+    config::TextSchema,
+    csv_output::{CsvOutputColumn, CsvOutputFormat, CsvWriter},
+    diagnostics::{DiagnosticValue, ErrorAction},
+    filesystem::{CommitMode, commit_file},
+    native_plugins::NativePlugins,
+    ndjson::NdjsonWriter,
+    parquet::{CheckpointReader, ParquetBatchWriter, ParquetSourceLimits, ROW_GROUP_ROWS},
+    run_budget::{RunBudget, RunLimits},
+    text::{
+        ColumnType, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES, NdjsonOptions,
+        output::encode_batch,
+        source::{CsvSourceOptions, SourceBatch, SourcePosition, TextSource, ValueErrors},
+    },
+};
+
+pub enum FileSource {
+    Parquet(ParquetSourceLimits),
+    Csv {
+        schema: TextSchema<ColumnType>,
+        options: CsvSourceOptions,
+    },
+    Ndjson {
+        schema: TextSchema<ColumnType>,
+        options: NdjsonOptions,
+    },
+}
+
+pub enum OutputFormat {
+    Csv(CsvOutputFormat, bool),
+    Ndjson,
+    Parquet,
+    ParquetWideStrings,
+}
+
+pub struct FileTarget {
+    pub path: PathBuf,
+    pub format: OutputFormat,
+    pub overwrite: bool,
+}
+
+#[derive(Default)]
+pub struct SourceChecks {
+    pub min_rows: u64,
+    pub max_rows: Option<u64>,
+    pub sha256: Option<String>,
+}
+
+#[derive(Default)]
+pub struct HostLimits {
+    pub memory_bytes: Option<u64>,
+    pub cpu_millicores: Option<u64>,
+    pub max_tasks: Option<u64>,
+}
+
+pub struct GenerationTarget {
+    pub manifest: PathBuf,
+    pub overwrite: bool,
+}
+
+pub struct FilePipeline {
+    pub source: PathBuf,
+    pub format: FileSource,
+    pub checks: SourceChecks,
+    pub steps: Vec<Step>,
+    pub sink: FileTarget,
+    pub errors: Option<FileTarget>,
+    pub action: ErrorAction,
+    pub diagnostics: Diagnostics,
+    pub limits: RunLimits,
+    pub record_bytes: Option<usize>,
+    pub batch_rows: usize,
+    pub batch_bytes: usize,
+    pub host_limits: HostLimits,
+    pub scratch_directory: Option<PathBuf>,
+    pub publication: Option<GenerationTarget>,
+    pub max_complete_table_bytes: Option<usize>,
+}
+
+enum Reader {
+    Parquet(CheckpointReader, Option<StructArray>),
+    Text(TextSource<BufReader<File>>, &'static str),
+}
+
+impl Reader {
+    fn open(
+        path: &Path,
+        format: FileSource,
+        diagnostics: &Diagnostics,
+        limit: usize,
+    ) -> Result<Self, ExecutionError> {
+        let open = || regular_file(path).map(BufReader::new);
+        let (mut text, id) = match format {
+            FileSource::Parquet(limits) => {
+                return Ok(Self::Parquet(
+                    CheckpointReader::open_source(path, limits).map_err(component)?,
+                    None,
+                ));
+            }
+            FileSource::Csv { schema, options } => (
+                TextSource::csv(
+                    open()?,
+                    schema,
+                    options,
+                    limit,
+                    ValueErrors::RejectRow,
+                    SourcePosition::default(),
+                )
+                .map_err(component)?,
+                "source.csv",
+            ),
+            FileSource::Ndjson { schema, options } => (
+                TextSource::ndjson(
+                    open()?,
+                    schema,
+                    options,
+                    limit,
+                    ValueErrors::RejectRow,
+                    SourcePosition::default(),
+                )
+                .map_err(component)?,
+                "source.ndjson",
+            ),
+        };
+        let fields = text.empty_batch();
+        let policy = fields
+            .fields()
+            .iter()
+            .map(|field| match diagnostics.fields.get(field.name.as_str()) {
+                Some(value) => value.clone(),
+                None if diagnostics.include_raw_value => Some(DiagnosticValue::Include),
+                None => None,
+            })
+            .collect();
+        text.set_raw_policy(policy).map_err(component)?;
+        Ok(Self::Text(text, id))
+    }
+
+    fn schema(&self) -> StructArray {
+        match self {
+            Self::Parquet(reader, _) => reader.empty_batch(),
+            Self::Text(reader, _) => reader.empty_batch(),
+        }
+    }
+
+    fn read(
+        &mut self,
+        max_rows: usize,
+        max_bytes: usize,
+        record_limit: Option<usize>,
+    ) -> Result<Option<SourceBatch>, ExecutionError> {
+        match self {
+            Self::Parquet(reader, pending) => {
+                let Some(rows) = pending
+                    .take()
+                    .map(Ok)
+                    .or_else(|| reader.read_group(None).transpose())
+                    .transpose()
+                    .map_err(component)?
+                else {
+                    return Ok(None);
+                };
+                let mut len = rows.len().min(max_rows);
+                let mut batch = rows.clone();
+                batch.slice(0, len);
+                while len > 1 && estimated_bytes_size(&batch) > max_bytes {
+                    len = len.div_ceil(2);
+                    batch.slice(0, len);
+                }
+                if estimated_bytes_size(&batch) > max_bytes {
+                    return Err(ExecutionError::Resource(
+                        "Parquet row exceeds the batch byte limit",
+                    ));
+                }
+                if let Some(limit) = record_limit
+                    && estimated_bytes_size(&batch) > limit
+                    && (0..len).any(|index| {
+                        let mut row = batch.clone();
+                        row.slice(index, 1);
+                        estimated_bytes_size(&row) > limit
+                    })
+                {
+                    return Err(ExecutionError::Resource(
+                        "Parquet row exceeds the record byte limit",
+                    ));
+                }
+                if len < rows.len() {
+                    let mut rest = rows;
+                    rest.slice(len, rest.len() - len);
+                    *pending = Some(rest);
+                }
+                Ok(Some(SourceBatch {
+                    rows: batch,
+                    issues: Vec::new(),
+                    raw_values: Vec::new(),
+                }))
+            }
+            Self::Text(reader, _) => reader.read_batch(max_rows, max_bytes).map_err(component),
+        }
+    }
+}
+
+type WriteFile = BufWriter<File>;
+
+enum Sink {
+    Csv(CsvWriter<WriteFile>),
+    Ndjson(NdjsonWriter<WriteFile>),
+    Parquet(Box<ParquetBatchWriter<WriteFile>>, Option<Vec<Field>>),
+}
+
+impl Sink {
+    fn open(
+        path: &Path,
+        fields: &[Field],
+        format: OutputFormat,
+        limit: usize,
+    ) -> Result<Self, ExecutionError> {
+        let file = BufWriter::new(File::options().create_new(true).write(true).open(path)?);
+        match format {
+            OutputFormat::Csv(options, nested) => {
+                if !nested && fields.iter().any(|field| is_nested(field.dtype())) {
+                    return Err(ExecutionError::Configuration(
+                        "CSV output contains nested values; set sink.nested to json",
+                    ));
+                }
+                let columns = fields
+                    .iter()
+                    .map(|field| CsvOutputColumn {
+                        name: field.name.to_string(),
+                        is_string: matches!(
+                            field.dtype(),
+                            ArrowDataType::Utf8
+                                | ArrowDataType::LargeUtf8
+                                | ArrowDataType::Utf8View
+                        ),
+                    })
+                    .collect::<Vec<_>>();
+                Ok(Self::Csv(
+                    CsvWriter::new(file, &columns, options, limit).map_err(component)?,
+                ))
+            }
+            OutputFormat::Ndjson => Ok(Self::Ndjson(NdjsonWriter::new(file, Some(limit)))),
+            OutputFormat::Parquet | OutputFormat::ParquetWideStrings => {
+                let projected = fields.iter().map(parquet_field).collect::<Vec<_>>();
+                let differs = fields != projected;
+                if differs && matches!(format, OutputFormat::Parquet) {
+                    return Err(ExecutionError::Configuration(
+                        "Parquet output contains a 128-bit integer; narrow it with core.cast or set sink.wide_integers to string",
+                    ));
+                }
+                Ok(Self::Parquet(
+                    Box::new(ParquetBatchWriter::new(file, &projected).map_err(component)?),
+                    differs.then_some(projected),
+                ))
+            }
+        }
+    }
+
+    fn write(&mut self, batch: &StructArray) -> Result<(), ExecutionError> {
+        match self {
+            Self::Csv(writer) => writer
+                .write_batch(&encode_batch(batch, true).map_err(component)?)
+                .map_err(component),
+            Self::Ndjson(writer) => writer
+                .write_batch(&encode_batch(batch, false).map_err(component)?)
+                .map_err(component),
+            Self::Parquet(writer, projection) => {
+                let projected;
+                let batch = if let Some(fields) = projection {
+                    let arrays = batch
+                        .values()
+                        .iter()
+                        .zip(fields.iter())
+                        .map(|(array, field)| {
+                            if array.dtype() == field.dtype() {
+                                Ok(array.clone())
+                            } else {
+                                polars_compute::cast::cast_default(array.as_ref(), field.dtype())
+                                    .map_err(component)
+                            }
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    projected = StructArray::new(
+                        ArrowDataType::Struct(fields.clone()),
+                        batch.len(),
+                        arrays,
+                        None,
+                    );
+                    &projected
+                } else {
+                    batch
+                };
+                for start in (0..batch.len()).step_by(ROW_GROUP_ROWS) {
+                    let mut group = batch.clone();
+                    group.slice(start, ROW_GROUP_ROWS.min(batch.len() - start));
+                    writer.write_group(&group).map_err(component)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(self) -> Result<(), ExecutionError> {
+        match self {
+            Self::Csv(writer) => writer.finish().map(drop).map_err(Into::into),
+            Self::Ndjson(writer) => writer.finish().map(drop).map_err(Into::into),
+            Self::Parquet(writer, _) => writer.finish_interoperable().map(drop).map_err(component),
+        }
+    }
+}
+
+fn parquet_field(field: &Field) -> Field {
+    let mut field = field.clone();
+    field.dtype = match field.dtype {
+        ArrowDataType::Int128 | ArrowDataType::UInt128 => ArrowDataType::Utf8View,
+        ArrowDataType::List(inner) => ArrowDataType::List(Box::new(parquet_field(&inner))),
+        ArrowDataType::LargeList(inner) => {
+            ArrowDataType::LargeList(Box::new(parquet_field(&inner)))
+        }
+        ArrowDataType::FixedSizeList(inner, size) => {
+            ArrowDataType::FixedSizeList(Box::new(parquet_field(&inner)), size)
+        }
+        ArrowDataType::Struct(fields) => {
+            ArrowDataType::Struct(fields.iter().map(parquet_field).collect())
+        }
+        dtype => dtype,
+    };
+    field
+}
+
+fn is_nested(dtype: &ArrowDataType) -> bool {
+    matches!(
+        dtype,
+        ArrowDataType::List(_)
+            | ArrowDataType::LargeList(_)
+            | ArrowDataType::FixedSizeList(..)
+            | ArrowDataType::Struct(_)
+            | ArrowDataType::Map(..)
+    )
+}
+
+fn regular_file(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+struct Ports {
+    reader: Reader,
+    result: Sink,
+    errors: Option<Sink>,
+    pending: Vec<DiagnosticEvent>,
+    max_rows: Option<u64>,
+    batch_rows: usize,
+    batch_bytes: usize,
+    record_limit: Option<usize>,
+    input_rows: u64,
+}
+
+impl Ports {
+    fn drain_events(&mut self) -> Result<(), ExecutionError> {
+        let Some(writer) = &mut self.errors else {
+            return Ok(());
+        };
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let batch = diagnostic_batch(&self.pending);
+        self.pending.clear();
+        // Diagnostic columns are already normalized and their raw values redacted.
+        match writer {
+            Sink::Ndjson(writer) => writer.write_batch(&batch).map_err(component),
+            Sink::Parquet(writer, _) => writer.write_group(&batch).map_err(component),
+            Sink::Csv(_) => Err(ExecutionError::Configuration(
+                "diagnostics require Parquet or NDJSON",
+            )),
+        }
+    }
+}
+
+impl ExecutionPorts for Ports {
+    fn source(&mut self) -> Result<Option<SourceBatch>, ExecutionError> {
+        let next = self
+            .reader
+            .read(self.batch_rows, self.batch_bytes, self.record_limit)?;
+        if let Some(batch) = &next {
+            self.input_rows = self
+                .input_rows
+                .checked_add(batch.rows.len() as u64)
+                .ok_or(ExecutionError::Resource("source row count exceeds UInt64"))?;
+            if self.max_rows.is_some_and(|max| self.input_rows > max) {
+                return Err(ExecutionError::Resource("source exceeds max_rows"));
+            }
+        }
+        Ok(next)
+    }
+
+    fn source_id(&self) -> &'static str {
+        match self.reader {
+            Reader::Parquet(..) => "source.parquet",
+            Reader::Text(_, id) => id,
+        }
+    }
+
+    fn result(&mut self, batch: &StructArray) -> Result<(), ExecutionError> {
+        self.result.write(batch)
+    }
+
+    fn diagnostic(&mut self, event: DiagnosticEvent) -> Result<(), ExecutionError> {
+        if self.errors.is_some() {
+            self.pending.push(event);
+            if self.pending.len() >= ROW_GROUP_ROWS {
+                self.drain_events()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn diagnostic_fields() -> Vec<Field> {
+    crate::diagnostics::events::diagnostic_fields()
+}
+
+fn diagnostic_batch(events: &[DiagnosticEvent]) -> StructArray {
+    let mut ids = Vec::with_capacity(events.len());
+    let mut strings: [_; 6] = std::array::from_fn(|_| MutableBinaryViewArray::<str>::new());
+    for event in events {
+        ids.push(event.record_index);
+        let values = [
+            Some(event.step_id.as_str()),
+            Some(event.plugin.as_str()),
+            Some(event.code.as_str()),
+            Some(event.message.as_str()),
+            event.field.as_deref(),
+            event.raw_value.as_deref(),
+        ];
+        for (builder, value) in strings.iter_mut().zip(values) {
+            if let Some(value) = value {
+                builder.push_value(value);
+            } else {
+                builder.push_null();
+            }
+        }
+    }
+    let mut arrays = vec![PrimitiveArray::from_vec(ids).boxed()];
+    arrays.extend(
+        strings
+            .into_iter()
+            .map(|array| Utf8ViewArray::from(array).boxed()),
+    );
+    StructArray::new(
+        ArrowDataType::Struct(diagnostic_fields()),
+        events.len(),
+        arrays,
+        None,
+    )
+}
+
+fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+struct StagedTarget {
+    destination: PathBuf,
+    before: Option<fs::Metadata>,
+    #[cfg(windows)]
+    identity: Option<crate::windows_acl::Identity>,
+    temporary: Workspace,
+}
+
+impl StagedTarget {
+    fn prepare(
+        path: PathBuf,
+        overwrite: bool,
+        generation_artifact: bool,
+    ) -> Result<Self, ExecutionError> {
+        let before = match if generation_artifact {
+            Err(io::ErrorKind::NotFound.into())
+        } else {
+            path.symlink_metadata()
+        } {
+            Ok(info) if overwrite && info.is_file() => Some(info),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "output path already exists",
+                )
+                .into());
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+        let temporary = private_dir(parent(&path))?;
+        #[cfg(windows)]
+        let identity = before
+            .as_ref()
+            .map(|_| crate::windows_acl::identity(&path))
+            .transpose()?;
+        Ok(Self {
+            destination: path,
+            before,
+            #[cfg(windows)]
+            identity,
+            temporary,
+        })
+    }
+
+    fn staged(&self) -> PathBuf {
+        self.temporary.path().join("result")
+    }
+
+    fn publish(&self) -> Result<(), ExecutionError> {
+        #[cfg(unix)]
+        let _lock = crate::publication::PublicationLock::acquire(parent(&self.destination))
+            .map_err(component)?;
+        #[cfg(windows)]
+        let _lock = crate::windows_acl::PublicationLock::acquire(parent(&self.destination))?;
+        commit_file(
+            &self.staged(),
+            &self.destination,
+            self.prepare_commit(false)?,
+        )?;
+        Ok(())
+    }
+
+    fn prepare_commit(&self, durable: bool) -> Result<CommitMode, ExecutionError> {
+        let staged = self.staged();
+        let mode = if let Some(before) = &self.before {
+            let current = self.destination.symlink_metadata()?;
+            #[cfg(windows)]
+            if self.identity != Some(crate::windows_acl::identity(&self.destination)?) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "output changed during execution",
+                )
+                .into());
+            }
+            if !current.is_file() || !same_version(before, &current) {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "output changed during execution",
+                )
+                .into());
+            }
+            #[cfg(windows)]
+            crate::windows_acl::copy(&staged, &self.destination)?;
+            CommitMode::Replace
+        } else {
+            CommitMode::NoClobber
+        };
+        #[cfg(unix)]
+        crate::publication::prepare_permissions(
+            &File::open(&staged)?,
+            &staged,
+            self.before.as_ref().map(|_| self.destination.as_path()),
+            durable,
+        )?;
+        #[cfg(not(unix))]
+        let _ = durable;
+        Ok(mode)
+    }
+}
+
+fn same_version(old: &fs::Metadata, new: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (old.dev(), old.ino(), old.ctime(), old.ctime_nsec())
+            != (new.dev(), new.ino(), new.ctime(), new.ctime_nsec())
+        {
+            return false;
+        }
+    }
+    old.len() == new.len()
+        && old
+            .modified()
+            .ok()
+            .zip(new.modified().ok())
+            .is_some_and(|(old, new)| old == new)
+}
+
+impl FilePipeline {
+    #[cfg(unix)]
+    pub fn check_paths(
+        &self,
+        sources: &[PathBuf],
+        outputs: &[PathBuf],
+        scratch: &[PathBuf],
+    ) -> Result<(), ExecutionError> {
+        use crate::path_policy::{check_file, check_scratch, validate_roots};
+        validate_roots([sources, outputs, scratch]).map_err(component)?;
+        check_file(&self.source, sources, false).map_err(component)?;
+        check_file(&self.sink.path, outputs, true).map_err(component)?;
+        if let Some(target) = &self.errors {
+            check_file(&target.path, outputs, true).map_err(component)?;
+        }
+        if let Some(generation) = &self.publication {
+            check_file(&generation.manifest, outputs, true).map_err(component)?;
+        }
+        if let Some(directory) = &self.scratch_directory {
+            check_scratch(directory, scratch).map_err(component)?;
+        }
+        Ok(())
+    }
+
+    /// Run from local files through native plugins to staged file sinks.
+    pub fn run(mut self, plugins: &NativePlugins) -> Result<Report, ExecutionError> {
+        self.host_limits.verify()?;
+        if self.batch_rows == 0
+            || self.batch_rows > ROW_GROUP_ROWS
+            || self.batch_bytes == 0
+            || self.batch_bytes > MAX_TEXT_BATCH_BYTES
+        {
+            return Err(ExecutionError::Configuration("invalid batch limits"));
+        }
+        self.action
+            .validate_diagnostics(
+                self.diagnostics.include_raw_value,
+                self.errors.is_some(),
+                self.diagnostics.fields.keys().map(String::as_str),
+            )
+            .map_err(component)?;
+        let info = self.source.metadata()?;
+        if !info.is_file() {
+            return Err(ExecutionError::Configuration(
+                "a source must be a regular file",
+            ));
+        }
+        let source_key = self.source.canonicalize()?;
+        let key = |target: &Path| -> Result<PathBuf, ExecutionError> {
+            let name = target.file_name().ok_or(ExecutionError::Configuration(
+                "a target requires a filename",
+            ))?;
+            Ok(parent(target).canonicalize()?.join(name))
+        };
+        let result_key = key(&self.sink.path)?;
+        let error_key = self
+            .errors
+            .as_ref()
+            .map(|target| key(&target.path))
+            .transpose()?;
+        let source_identity = file_identity(&source_key)?;
+        let result_identity = file_identity(&result_key)?;
+        let error_identity = error_key
+            .as_deref()
+            .map(file_identity)
+            .transpose()?
+            .flatten();
+        if source_key == result_key
+            || error_key
+                .as_ref()
+                .is_some_and(|path| *path == source_key || *path == result_key)
+            || source_identity
+                .is_some_and(|id| Some(id) == result_identity || Some(id) == error_identity)
+            || result_identity.is_some_and(|id| Some(id) == error_identity)
+        {
+            return Err(ExecutionError::Configuration(
+                "source, result and diagnostics must designate different files",
+            ));
+        }
+        if self.publication.is_none()
+            && let Some(errors) = &error_key
+            && result_identity.is_none()
+            && error_identity.is_none()
+            && parent(&result_key) == parent(errors)
+            && names_alias(&result_key, errors)?
+        {
+            return Err(ExecutionError::Configuration(
+                "result and diagnostics name the same output entry",
+            ));
+        }
+        self.source = source_key.clone();
+        self.sink.path = result_key.clone();
+        if let Some(target) = self.errors.as_mut() {
+            target.path = error_key.clone().expect("resolved diagnostics path");
+        }
+        if let Some(expected) = &self.checks.sha256
+            && crate::file_digest::sha256_hex(regular_file(&self.source)?)? != *expected
+        {
+            return Err(ExecutionError::Configuration(
+                "source sha256 does not match the configured digest",
+            ));
+        }
+        if self
+            .errors
+            .as_ref()
+            .is_some_and(|target| matches!(target.format, OutputFormat::Csv(..)))
+        {
+            return Err(ExecutionError::Configuration(
+                "diagnostics require Parquet or NDJSON",
+            ));
+        }
+        let budget = RunBudget::start(self.limits);
+        let maximum = self
+            .record_bytes
+            .unwrap_or(MAX_TEXT_RECORD_BYTES)
+            .min(MAX_TEXT_RECORD_BYTES)
+            .min(self.batch_bytes);
+        let reader = Reader::open(&self.source, self.format, &self.diagnostics, maximum)?;
+        let plan = ExecutionPlan::compile(plugins, reader.schema().fields(), &self.steps)?;
+        let scratch = self
+            .scratch_directory
+            .as_ref()
+            .map(|directory| private_dir(directory))
+            .transpose()?;
+        let generation = self
+            .publication
+            .take()
+            .map(|generation| {
+                Generation::prepare(generation, &result_key, error_key.as_deref(), &source_key)
+            })
+            .transpose()?;
+        let generation_mode = generation.is_some();
+        let target = StagedTarget::prepare(self.sink.path, self.sink.overwrite, generation_mode)?;
+        let error_files = self
+            .errors
+            .take()
+            .map(|target| {
+                let staged = StagedTarget::prepare(target.path, target.overwrite, generation_mode)?;
+                let sink = if matches!(target.format, OutputFormat::Ndjson) {
+                    let file = BufWriter::new(
+                        File::options()
+                            .create_new(true)
+                            .write(true)
+                            .open(staged.staged())?,
+                    );
+                    Sink::Ndjson(NdjsonWriter::new(file, None))
+                } else {
+                    Sink::open(
+                        &staged.staged(),
+                        &diagnostic_fields(),
+                        target.format,
+                        maximum,
+                    )?
+                };
+                Ok::<_, ExecutionError>((staged, sink))
+            })
+            .transpose()?;
+        let (errors, sink) =
+            error_files.map_or((None, None), |(path, sink)| (Some(path), Some(sink)));
+        let mut ports = Ports {
+            reader,
+            result: Sink::open(
+                &target.staged(),
+                plan.output_schema(),
+                self.sink.format,
+                maximum,
+            )?,
+            errors: sink,
+            pending: Vec::new(),
+            max_rows: self.checks.max_rows,
+            batch_rows: self.batch_rows,
+            batch_bytes: self.batch_bytes,
+            record_limit: self.record_bytes,
+            input_rows: 0,
+        };
+        let report = plan.execute(
+            &mut ports,
+            ExecuteOptions {
+                scratch: scratch.as_ref().unwrap_or(&target.temporary).path(),
+                budget: &budget,
+                action: self.action,
+                diagnostics: &self.diagnostics,
+                max_complete_table_bytes: self.max_complete_table_bytes,
+            },
+        )?;
+        if report.input_rows < self.checks.min_rows {
+            return Err(ExecutionError::Configuration(
+                "source has fewer rows than min_rows",
+            ));
+        }
+        ports.drain_events()?;
+        ports.result.finish()?;
+        if let Some(sink) = ports.errors {
+            sink.finish()?;
+        }
+        let paths = std::iter::once(target.staged())
+            .chain(errors.iter().map(StagedTarget::staged))
+            .collect::<Vec<_>>();
+        budget.outputs(&paths).map_err(component)?;
+        if !same_version(&info, &self.source.metadata()?)
+            || source_identity != file_identity(&self.source)?
+        {
+            return Err(ExecutionError::Configuration(
+                "source changed during execution",
+            ));
+        }
+        if let Some(generation) = generation {
+            generation.publish(&target, errors.as_ref(), &report, &budget)?;
+        } else {
+            target.publish()?;
+            if let Some(errors) = &errors {
+                errors
+                    .publish()
+                    .map_err(|error| ExecutionError::PartialPublication(Box::new(error)))?;
+            }
+        }
+        Ok(report)
+    }
+}
+
+struct Workspace {
+    directory: tempfile::TempDir,
+    #[cfg(unix)]
+    _lease: crate::publication::PublicationLock,
+}
+
+impl Workspace {
+    fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+fn names_alias(first: &Path, second: &Path) -> Result<bool, ExecutionError> {
+    let directory = private_dir(parent(first))?;
+    let probe = directory.path().join("probe");
+    fs::create_dir(&probe)?;
+    let first = first.file_name().expect("resolved output name");
+    let second = second.file_name().expect("resolved diagnostics name");
+    File::options()
+        .write(true)
+        .create_new(true)
+        .open(probe.join(first))?;
+    match probe.join(second).symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn private_dir(parent: &Path) -> Result<Workspace, ExecutionError> {
+    let directory = tempfile::Builder::new()
+        .prefix(".datamorph-run-")
+        .rand_bytes(8)
+        .tempdir_in(parent)?;
+    #[cfg(unix)]
+    let lease = {
+        crate::publication::secure_staging_directory(directory.path())?;
+        let lease = crate::publication::PublicationLock::acquire(directory.path())?;
+        crate::workspace::mark_workspace(directory.path())?;
+        lease
+    };
+    #[cfg(windows)]
+    crate::windows_acl::private_directory(directory.path())?;
+    Ok(Workspace {
+        directory,
+        #[cfg(unix)]
+        _lease: lease,
+    })
+}
+
+#[cfg(unix)]
+type FileIdentity = (u64, u64);
+#[cfg(windows)]
+type FileIdentity = crate::windows_acl::Identity;
+#[cfg(not(any(unix, windows)))]
+type FileIdentity = ();
+
+fn file_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
+    let metadata = match path.metadata() {
+        Ok(info) => info,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(Some((metadata.dev(), metadata.ino())))
+    }
+    #[cfg(windows)]
+    {
+        crate::windows_acl::identity(path).map(Some)
+    }
+    #[cfg(not(any(unix, windows)))]
+    Ok(None)
+}
+
+impl HostLimits {
+    fn verify(&self) -> Result<(), ExecutionError> {
+        use crate::cgroup::{CgroupV2, Controller};
+        let configured = [
+            (
+                self.memory_bytes,
+                Controller::Memory,
+                "hard memory budget is not enforced by cgroup",
+            ),
+            (
+                self.cpu_millicores,
+                Controller::Cpu,
+                "hard CPU budget is not enforced by cgroup",
+            ),
+            (
+                self.max_tasks,
+                Controller::Tasks,
+                "hard task budget is not enforced by cgroup",
+            ),
+        ];
+        if configured.iter().all(|(limit, _, _)| limit.is_none()) {
+            return Ok(());
+        }
+        let group = CgroupV2::current().map_err(component)?;
+        for (limit, controller, message) in configured {
+            if let Some(limit) = limit
+                && group
+                    .effective_limit(controller)
+                    .map_err(component)?
+                    .is_none_or(|effective| effective > u128::from(limit))
+            {
+                return Err(ExecutionError::Resource(message));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl From<crate::publication::PublicationReadError> for ExecutionError {
+    fn from(error: crate::publication::PublicationReadError) -> Self {
+        component(error)
+    }
+}
+
+struct Generation {
+    #[cfg(unix)]
+    manifest: StagedTarget,
+}
+
+impl Generation {
+    #[cfg(unix)]
+    fn prepare(
+        config: GenerationTarget,
+        result: &Path,
+        errors: Option<&Path>,
+        source: &Path,
+    ) -> Result<Self, ExecutionError> {
+        let folder = parent(&config.manifest).canonicalize()?;
+        let name = artifact_name(&config.manifest)?;
+        let manifest = folder.join(name);
+        let manifest_identity = file_identity(&manifest)?;
+        let source_identity = file_identity(source)?;
+        if manifest == source || manifest_identity.is_some() && manifest_identity == source_identity
+        {
+            return Err(ExecutionError::Configuration(
+                "source and publication manifest must differ",
+            ));
+        }
+        let mut names = std::collections::BTreeSet::from([name.to_lowercase()]);
+        for path in std::iter::once(result).chain(errors) {
+            if parent(path) != folder
+                || !names.insert(artifact_name(path)?.to_lowercase())
+                || manifest_identity.is_some() && file_identity(path)? == manifest_identity
+            {
+                return Err(ExecutionError::Configuration(
+                    "publication requires distinct paths in a shared output directory",
+                ));
+            }
+        }
+        Ok(Self {
+            manifest: StagedTarget::prepare(manifest, config.overwrite, false)?,
+        })
+    }
+
+    #[cfg(not(unix))]
+    fn prepare(
+        _: GenerationTarget,
+        _: &Path,
+        _: Option<&Path>,
+        _: &Path,
+    ) -> Result<Self, ExecutionError> {
+        Err(ExecutionError::Configuration(
+            "generation publication requires POSIX file descriptors",
+        ))
+    }
+
+    #[cfg(unix)]
+    fn publish(
+        self,
+        target: &StagedTarget,
+        errors: Option<&StagedTarget>,
+        report: &Report,
+        budget: &RunBudget,
+    ) -> Result<(), ExecutionError> {
+        use crate::{
+            file_digest::hex_digest,
+            publication::{StagedGeneration, stage_artifact, sync_directory, write_manifest},
+        };
+        use ring::rand::{SecureRandom, SystemRandom};
+
+        let mut bytes = [0; 16];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| ExecutionError::Resource("could not generate publication ID"))?;
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        let id = hex_digest(&bytes);
+        let folder = parent(&self.manifest.destination);
+        let artifacts = self.manifest.temporary.path().join("artifacts");
+        fs::create_dir(&artifacts)?;
+        let stage = |target: &'_ StagedTarget| -> Result<_, ExecutionError> {
+            let name = artifact_name(&target.destination)?;
+            let fingerprint = stage_artifact(&target.staged(), &artifacts, name)?;
+            Ok((fingerprint.size, fingerprint.sha256))
+        };
+        let (size, sha256) = stage(target)?;
+        let output = PublicationArtifact {
+            name: artifact_name(&target.destination)?.to_owned(),
+            size,
+            sha256,
+        };
+        let errors = errors
+            .map(|target| {
+                let (size, sha256) = stage(target)?;
+                Ok::<_, ExecutionError>(PublicationArtifact {
+                    name: artifact_name(&target.destination)?.to_owned(),
+                    size,
+                    sha256,
+                })
+            })
+            .transpose()?;
+        sync_directory(&artifacts)?;
+        let run_id = format!(
+            "{}-{}-{}-{}-{}",
+            &id[..8],
+            &id[8..12],
+            &id[12..16],
+            &id[16..20],
+            &id[20..]
+        );
+        let manifest = PublicationManifest {
+            schema_version: 1,
+            run_id,
+            output,
+            errors,
+            report: report.clone(),
+        };
+        let pending_manifest = self.manifest.staged();
+        write_manifest(
+            &pending_manifest,
+            &serde_json::to_vec(&manifest).map_err(component)?,
+        )?;
+        let staged = StagedGeneration {
+            artifacts: &artifacts,
+            generation: &folder.join(manifest.generation()?),
+            pending_manifest: &pending_manifest,
+            manifest: &self.manifest.destination,
+        };
+        staged
+            .publish(
+                || budget.deadline().map_err(component),
+                || self.manifest.prepare_commit(true),
+                |folder| sync_directory(folder).map_err(Into::into),
+            )?
+            .map_err(|error: ExecutionError| ExecutionError::PublicationDurability(Box::new(error)))
+    }
+
+    #[cfg(not(unix))]
+    fn publish(
+        self,
+        _: &StagedTarget,
+        _: Option<&StagedTarget>,
+        _: &Report,
+        _: &RunBudget,
+    ) -> Result<(), ExecutionError> {
+        Err(ExecutionError::Configuration(
+            "generation publication requires POSIX file descriptors",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn artifact_name(path: &Path) -> Result<&str, ExecutionError> {
+    let name =
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(ExecutionError::Configuration(
+                "publication requires a UTF-8 artifact name",
+            ))?;
+    crate::config_file::validate_artifact_name(name).map_err(component)?;
+    Ok(name)
+}
+
+#[cfg(unix)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationArtifact {
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[cfg(unix)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct PublicationManifest {
+    pub schema_version: u32,
+    pub run_id: String,
+    pub output: PublicationArtifact,
+    pub errors: Option<PublicationArtifact>,
+    #[serde(flatten)]
+    pub report: Report,
+}
+
+#[cfg(unix)]
+impl PublicationManifest {
+    fn generation(&self) -> Result<String, ExecutionError> {
+        let invalid = || ExecutionError::Configuration("invalid publication manifest");
+        if self.schema_version != 1
+            || self.run_id.len() != 36
+            || !self.run_id.bytes().enumerate().all(|(index, ch)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    ch == b'-'
+                } else {
+                    ch.is_ascii_hexdigit()
+                }
+            })
+            || self
+                .report
+                .output_rows
+                .checked_add(self.report.rejected_rows)
+                .and_then(|total| total.checked_add(self.report.duplicate_rows_removed))
+                != Some(self.report.input_rows)
+            || self
+                .report
+                .error_counts_by_code
+                .values()
+                .try_fold(0_u64, |sum, &count| sum.checked_add(count))
+                != Some(self.report.error_count)
+            || self
+                .errors
+                .as_ref()
+                .is_some_and(|errors| self.output.name.to_lowercase() == errors.name.to_lowercase())
+        {
+            return Err(invalid());
+        }
+        Ok(format!(
+            "datamorph-generation-{}",
+            self.run_id.replace('-', "").to_ascii_lowercase()
+        ))
+    }
+
+    /// Verify the committed artifacts against the visible manifest.
+    pub fn recover(path: &Path) -> Result<Self, ExecutionError> {
+        use crate::publication::{RecoveryArtifact, RecoveryDirectory};
+        let folder = RecoveryDirectory::open(parent(path))?;
+        let name = artifact_name(path)?;
+        let data = folder.read_manifest(name.as_ref())?;
+        let manifest: Self = serde_json::from_slice(&data)
+            .map_err(|_| ExecutionError::Configuration("invalid publication manifest"))?;
+        let artifacts = std::iter::once(&manifest.output)
+            .chain(manifest.errors.as_ref())
+            .map(|item| RecoveryArtifact {
+                name: &item.name,
+                size: Some(item.size),
+                sha256: &item.sha256,
+            });
+        folder
+            .verify_generation(manifest.generation()?.as_ref(), artifacts)
+            .map_err(component)?;
+        Ok(manifest)
+    }
+}

@@ -21,6 +21,7 @@ pub mod diagnostics;
 pub mod dtypes;
 pub mod edifact_native;
 pub mod exchange;
+pub mod execution;
 pub mod file_digest;
 pub mod filesystem;
 mod gtin;
@@ -63,3 +64,6 @@ pub mod workspace;
 mod expression;
 #[cfg(feature = "python")]
 mod python;
+
+#[cfg(windows)]
+pub mod windows_acl;

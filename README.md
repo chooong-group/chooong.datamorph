@@ -1,6 +1,6 @@
 # chooong.datamorph
 
-DataMorph transforms local CSV, NDJSON and Parquet files in Python. A pipeline
+DataMorph transforms local CSV, NDJSON and Parquet files. A pipeline
 reads a source file, runs configured plugins and writes the result. It can
 reject individual rows and write separate diagnostics. Prepare or extract
 the source data before running DataMorph.
@@ -34,6 +34,26 @@ Plugins with the Python batch backend require
 | Finance | [Currency precision and historical FX](integrations/finance/README.md) |
 | Insurance | [Policy revisions and claim dates](integrations/insurance/README.md) |
 | Tax, geo and industry | [VAT, coordinates, EDIFACT, UBL 2.1 and offline invoice profiles](integrations/tax-geo-industry/README.md) |
+
+## Run without Python
+
+Build the standalone runner with Rust 1.95 and run a version 1 configuration
+from the directory its relative paths refer to.
+
+```sh
+cargo build --manifest-path datamorph-core/Cargo.toml --release --locked --no-default-features --bin datamorph-native
+datamorph-core/target/release/datamorph-native run pipeline.json
+```
+
+The runner loads native plugins and writes the row counts as JSON. It supports
+CSV, NDJSON and Parquet inputs and outputs, and NDJSON and Parquet diagnostics.
+On POSIX, use `datamorph-native recover MANIFEST` to verify a published
+generation. Linux also supports the file root options described in the
+[CLI guide](docs/cli.md#host-options). This runner is built from the checkout.
+The wheel provides the Python API and the `datamorph` CLI.
+The native Parquet reader limits footers to 64 MiB and row groups to 256 MiB
+and 1,048,576 rows. For stateful duplicate processing, configure
+`source.max_rows` or a hard Linux memory budget.
 
 ## Python API and development
 

@@ -17,13 +17,17 @@ pub fn sha256_hex(mut input: impl Read) -> io::Result<String> {
         sha.update(&buffer[..count]);
     }
 
-    let mut result = String::with_capacity(64);
+    Ok(hex_digest(&sha.finalize()))
+}
+
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
+    let mut result = String::with_capacity(bytes.len() * 2);
     const DIGITS: &[u8] = b"0123456789abcdef";
-    for byte in sha.finalize() {
+    for &byte in bytes {
         result.push(char::from(DIGITS[usize::from(byte >> 4)]));
         result.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
     }
-    Ok(result)
+    result
 }
 
 #[cfg(test)]

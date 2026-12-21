@@ -14,7 +14,7 @@ pub const ROW_GROUP_BYTES: usize = 16 * 1024 * 1024;
 mod read;
 mod write;
 
-pub use read::{CheckpointReadError, CheckpointReader};
+pub use read::{CheckpointReadError, CheckpointReader, ParquetSourceLimits};
 pub use write::{ParquetBatchWriter, ParquetWriteError};
 
 #[derive(Debug, PartialEq, Eq)]

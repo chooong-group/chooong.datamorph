@@ -1,0 +1,145 @@
+use std::{fs, path::Path, process::Command};
+
+use serde_json::{Value, json};
+
+fn invoke(folder: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_datamorph-native"))
+        .current_dir(folder)
+        .env("PATH", "")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn run(folder: &Path, configuration: &Value) -> std::process::Output {
+    fs::write(
+        folder.join("pipeline.json"),
+        serde_json::to_vec(configuration).unwrap(),
+    )
+    .unwrap();
+    invoke(folder, &["run", "pipeline.json"])
+}
+
+#[test]
+fn external_parquet_preserves_rows_across_checkpoints_and_bounds_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/formats");
+    let input = fixtures.join("external-snappy.parquet");
+    let mut config = json!({
+        "schema_version": 1,
+        "source": {"format": "parquet", "path": input},
+        "steps": [
+            {"id": "select", "plugin": "core.columns.select", "params": {"columns": ["kind", "row"]}},
+            {"id": "upper", "plugin": "core.text.upper", "inputs": {"value": "kind"}, "output": "upper"}
+        ],
+        "sink": {"format": "ndjson", "path": "result.ndjson"},
+        "execution": {"budgets": {"max_batch_rows": 1, "max_scratch_bytes": 1}}
+    });
+    let outcome = run(folder, &config);
+    assert!(!outcome.status.success());
+    assert!(
+        String::from_utf8_lossy(&outcome.stderr).contains("checkpoint and fragment bytes"),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    assert!(!folder.join("result.ndjson").exists());
+
+    config["execution"]["budgets"]["max_scratch_bytes"] = json!(1_000_000);
+    let outcome = run(folder, &config);
+    assert!(
+        outcome.status.success(),
+        "{}",
+        String::from_utf8_lossy(&outcome.stderr)
+    );
+    let report: Value = serde_json::from_slice(&outcome.stdout).unwrap();
+    let output = fs::read_to_string(folder.join("result.ndjson")).unwrap();
+    let rows = output
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), report["input_rows"].as_u64().unwrap() as usize);
+    assert_eq!(
+        rows[0],
+        json!({"kind": "matched", "row": 2, "upper": "MATCHED"})
+    );
+    assert_eq!(
+        rows[1],
+        json!({"kind": "matched", "row": 3, "upper": "MATCHED"})
+    );
+    config["source"]["path"] = json!(fixtures.join("datasift-envelope.parquet"));
+    config["sink"]["path"] = json!("invalid.ndjson");
+    let invalid = run(folder, &config);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("values[].decimal"));
+    assert!(!folder.join("invalid.ndjson").exists());
+}
+
+#[test]
+#[cfg(unix)]
+fn native_generation_keeps_source_identity_masks_raw_values_and_detects_tampering() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path();
+    fs::write(
+        folder.join("input.ndjson"),
+        b"{\"id\":1,\"code\":\"4\"}\n{\"id\":\"private\",\"code\":\"3\"}\n{\"id\":2,\"code\":\"bad\"}\n{\"id\":3,\"code\":\"5\"}\n",
+    )
+    .unwrap();
+    let config = json!({
+        "schema_version": 1,
+        "source": {"format": "ndjson", "path": "input.ndjson",
+            "schema": [{"name": "id", "dtype": "Int64"}, {"name": "code", "dtype": "String"}, {"name": "data", "dtype": "Binary"}]},
+        "steps": [
+            {"id": "select", "plugin": "core.columns.select", "params": {"columns": ["id", "code", "data"]}},
+            {"id": "cast", "plugin": "core.cast", "inputs": {"value": "code"}, "output": "number",
+                "params": {"dtype": "Int64"}}
+        ],
+        "error_handling": {"action": "reject_row", "include_raw_value": true,
+            "sink": {"format": "ndjson", "path": "errors.ndjson"},
+            "raw_value_rules": [{"field": "id", "action": "mask"}]},
+        "sink": {"format": "parquet", "path": "result.parquet"},
+        "publication": {"manifest": "manifest.json"}
+    });
+    let output = run(folder, &config);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let recovered = invoke(folder, &["recover", "manifest.json"]);
+    assert!(
+        recovered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    let manifest: Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(manifest["output_rows"], 2);
+    assert_eq!(manifest["rejected_rows"], 2);
+    let generation = manifest["run_id"].as_str().unwrap().replace('-', "");
+    let directory = folder.join(format!("datamorph-generation-{generation}"));
+    let file = std::fs::File::open(directory.join("result.parquet")).unwrap();
+    let metadata = polars_parquet::read::read_metadata(&mut std::io::BufReader::new(file)).unwrap();
+    let mut schema = polars_parquet::read::infer_schema(&metadata).unwrap();
+    use polars_arrow::datatypes::ArrowDataType;
+    schema.get_mut("data").unwrap().dtype = ArrowDataType::LargeBinary;
+    schema.get_mut("code").unwrap().dtype = ArrowDataType::LargeUtf8;
+    let expected = polars_parquet::write::schema_to_metadata_key(&schema);
+    assert_eq!(metadata.key_value_metadata, Some(vec![expected]));
+    let errors = directory.join("errors.ndjson");
+    let data = fs::read_to_string(&errors).unwrap();
+    let events = data
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(events[0]["record_index"], 1);
+    assert_eq!(events[0]["raw_value"], "***");
+    assert_eq!(events[1]["record_index"], 2);
+    assert_eq!(events[1]["raw_value"], "bad");
+    assert!(!folder.join("result.parquet").exists());
+    fs::write(errors, "tampered").unwrap();
+    assert!(
+        !invoke(folder, &["recover", "manifest.json"])
+            .status
+            .success()
+    );
+}

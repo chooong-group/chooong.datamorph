@@ -38,6 +38,12 @@ pub fn prepare_permissions(
     Ok(())
 }
 
+pub fn secure_staging_directory(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    mac_acl::apply(path, None)?;
+    std::fs::set_permissions(path, Permissions::from_mode(0o700))
+}
+
 #[cfg(target_os = "linux")]
 mod linux_acl {
     use std::{ffi::CString, fs::File, io, os::fd::AsRawFd, os::unix::ffi::OsStrExt, path::Path};

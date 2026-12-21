@@ -4,6 +4,10 @@
 
 ### Added
 
+- Run version 1 file pipelines without Python using `datamorph-native`.
+  The native runner supports external Parquet files, typed text sources,
+  checkpointed processing, diagnostic sinks and POSIX generation recovery.
+
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL
   validation uses the bundled OASIS schemas and the host's libxml2 library.
@@ -18,7 +22,8 @@
   the existing diagnostic behavior.
 - Encode typed CSV and NDJSON output batches, and read and write Parquet
   checkpoints and their ordered diagnostic events in Rust.
-- Apply POSIX output permissions and verify committed generations in Rust.
+- Apply POSIX output permissions and Windows staging and replacement ACLs in Rust.
+- Apply raw diagnostic value policies in the Rust text reader.
 
 ### Fixed
 

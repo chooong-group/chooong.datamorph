@@ -13,7 +13,7 @@ use crate::file_digest::sha256_hex;
 
 mod permissions;
 
-pub use permissions::prepare_permissions;
+pub use permissions::{prepare_permissions, secure_staging_directory};
 
 #[derive(Debug)]
 pub enum PublicationReadError {
