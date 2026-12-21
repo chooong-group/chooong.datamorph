@@ -114,8 +114,12 @@ def test_native_python_plan_is_reusable_and_keeps_its_source_snapshot(tmp_path: 
     plan = pipeline.compile_native()
     assert isinstance(plan, NativeExecutionPlan)
     assert plan.output_schema == pipeline.compile().output_schema == pl.Schema({"menge": pl.Int64})
-    assert "Mode: native Rust" in plan.explain()
-    assert not sink.exists()
+    explanation = plan.explain()
+    assert "Mode: native Rust, streaming bounded batches" in explanation
+    assert "After step 'trim', write Parquet checkpoint native-step-0.parquet" in explanation
+    assert "Read native-step-0.parquet for the next step" in explanation
+    assert f"Parquet sink: {sink}" in explanation
+    assert set(tmp_path.iterdir()) == {source}
 
     for _ in range(2):
         report = plan.run()
@@ -124,7 +128,7 @@ def test_native_python_plan_is_reusable_and_keeps_its_source_snapshot(tmp_path: 
         assert pl.read_parquet(sink)["menge"].to_list() == [2, -7, None]
     previous = sink.read_bytes()
     pl.DataFrame({"menge": ["9"]}).write_parquet(source)
-    with pytest.raises(SourceChangedError):
+    with pytest.raises(SourceChangedError, match="source changed after compile"):
         plan.run()
     assert sink.read_bytes() == previous
 
@@ -291,7 +295,8 @@ def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
     assert {item["loc"] for item in error.value.errors()} == locations
 
 
-def test_duplicate_ids_and_schema_after_each_step(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_duplicate_ids_and_schema_after_each_step(tmp_path: Path, native: bool) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": [" 1 "]}).write_parquet(source)
     original = config(source, sink)
@@ -302,24 +307,29 @@ def test_duplicate_ids_and_schema_after_each_step(tmp_path: Path) -> None:
         PipelineConfig.model_validate(raw)
 
     raw["steps"] = (parse, trim)
+    pipeline = Pipeline(PipelineConfig.model_validate(raw))
     with pytest.raises(StepValidationError, match=r"'trim'.*requires String, got Int64"):
-        Pipeline(PipelineConfig.model_validate(raw)).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
     assert not sink.exists()
 
 
-def test_compile_rejects_missing_column_and_unknown_dtype(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_compile_rejects_missing_column_and_unknown_dtype(tmp_path: Path, native: bool) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"id": [1]}).write_parquet(source)
+    pipeline = Pipeline(config(source, sink))
     with pytest.raises(StepValidationError, match=r"'trim'.*missing input column 'menge'"):
-        Pipeline(config(source, sink)).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
     pl.DataFrame({"menge": ["1"]}).write_parquet(source)
-    with pytest.raises(StepValidationError, match=r"'parse'.*params: dtype:.*unsupported dtype"):
-        Pipeline(config(source, sink, dtype="Integer")).compile()
+    pipeline = Pipeline(config(source, sink, dtype="Integer"))
+    with pytest.raises(StepValidationError, match=r"'parse'.*dtype:.*unsupported dtype"):
+        (pipeline.compile_native if native else pipeline.compile)()
     assert not sink.exists()
 
 
 @pytest.mark.parametrize("alias", ["relative", "symlink", "hardlink"])
-def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str, native: bool) -> None:
     source = tmp_path / "input.parquet"
     pl.DataFrame({"menge": ["1"]}).write_parquet(source)
     sink = tmp_path / "alias.parquet"
@@ -329,8 +339,9 @@ def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str) -> Non
         sink.symlink_to(source)
     else:
         sink.hardlink_to(source)
+    pipeline = Pipeline(config(source, sink, overwrite=True))
     with pytest.raises(ValueError, match="source and sink must designate different files"):
-        Pipeline(config(source, sink, overwrite=True)).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
 
 
 def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

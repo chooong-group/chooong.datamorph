@@ -47,20 +47,26 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
     };
     let detail_message = match &error {
         ExecutionError::Plugin {
+            step,
+            plugin,
             cause:
                 cause @ (NativePluginError::InvalidParameter { .. }
-                | NativePluginError::MissingDuplicateKey),
-            plugin,
+                | NativePluginError::MissingDuplicateKey
+                | NativePluginError::MissingColumn(_)
+                | NativePluginError::InputDtype(_)
+                | NativePluginError::UnexpectedDtype(_)
+                | NativePluginError::Roles { .. }),
             ..
-        } => Some(format!("{plugin}: {cause}")),
+        } => Some(format!("step '{step}', plugin '{plugin}': {cause}")),
         ExecutionError::NullIssue { .. }
         | ExecutionError::InvalidSourceValue { .. }
         | ExecutionError::CsvNullCollision { .. } => Some(error.to_string()),
         ExecutionError::Resource(message)
+        | ExecutionError::SourceChanged(message)
         | ExecutionError::Source(message)
         | ExecutionError::Configuration(message) => Some((*message).to_owned()),
         ExecutionError::Schema(message) => Some(message.clone()),
-        ExecutionError::Component(component) => component_detail(component.as_ref()),
+        ExecutionError::Component(component) => component_detail(component.as_ref(), phase),
         _ => None,
     };
     let failure = Failure::execution(error, phase, exit);
@@ -77,7 +83,7 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
     }
 }
 
-fn component_detail(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+fn component_detail(error: &(dyn std::error::Error + 'static), phase: Operation) -> Option<String> {
     if let Some(error) = error.downcast_ref::<TextSourceError>() {
         return match error {
             TextSourceError::Csv {
@@ -129,10 +135,16 @@ fn component_detail(error: &(dyn std::error::Error + 'static)) -> Option<String>
     if let Some(NdjsonWriteError::Limit(error)) = error.downcast_ref::<NdjsonWriteError>() {
         return Some(error.to_string());
     }
-    if let Some(error @ CheckpointReadError::UnsupportedType(..)) =
-        error.downcast_ref::<CheckpointReadError>()
-    {
-        return Some(error.to_string());
+    if let Some(error) = error.downcast_ref::<CheckpointReadError>() {
+        return match error {
+            CheckpointReadError::UnsupportedType(..) => Some(error.to_string()),
+            CheckpointReadError::Decode(_) | CheckpointReadError::Invalid
+                if matches!(phase, Operation::Compile) =>
+            {
+                Some("could not read the source schema".to_owned())
+            }
+            _ => None,
+        };
     }
     match error.downcast_ref::<RunBudgetError>() {
         Some(error @ (RunBudgetError::Deadline(_) | RunBudgetError::Limit { .. })) => {

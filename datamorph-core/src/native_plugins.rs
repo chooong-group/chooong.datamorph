@@ -56,6 +56,7 @@ pub enum NativePluginError {
         extra: Vec<String>,
     },
     MissingColumn(String),
+    InputDtype(String),
     UnexpectedDtype(String),
     ChangedSchema,
     InvalidOutput,
@@ -87,7 +88,8 @@ impl fmt::Display for NativePluginError {
                 formatter,
                 "missing input roles {missing:?}, unexpected roles {extra:?}"
             ),
-            Self::MissingColumn(name) => write!(formatter, "input column {name:?} does not exist"),
+            Self::MissingColumn(name) => write!(formatter, "missing input column '{name}'"),
+            Self::InputDtype(message) => formatter.write_str(message),
             Self::UnexpectedDtype(name) => {
                 write!(formatter, "input column {name:?} has an incompatible dtype")
             }
@@ -491,8 +493,14 @@ impl NativePlugins {
                     .enumerate()
                     .find(|(_, field)| field.name.as_str() == name)
                     .ok_or_else(|| NativePluginError::MissingColumn(name.clone()))?;
-                if dtype.is_some_and(|dtype| field.dtype() != dtype) {
-                    return Err(NativePluginError::UnexpectedDtype(name.clone()));
+                if let Some(expected) = dtype
+                    && field.dtype() != expected
+                {
+                    return Err(NativePluginError::InputDtype(format!(
+                        "input column '{name}' requires {}, got {}",
+                        crate::dtypes::dtype_name(expected),
+                        crate::dtypes::dtype_name(field.dtype())
+                    )));
                 }
                 Ok((index, field.clone()))
             })

@@ -213,8 +213,12 @@ class NativeExpressionStep:
                 )
             except PolarsError as exc:
                 raise StepValidationError("invalid expression schema") from exc
-            if any(output[mask.meta.output_name()] != pl.Boolean for mask in masks):
-                raise StepValidationError("issue masks must have Boolean dtype")
+            for rule, mask in zip(result.issues, masks, strict=True):
+                if output[mask.meta.output_name()] != pl.Boolean:
+                    raise StepValidationError(
+                        f"step {step.id!r}, plugin {step.plugin!r}: issue {rule.code!r} "
+                        "must have a Boolean mask"
+                    )
         return _BoundNativeExpression(step, masks, (value, *raw), output, tuple(issues))
 
 

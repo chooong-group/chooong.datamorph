@@ -990,7 +990,7 @@ impl FilePlan {
         } else if self.execution.requires_complete_table() {
             "complete-table processing"
         } else {
-            "bounded batches"
+            "streaming bounded batches"
         };
         let action = match self.action {
             ErrorAction::Abort => "abort on issue",
@@ -1002,6 +1002,14 @@ impl FilePlan {
             OutputFormat::Csv(..) => "CSV",
             OutputFormat::Ndjson => "NDJSON",
         };
+        lines.push("Planned logical I/O:".to_owned());
+        for (position, step) in self.execution.checkpoint_steps() {
+            let checkpoint = super::stage_checkpoint_name(position);
+            lines.push(format!(
+                "  After step '{step}', write Parquet checkpoint {checkpoint}"
+            ));
+            lines.push(format!("  Read {checkpoint} for the next step"));
+        }
         lines.push(format!(
             "{} sink: {} (overwrite={})",
             sink_label(&self.sink),
@@ -1023,7 +1031,7 @@ impl FilePlan {
             || self.source_identity != file_identity(&self.source)?
         {
             return Err(ExecutionError::SourceChanged(
-                "source changed after planning",
+                "source changed after compile; recompile",
             ));
         }
         Ok(())
@@ -1081,7 +1089,7 @@ impl FilePlan {
             && names_alias(results, errors)?
         {
             return Err(ExecutionError::Configuration(
-                "result and diagnostics name the same output entry",
+                "source, result and error sink must designate different files",
             ));
         }
         budget.deadline().map_err(component)?;
@@ -1324,13 +1332,17 @@ fn validate_destinations(
 ) -> Result<(), ExecutionError> {
     let result_id = file_identity(result)?;
     let error_id = errors.map(file_identity).transpose()?.flatten();
-    if source == result
-        || errors.is_some_and(|path| path == source || path == result)
-        || source_id.is_some_and(|id| Some(id) == result_id || Some(id) == error_id)
+    if source == result || source_id.is_some_and(|id| Some(id) == result_id) {
+        return Err(ExecutionError::Configuration(
+            "source and sink must designate different files",
+        ));
+    }
+    if errors.is_some_and(|path| path == source || path == result)
+        || source_id.is_some_and(|id| Some(id) == error_id)
         || result_id.is_some_and(|id| Some(id) == error_id)
     {
         return Err(ExecutionError::Configuration(
-            "source, result and diagnostics must designate different files",
+            "source, result and error sink must designate different files",
         ));
     }
     Ok(())

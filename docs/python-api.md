@@ -41,7 +41,8 @@ print(report.output_file)
 ```
 
 `NativeExecutionPlan` exposes the output schema, the plan description and
-`run()`. Each run stages its files independently and verifies that the
+`run()`. Its description lists planned intermediate checkpoint reads and
+writes. Each run stages its files independently and verifies that the
 source still matches the compiled plan. The same destination overwrite
 policy applies to every run. Results use `ExecutionReport` and the public
 DataMorph error classes. Text input errors include the record position when

@@ -52,6 +52,10 @@
 
 ### Fixed
 
+- Keep Python batch opt-in checks for bundled plugins in the Rust-backed
+  Python plan. Report source changes, incompatible input columns and path
+  aliases through the existing Python errors.
+- List the Rust plan's checkpoint reads and writes in `explain()`.
 - Identify the invalid replacement or numeric range bound when compiling
   `core.fill_null` and `core.validate.range` through the Rust-backed Python plan.
 - Report CSV encoding failures in headers and rows as `UnicodeEncodeError`

@@ -246,7 +246,7 @@ fn compiled_file_plan_rejects_a_source_changed_after_binding() {
     let plan = pipeline.compile(&NativePlugins::default()).unwrap();
     fs::write(&path, "{\"value\":123456}\n").unwrap();
     let error = plan.run().unwrap_err();
-    assert!(error.to_string().contains("source changed after planning"));
+    assert!(error.to_string().contains("source changed after compile"));
     assert!(!dir.path().join("output.ndjson").exists());
 }
 

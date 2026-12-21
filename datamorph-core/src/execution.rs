@@ -175,7 +175,7 @@ impl fmt::Display for ExecutionError {
             Self::Aborted(event) => write!(formatter, "{}: {}", event.code, event.message),
             Self::NullIssue { step, plugin, code } => write!(
                 formatter,
-                "step {step:?}, plugin {plugin:?}: issue {code:?} produced a null mask value"
+                "step '{step}', plugin '{plugin}': issue '{code}' produced a null mask value"
             ),
             Self::Plugin { step, cause, .. } => write!(formatter, "step {step:?}: {cause}"),
             Self::Publication { cause, .. } => fmt::Display::fmt(cause, formatter),
@@ -310,6 +310,20 @@ fn plugin_error(
 }
 
 impl ExecutionPlan {
+    fn writes_checkpoint(&self, position: usize) -> bool {
+        position + 1 < self.steps.len()
+    }
+
+    pub(crate) fn checkpoint_steps(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.steps
+            .iter()
+            .enumerate()
+            .filter_map(|(position, step)| {
+                self.writes_checkpoint(position)
+                    .then_some((position, step.id.as_str()))
+            })
+    }
+
     pub fn compile(
         plugins: &NativePlugins,
         source: &[Field],
@@ -439,15 +453,14 @@ impl ExecutionPlan {
         } else {
             let mut previous: Option<std::path::PathBuf> = None;
             for (position, step) in self.steps.iter().enumerate() {
-                let final_step = position + 1 == self.steps.len();
-                let mut checkpoint = if final_step {
-                    None
-                } else {
+                let mut checkpoint = if self.writes_checkpoint(position) {
                     Some(StageCheckpoint::create(
                         scratch,
                         position,
                         step.output_schema.fields(),
                     )?)
+                } else {
+                    None
                 };
                 let mut reader = previous
                     .as_deref()
@@ -866,9 +879,13 @@ struct StageCheckpoint {
     writer: ParquetBatchWriter<io::BufWriter<File>>,
 }
 
+fn stage_checkpoint_name(position: usize) -> String {
+    format!("native-step-{position}.parquet")
+}
+
 impl StageCheckpoint {
     fn create(parent: &Path, position: usize, fields: &[Field]) -> Result<Self, ExecutionError> {
-        let path = parent.join(format!("native-step-{position}.parquet"));
+        let path = parent.join(stage_checkpoint_name(position));
         let index_name = next_index(fields);
         let mut indexed = fields.to_vec();
         indexed.push(Field::new(

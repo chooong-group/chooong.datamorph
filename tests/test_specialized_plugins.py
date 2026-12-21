@@ -80,11 +80,13 @@ def specialized() -> PluginRegistry:
     return PluginRegistry.with_core()
 
 
-def test_bundled_vat_still_needs_batch_opt_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_bundled_vat_still_needs_batch_opt_in(tmp_path: Path, native: bool) -> None:
     pl.DataFrame({"value": ["DE136695976"]}).write_parquet(tmp_path / "source.parquet")
     step = Step(id="vat", plugin=TAX, inputs={"value": "value"}, output="value")
+    pipeline = Pipeline(make_config(tmp_path, [step]))
     with pytest.raises(StepValidationError, match="allow_python_batch"):
-        Pipeline(make_config(tmp_path, [step])).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
 
 
 def test_vat_canonical_prefixes_and_redacted_diagnostics(

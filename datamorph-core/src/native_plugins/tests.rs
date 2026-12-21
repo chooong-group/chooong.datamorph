@@ -765,7 +765,7 @@ fn native_registry_binds_portable_kernels_and_preserves_diagnostics() {
             &Default::default(),
             batch.fields()
         ),
-        Err(NativePluginError::UnexpectedDtype(_))
+        Err(NativePluginError::InputDtype(_))
     ));
 }
 

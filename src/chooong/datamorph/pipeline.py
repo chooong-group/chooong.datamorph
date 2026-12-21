@@ -605,6 +605,8 @@ class Pipeline:
             with step_error_location(index, step.id, step.plugin):
                 plugin = self.registry.registered_plugins.get(step.plugin)
                 if self._uses_bundled_plugin(step.plugin):
+                    if isinstance(plugin, PythonBatchPlugin):
+                        self.resolve_plugin(step)
                     continue
                 if isinstance(plugin, (ExpressionPluginBase, PythonBatchPlugin)):
                     resolved = self.resolve_plugin(step)
