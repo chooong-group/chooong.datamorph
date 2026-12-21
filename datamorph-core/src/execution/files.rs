@@ -15,14 +15,14 @@ use polars_arrow::{
 
 use super::{
     DiagnosticEvent, Diagnostics, ExecuteOptions, ExecutionError, ExecutionPlan, ExecutionPorts,
-    Report, Step, component,
+    PlanPlugin, Report, Step, component,
 };
 use crate::{
     config::TextSchema,
     csv_output::{CsvOutputColumn, CsvOutputFormat, CsvWriter},
     diagnostics::{DiagnosticValue, ErrorAction},
     filesystem::{CommitMode, commit_file},
-    native_plugins::NativePlugins,
+    native_plugins::{NativePluginError, NativePlugins},
     ndjson::NdjsonWriter,
     parquet::{CheckpointReader, ParquetBatchWriter, ParquetSourceLimits, ROW_GROUP_ROWS},
     run_budget::{RunBudget, RunBudgetError, RunCancellation, RunLimits},
@@ -767,7 +767,15 @@ impl FilePipeline {
     }
 
     /// Bind plugins and validate the logical file plan without staging any output.
-    pub fn compile(mut self, plugins: &NativePlugins) -> Result<FilePlan, ExecutionError> {
+    pub fn compile(self, plugins: &NativePlugins) -> Result<FilePlan, ExecutionError> {
+        self.compile_with(plugins, |_, _| Ok(None))
+    }
+
+    pub(crate) fn compile_with(
+        mut self,
+        plugins: &NativePlugins,
+        bind_host: impl FnMut(usize, &StructArray) -> Result<Option<PlanPlugin>, NativePluginError>,
+    ) -> Result<FilePlan, ExecutionError> {
         self.host_limits.verify()?;
         if self.batch_rows == 0
             || self.batch_rows > ROW_GROUP_ROWS
@@ -865,7 +873,8 @@ impl FilePipeline {
                 Ok(directory)
             })
             .transpose()?;
-        let execution = ExecutionPlan::compile(plugins, reader.schema().fields(), &self.steps)?;
+        let execution =
+            ExecutionPlan::compile_with(plugins, reader.schema().fields(), &self.steps, bind_host)?;
         if execution.requires_complete_table() && self.max_complete_table_bytes.is_none() {
             return Err(ExecutionError::Configuration(
                 "stateful duplicate processing requires a complete-table byte budget",

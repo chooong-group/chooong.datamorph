@@ -346,7 +346,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
                     .map_err(execution)?;
                 let unbound_issue = |mask, (code, message)| NativeIssue {
                     mask,
-                    code,
+                    code: Cow::Borrowed(code),
                     message: Cow::Borrowed(message),
                     field: None,
                     raw_value_field: None,

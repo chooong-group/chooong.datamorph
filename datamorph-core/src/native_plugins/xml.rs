@@ -94,7 +94,7 @@ impl Issue {
         };
         NativeIssue {
             mask,
-            code,
+            code: Cow::Borrowed(code),
             message: Cow::Borrowed(message),
             field: None,
             raw_value_field: None,

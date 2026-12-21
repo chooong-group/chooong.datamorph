@@ -18,7 +18,9 @@ from chooong.datamorph import (
     DataMorphError,
     ErrorContext,
     ErrorOperation,
+    ExecutionPlan,
     FileSystemPolicy,
+    NativeExecutionPlan,
     PartialPublicationError,
     PathPolicyError,
     Pipeline,
@@ -79,6 +81,7 @@ class Parser(argparse.ArgumentParser):
 
 
 class Arguments(argparse.Namespace):
+    prefer_native: bool
     handler: Callable[[Arguments], object]
     config: Path
     diagnostic_key_file: Path | None
@@ -159,8 +162,15 @@ def _pipeline(args: Arguments) -> Pipeline:
     )
 
 
+def _compile(args: Arguments) -> ExecutionPlan | NativeExecutionPlan:
+    pipeline = _pipeline(args)
+    if args.prefer_native and pipeline._supports_native_plugins():
+        return pipeline.compile_native()
+    return pipeline.compile()
+
+
 def _run(args: Arguments) -> object:
-    report = _pipeline(args).compile().run()
+    report = _compile(args).run()
     return {
         "input_rows": report.input_rows,
         "output_rows": report.output_rows,
@@ -175,7 +185,7 @@ def _run(args: Arguments) -> object:
 
 
 def _validate(args: Arguments) -> object:
-    plan = _pipeline(args).compile()
+    plan = _compile(args)
     return {
         "valid": True,
         "output_schema": {name: str(dtype) for name, dtype in plan.output_schema.items()},
@@ -183,7 +193,7 @@ def _validate(args: Arguments) -> object:
 
 
 def _explain(args: Arguments) -> object:
-    return {"plan": _pipeline(args).compile().explain()}
+    return {"plan": _compile(args).explain()}
 
 
 def _plugins_list(args: Arguments) -> object:
@@ -334,11 +344,10 @@ def _execute(args: Arguments) -> tuple[Exit, object]:
         return Exit.FAILED, Failure("IO_ERROR", "local file operation failed")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Write one JSON document and return the documented exit code."""
+def _main(argv: Sequence[str] | None, *, prefer_native: bool) -> int:
     result: object
     try:
-        args = _parser().parse_args(argv, namespace=Arguments())
+        args = _parser().parse_args(argv, namespace=Arguments(prefer_native=prefer_native))
     except UsageError as exc:
         status, result = Exit.CONFIGURATION, Failure("USAGE_ERROR", str(exc))
     else:
@@ -348,3 +357,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     json.dump(output, stream, default=_encode, allow_nan=False)
     stream.write("\n")
     return status
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Write one JSON document and return the documented exit code."""
+    return _main(argv, prefer_native=False)
+
+
+def _native_main() -> int:
+    return _main(None, prefer_native=True)

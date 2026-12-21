@@ -542,7 +542,7 @@ fn apply(inputs: &[Input<'_>], params: &Params) -> Result<NativeResult, NativePl
             };
             NativeIssue {
                 mask: mask.into(),
-                code,
+                code: Cow::Borrowed(code),
                 message: Cow::Borrowed(message),
                 field: None,
                 raw_value_field: None,

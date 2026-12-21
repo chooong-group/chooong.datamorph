@@ -38,7 +38,7 @@ from chooong.datamorph.adapters.generation import (
     write_artifact,
     write_manifest,
 )
-from chooong.datamorph.adapters.native_plan import NativeExecutionPlan
+from chooong.datamorph.adapters.native_plan import NativeBatchStep, NativeExecutionPlan
 from chooong.datamorph.adapters.parquet import (
     ROW_GROUP_SIZE,
     parquet_projection,
@@ -90,6 +90,7 @@ from chooong.datamorph.core.planning import (
 )
 from chooong.datamorph.core.plugin_api import (
     PluginBackend,
+    PythonBatchPlugin,
     ResolvedExpression,
     ResolvedPythonBatch,
     ResolvedStep,
@@ -584,21 +585,30 @@ class Pipeline:
             return self.build_plan()
 
     def compile_native(self) -> NativeExecutionPlan:
-        """Compile a local file pipeline with the bundled Rust plugins."""
-        bundled = _default_registry().registered_plugins
+        """Compile a local file pipeline with native and explicitly enabled batch plugins."""
+        execution = self.config.execution
+        batch_steps: dict[int, NativeBatchStep] = {}
         for index, step in enumerate(self.config.steps):
             with step_error_location(index, step.id, step.plugin):
                 plugin = self.registry.registered_plugins.get(step.plugin)
-                if plugin is None or plugin is not bundled.get(step.plugin):
-                    raise StepValidationError(
-                        "the native Python plan requires a bundled plugin",
-                        context=ErrorContext(
-                            ErrorOperation.COMPILE,
-                            step_id=step.id,
-                            plugin_id=step.plugin,
-                            config_path=("plugin",),
-                        ),
-                    )
+                if self._uses_bundled_plugin(step.plugin):
+                    continue
+                if isinstance(plugin, PythonBatchPlugin):
+                    resolved = self.resolve_plugin(step)
+                    if isinstance(resolved, ResolvedPythonBatch):
+                        batch_steps[index] = NativeBatchStep(
+                            index, resolved, execution.python_batch_size, execution.budgets
+                        )
+                        continue
+                raise StepValidationError(
+                    "the native plan requires a bundled plugin or a Python batch plugin",
+                    context=ErrorContext(
+                        ErrorOperation.COMPILE,
+                        step_id=step.id,
+                        plugin_id=step.plugin,
+                        config_path=("plugin",),
+                    ),
+                )
         base = Path.cwd()
         publication = self.config.publication
         manifest = base / publication.manifest if publication is not None else None
@@ -608,6 +618,20 @@ class Pipeline:
             self.diagnostic_key,
             self.scope(),
             manifest,
+            batch_steps,
+        )
+
+    def _uses_bundled_plugin(self, plugin_id: str) -> bool:
+        plugin = self.registry.registered_plugins.get(plugin_id)
+        return plugin is not None and plugin is _default_registry().registered_plugins.get(
+            plugin_id
+        )
+
+    def _supports_native_plugins(self) -> bool:
+        return all(
+            self._uses_bundled_plugin(step.plugin)
+            or isinstance(self.registry.registered_plugins.get(step.plugin), PythonBatchPlugin)
+            for step in self.config.steps
         )
 
     def build_plan(self) -> ExecutionPlan:

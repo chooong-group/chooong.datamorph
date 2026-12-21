@@ -42,10 +42,11 @@ of a Python interpreter with the DataMorph wheel and the plugin installed.
 On Windows, use the path to `python.exe`. Invoke `datamorph-native` with both
 `--allow-plugin ID` and `--trust-distribution NAME==VERSION`. These options work
 with `run`, `validate`, `explain`, `plugins list` and `plugins inspect`.
-During the migration, the approved invocation goes through the installed
-Python CLI, which checks entry-point IDs, distribution versions and
-`execution.allow_python_batch` for batch plugins. Commands without
-`--allow-plugin` start no Python process.
+The installed Python package checks entry-point IDs, exact distribution
+versions and `execution.allow_python_batch`. A pipeline using only bundled
+plugins and approved Python batch plugins runs through the Rust file plan.
+Other supported Python plugin types use the Python compatibility path.
+Commands without `--allow-plugin` start no Python process.
 
 `datamorph-native schema` exports the v1 configuration JSON Schema.
 `run` reports row counts and the paths it published. Failures are JSON on

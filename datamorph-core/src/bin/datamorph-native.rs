@@ -35,11 +35,11 @@ const PYTHON_CLI: &str = "
 import sys
 failure = sys.argv.pop(1)
 try:
-    from chooong.datamorph.adapters.cli import main
+    from chooong.datamorph.adapters.cli import _native_main
 except ImportError:
     sys.stderr.write(failure + '\\n')
     raise SystemExit(2) from None
-raise SystemExit(main())
+raise SystemExit(_native_main())
 ";
 
 static CANCELLATION: RunCancellation = RunCancellation::new();
@@ -366,8 +366,7 @@ fn python_cli(command: &OsStr, args: &[OsString]) -> CliResult<ExitCode> {
     }
     let json = serde_json::to_string(&ErrorEnvelope { error: &failure() })
         .expect("static CLI error is serializable");
-    // Execute the installed compatibility CLI for explicit Python invocations.
-    // R-008 will move Python plugin execution into the shared Rust plan.
+    // Load explicitly approved Python entry points via the installed host adapter.
     let mut python = Command::new(interpreter);
     python
         .args(["-I", "-X", "utf8", "-c", PYTHON_CLI, &json])

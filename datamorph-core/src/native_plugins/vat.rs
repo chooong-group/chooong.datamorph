@@ -78,7 +78,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             ]
             .map(|(mask, code, message)| NativeIssue {
                 mask: mask.into(),
-                code,
+                code: Cow::Borrowed(code),
                 message: Cow::Borrowed(message),
                 field: None,
                 raw_value_field: None,

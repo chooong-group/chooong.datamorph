@@ -1,19 +1,30 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
-use polars_arrow::{array::StructArray, datatypes::ArrowDataType};
-use pyo3::{create_exception, exceptions::PyRuntimeError, prelude::*};
+use polars_arrow::{
+    array::{Array, BooleanArray, StructArray},
+    datatypes::ArrowDataType,
+};
+use pyo3::{create_exception, exceptions::PyRuntimeError, prelude::*, types::PyCapsule};
 
-use super::TextBatch;
+use super::{TextBatch, arrow_reader, arrow_struct};
 use crate::{
     cli_failure::{Exit, Failure, Operation},
-    execution::{ExecutionError, FilePipeline, FilePlan},
-    native_plugins::NativePlugins,
+    execution::{ExecutionError, FilePipeline, FilePlan, PlanPlugin},
+    native_plugins::{NativeIssue, NativePluginError, NativePlugins, NativeResult},
     run_budget::RunBudgetError,
 };
 
 create_exception!(rust, _NativePlanError, PyRuntimeError);
 
 fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exit) -> PyErr {
+    if let ExecutionError::Plugin {
+        cause: NativePluginError::Host(cause),
+        ..
+    } = &error
+        && let Some(error) = cause.downcast_ref::<PyErr>()
+    {
+        return error.clone_ref(py);
+    }
     if let ExecutionError::Component(component) = &error
         && let Some(RunBudgetError::Host(cause)) = component.downcast_ref()
         && let Some(error) = cause.downcast_ref::<PyErr>()
@@ -34,6 +45,85 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
     }
 }
 
+#[derive(FromPyObject)]
+struct BatchIssue {
+    code: String,
+    message: String,
+    field: Option<String>,
+}
+
+fn host_error(error: PyErr) -> NativePluginError {
+    NativePluginError::Host(Box::new(error))
+}
+
+fn bind_batch(
+    py: Python<'_>,
+    binder: &Py<PyAny>,
+    schema: &StructArray,
+) -> Result<PlanPlugin, NativePluginError> {
+    let adapter = binder
+        .call1(py, (TextBatch(schema.clone()),))
+        .map_err(host_error)?;
+    let issues: Vec<BatchIssue> = adapter
+        .bind(py)
+        .getattr("issues")
+        .and_then(|items| items.extract())
+        .map_err(host_error)?;
+    Ok(PlanPlugin::Host(Box::new(move |batch| {
+        Python::attach(|py| {
+            let capsule = adapter
+                .call1(py, (TextBatch(batch.clone()),))
+                .map_err(host_error)?;
+            let capsule = capsule
+                .cast_bound::<PyCapsule>(py)
+                .map_err(|_| NativePluginError::ChangedSchema)?;
+            let mut reader = arrow_reader(capsule).map_err(host_error)?;
+            let dtype = reader.field().dtype().clone();
+            if !matches!(dtype, ArrowDataType::Struct(_)) {
+                return Err(NativePluginError::ChangedSchema);
+            }
+            // SAFETY: the installed Polars runtime exported a rechunked DataFrame.
+            let packed = match unsafe { reader.next() } {
+                Some(Ok(array)) => arrow_struct(array.as_ref()).map_err(host_error)?.clone(),
+                None if batch.is_empty() => StructArray::new_empty(dtype),
+                _ => return Err(NativePluginError::ChangedSchema),
+            };
+            // SAFETY: any remaining chunk belongs to the same validated Polars stream.
+            if unsafe { reader.next() }.is_some() || packed.null_count() != 0 {
+                return Err(NativePluginError::ChangedSchema);
+            }
+            let (value, masks) = packed
+                .values()
+                .split_first()
+                .ok_or(NativePluginError::ChangedSchema)?;
+            if masks.len() != issues.len() {
+                return Err(NativePluginError::UnexpectedIssues);
+            }
+            let issues = issues
+                .iter()
+                .zip(masks)
+                .map(|(issue, mask)| {
+                    let mask = mask
+                        .as_any()
+                        .downcast_ref::<BooleanArray>()
+                        .ok_or(NativePluginError::ChangedSchema)?;
+                    Ok(NativeIssue {
+                        mask: mask.clone(),
+                        code: issue.code.clone().into(),
+                        message: issue.message.clone().into(),
+                        field: issue.field.clone(),
+                        raw_value_field: issue.field.clone(),
+                    })
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(NativeResult {
+                value: value.clone(),
+                issues,
+            })
+        })
+    })))
+}
+
 fn check_signals() -> Result<(), RunBudgetError> {
     Python::attach(|py| py.check_signals()).map_err(|error| RunBudgetError::Host(Box::new(error)))
 }
@@ -44,17 +134,26 @@ struct PyNativeFilePlan(FilePlan);
 #[pymethods]
 impl PyNativeFilePlan {
     #[new]
-    #[pyo3(signature = (config, base, diagnostic_key))]
+    #[pyo3(signature = (config, base, diagnostic_key, batch_steps))]
     fn new(
         py: Python<'_>,
         config: &[u8],
         base: PathBuf,
         diagnostic_key: Option<&[u8]>,
+        batch_steps: BTreeMap<usize, Py<PyAny>>,
     ) -> PyResult<Self> {
         let pipeline = FilePipeline::from_json(config, &base, diagnostic_key)
             .map_err(|error| plan_error(py, error, Operation::Configure, Exit::Configuration))?;
         let plan = py
-            .detach(|| pipeline.compile(&NativePlugins::default()))
+            .detach(|| {
+                let plugins = NativePlugins::default();
+                pipeline.compile_with(&plugins, |index, schema| {
+                    batch_steps
+                        .get(&index)
+                        .map(|binder| Python::attach(|py| bind_batch(py, binder, schema)))
+                        .transpose()
+                })
+            })
             .map_err(|error| plan_error(py, error, Operation::Compile, Exit::Configuration))?;
         Ok(Self(plan))
     }

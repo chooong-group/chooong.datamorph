@@ -231,7 +231,53 @@ def test_installed_entry_point_requires_allowlist_and_execution_opt_in(
         Pipeline(config).compile()
     with pytest.raises(StepValidationError, match=r"execution\.allow_python_batch=true"):
         build_pipeline(config, Reference.BATCH).compile()
+    with pytest.raises(StepValidationError, match=r"execution\.allow_python_batch=true"):
+        build_pipeline(config, Reference.BATCH).compile_native()
+    with pytest.raises(StepValidationError, match="requires a bundled plugin"):
+        Pipeline(config).compile_native()
     assert not sink.exists()
+
+
+def test_native_plan_runs_approved_batch_between_rust_steps(
+    tmp_path: Path, external_package: None
+) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    errors = tmp_path / "errors.ndjson"
+    frame = input([1, MAX - 1, None, 2])
+    frame.write_parquet(source)
+    config = make_config(
+        source,
+        sink,
+        [
+            make_step(Reference.RUST, "first"),
+            make_step(Reference.BATCH, "host"),
+            make_step(Reference.RUST, "last"),
+        ],
+        errors=errors,
+        batch_size=1,
+    )
+    plan = build_pipeline(config, Reference.BATCH).compile_native()
+    assert plan.output_schema == frame.schema
+    expected = frame.filter((pl.col(FIELD) != MAX - 1).fill_null(True)).with_columns(
+        pl.col(FIELD) + 3
+    )
+    for _ in range(2):
+        report = plan.run()
+        assert (report.input_rows, report.output_rows, report.rejected_rows) == (4, 3, 1)
+        assert report.error_counts_by_code == {CODE: 1}
+        assert_frame_equal(pl.read_parquet(sink), expected)
+        assert pl.read_ndjson(errors).to_dicts() == [
+            {
+                "record_index": 1,
+                "step_id": "host",
+                "plugin": Reference.BATCH,
+                "code": CODE,
+                "message": "Increment exceeds Int64 maximum",
+                "field": FIELD,
+                "raw_value": str(MAX),
+            }
+        ]
+        errors.unlink()
 
 
 def test_rust_runtime_mismatch_is_rejected_during_compile(
@@ -280,8 +326,14 @@ def fail_batch(result: BatchResult, failure: Failure) -> BatchResult:
     return replace(result, masks=masks)
 
 
-@pytest.mark.parametrize("failure", list(Failure))
-def test_batch_contract_violations_are_technical(tmp_path: Path, failure: Failure) -> None:
+@pytest.mark.parametrize(
+    ("native", "failure"),
+    [(False, failure) for failure in Failure]
+    + [(True, failure) for failure in (Failure.RAISE, Failure.ORDER, Failure.MASK_NULL)],
+)
+def test_batch_contract_violations_are_technical(
+    tmp_path: Path, native: bool, failure: Failure
+) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     errors = tmp_path / "errors.ndjson"
     input([3] * 2048).write_parquet(source)
@@ -314,7 +366,8 @@ def test_batch_contract_violations_are_technical(tmp_path: Path, failure: Failur
         (BatchIssue("TEST", "Test issue"),),
     )
     config = make_config(source, sink, [make_step(plugin.manifest.name)], errors=errors)
-    plan = Pipeline(config, PluginRegistry([plugin])).compile()
+    pipeline = Pipeline(config, PluginRegistry([plugin]))
+    plan = pipeline.compile_native() if native else pipeline.compile()
     assert not observed
     with pytest.raises(PluginExecutionError, match=failure.value) as error:
         plan.run()

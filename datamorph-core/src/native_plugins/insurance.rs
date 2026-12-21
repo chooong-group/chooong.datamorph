@@ -332,7 +332,7 @@ fn lookup(inputs: &[Input<'_>], histories: &Histories) -> Result<NativeResult, N
     ];
     let issue = |mask, code, message| NativeIssue {
         mask,
-        code,
+        code: Cow::Borrowed(code),
         message: Cow::Borrowed(message),
         field: None,
         raw_value_field: None,

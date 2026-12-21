@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import errno
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import polars as pl
+import polars.selectors as cs
 from polars.exceptions import PolarsError
 from pydantic import BaseModel
 
 from chooong.datamorph.adapters.filesystem import PathScope
 from chooong.datamorph.adapters.generation import PublicationDurabilityError
+from chooong.datamorph.core.batch import BatchAdapter
 from chooong.datamorph.core.errors import (
     ConfigPath,
     ConfigurationError,
@@ -33,11 +36,18 @@ from chooong.datamorph.core.errors import (
     SourceLimitError,
     SourceRecordError,
 )
-from chooong.datamorph.core.plugin_api import PluginExecutionError, StepValidationError
+from chooong.datamorph.core.plugin_api import (
+    PluginExecutionError,
+    ResolvedPythonBatch,
+    StepValidationError,
+    step_error_location,
+)
+from chooong.datamorph.core.resources import ResourceBudget
 from chooong.datamorph.rust import _NativeFilePlan, _NativePlanError
 
 if TYPE_CHECKING:
     from chooong.datamorph.pipeline import ExecutionReport
+    from chooong.datamorph.rust import TextBatch
 
 
 class _Failure(BaseModel):
@@ -69,6 +79,58 @@ _IO_ERRORS: dict[str, tuple[type[DataMorphIOError], int]] = {
     PublicationIOError.code: (PublicationIOError, errno.EIO),
     PublicationConflictError.code: (PublicationConflictError, errno.EEXIST),
 }
+
+
+@dataclass(frozen=True, slots=True)
+class _NativeIssue:
+    code: str
+    message: str
+    field: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundNativeBatch:
+    adapter: BatchAdapter
+    inputs: tuple[pl.Expr, ...]
+    issues: tuple[_NativeIssue, ...]
+
+    def __call__(self, batch: TextBatch) -> object:
+        frame = pl.DataFrame(batch).select(self.inputs)
+        try:
+            result = self.adapter.evaluate_frame(frame)
+        except ResourceLimitError as exc:
+            if exc.context is None:
+                step = self.adapter.step
+                exc.context = ErrorContext(
+                    ErrorOperation.RUN, step_id=step.id, plugin_id=step.plugin
+                )
+            raise
+        return result.struct.unnest().rechunk().__arrow_c_stream__()
+
+
+@dataclass(frozen=True, slots=True)
+class NativeBatchStep:
+    """Bind the existing Python callback contract against the Rust step's input schema."""
+
+    index: int
+    step: ResolvedPythonBatch
+    size: int
+    budget: ResourceBudget
+
+    def __call__(self, empty: TextBatch) -> _BoundNativeBatch:
+        step = self.step
+        with step_error_location(self.index, step.id, step.plugin):
+            adapter = BatchAdapter.bind(step, pl.DataFrame(empty).schema, self.size, self.budget)
+        inputs = tuple(cs.by_name(name).as_expr().alias(role) for role, name in step.inputs.items())
+        issues = tuple(
+            _NativeIssue(
+                issue.code,
+                issue.message,
+                step.inputs[issue.input_role] if issue.input_role is not None else None,
+            )
+            for issue in step.issues
+        )
+        return _BoundNativeBatch(adapter, inputs, issues)
 
 
 def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
@@ -130,9 +192,10 @@ class NativeExecutionPlan:
         diagnostic_key: bytes | None,
         scope: PathScope | None,
         manifest: Path | None,
+        batch_steps: Mapping[int, NativeBatchStep],
     ) -> NativeExecutionPlan:
         try:
-            plan = _NativeFilePlan(config, base, diagnostic_key)
+            plan = _NativeFilePlan(config, base, diagnostic_key, dict(batch_steps))
         except _NativePlanError as exc:
             raise _failure(exc, manifest) from None
         return cls(plan, scope, manifest)

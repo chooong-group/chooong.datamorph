@@ -102,7 +102,7 @@ pub enum ExecutionError {
     Aborted(Box<DiagnosticEvent>),
     NullIssue {
         step: String,
-        code: &'static str,
+        code: String,
     },
     Plugin {
         step: String,
@@ -176,9 +176,47 @@ struct CompiledStep {
     plugin_id: String,
     output: Option<String>,
     index: usize,
-    plugin: BoundPlugin,
+    plugin: PlanPlugin,
     identity: Option<String>,
     output_schema: StructArray,
+}
+
+pub(crate) enum PlanPlugin {
+    Native(BoundPlugin),
+    #[cfg(feature = "python")]
+    Host(Box<HostKernel>),
+}
+
+#[cfg(feature = "python")]
+type HostKernel = dyn Fn(&StructArray) -> Result<crate::native_plugins::NativeResult, NativePluginError>
+    + Send
+    + Sync;
+
+impl PlanPlugin {
+    fn requires_complete_table(&self) -> bool {
+        matches!(self, Self::Native(plugin) if plugin.requires_complete_table())
+    }
+
+    fn removes_rows(&self) -> bool {
+        matches!(self, Self::Native(plugin) if plugin.removes_rows())
+    }
+
+    fn apply_step(
+        &self,
+        batch: &StructArray,
+        output: Option<&str>,
+    ) -> Result<(StructArray, Vec<NativeIssue>), NativePluginError> {
+        match self {
+            Self::Native(plugin) => plugin.apply_step(batch, output),
+            #[cfg(feature = "python")]
+            Self::Host(kernel) => {
+                let name = output
+                    .filter(|name| !name.trim().is_empty())
+                    .ok_or(NativePluginError::InvalidOutput)?;
+                crate::native_plugins::expression_output(batch, name, kernel(batch)?)
+            }
+        }
+    }
 }
 
 /// An ordered, bound step with its configured output, if it produces one column.
@@ -222,6 +260,15 @@ impl ExecutionPlan {
         source: &[Field],
         steps: &[Step],
     ) -> Result<Self, ExecutionError> {
+        Self::compile_with(plugins, source, steps, |_, _| Ok(None))
+    }
+
+    pub(crate) fn compile_with(
+        plugins: &NativePlugins,
+        source: &[Field],
+        steps: &[Step],
+        mut bind_host: impl FnMut(usize, &StructArray) -> Result<Option<PlanPlugin>, NativePluginError>,
+    ) -> Result<Self, ExecutionError> {
         let blank = |name: &str| name.trim_matches(is_config_whitespace).is_empty();
         if source.is_empty()
             || first_duplicate(source.iter().map(|field| field.name.as_str())).is_some()
@@ -243,12 +290,17 @@ impl ExecutionPlan {
         let mut schema = input_schema.clone();
         let mut compiled = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
+            let step_error = |error| plugin_error(&step.id, &step.plugin, index, error);
             let bind = |fields: &[Field]| {
                 plugins
                     .bind(&step.plugin, &step.inputs, &step.params, fields)
-                    .map_err(|error| plugin_error(&step.id, &step.plugin, index, error))
+                    .map(PlanPlugin::Native)
+                    .map_err(step_error)
             };
-            let mut plugin = bind(schema.fields())?;
+            let mut plugin = match bind_host(index, &schema).map_err(step_error)? {
+                Some(plugin) => plugin,
+                None => bind(schema.fields())?,
+            };
             let (mut output, _) = plugin
                 .apply_step(&schema, step.output.as_deref())
                 .map_err(|error| plugin_error(&step.id, &step.plugin, index, error))?;
@@ -556,7 +608,7 @@ impl CompiledStep {
             if issue.mask.len() != batch.len() || issue.mask.null_count() != 0 {
                 return Err(ExecutionError::NullIssue {
                     step: self.id.clone(),
-                    code: issue.code,
+                    code: issue.code.to_string(),
                 });
             }
         }
@@ -621,7 +673,7 @@ impl CompiledStep {
             record_index,
             step_id: self.id.clone(),
             plugin: self.plugin_id.clone(),
-            code: issue.code.to_owned(),
+            code: issue.code.to_string(),
             message: issue.message.to_string(),
             field: issue.field.clone(),
             raw_value,

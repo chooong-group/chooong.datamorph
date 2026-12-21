@@ -350,7 +350,8 @@ def test_cli_runs_only_an_explicitly_approved_external_distribution(
     plugin = "reference.python_batch.increment"
     pin = ("--trust-distribution", f"datamorph-batch-example=={installed}")
     args = ("run", config.name, "--allow-plugin", plugin)
-    if os.environ.get("DATAMORPH_TEST_CLI"):
+    native = bool(os.environ.get("DATAMORPH_TEST_CLI"))
+    if native:
         monkeypatch.setenv("DATAMORPH_PYTHON", sys.executable)
     pin_only = cli(tmp_path, "plugins", "list", *pin)
     assert pin_only.returncode == 0, pin_only.stderr
@@ -380,7 +381,9 @@ def test_cli_runs_only_an_explicitly_approved_external_distribution(
     assert json.loads(valid.stdout) == {"valid": True, "output_schema": {"quantity": "Int64"}}
     explained = cli(tmp_path, "explain", config.name, *approval)
     assert explained.returncode == 0, explained.stderr
-    assert f"increment: {plugin} -> quantity" in json.loads(explained.stdout)["plan"]
+    plan = json.loads(explained.stdout)["plan"]
+    assert f"increment: {plugin} -> quantity" in plan
+    assert ("Mode: native Rust" in plan) == native
     assert not (tmp_path / "result.ndjson").exists()
 
     approved = cli(tmp_path, *args, *pin)

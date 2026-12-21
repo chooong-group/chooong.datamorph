@@ -20,6 +20,10 @@
 - Select the shared Rust file executor from Python with
   `Pipeline.compile_native()` for bundled plugins. The plan reports its schema
   and supports repeated runs while the source is unchanged.
+- Run approved Python batch plugins in the shared Rust file plan through
+  `Pipeline.compile_native()` and `datamorph-native`. The bridge checks row
+  order, output types and masks before Rust processes diagnostics or
+  publishes results.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL

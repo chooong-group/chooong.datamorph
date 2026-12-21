@@ -59,6 +59,8 @@ pub enum NativePluginError {
     InvalidManifestSchedule,
     UnexpectedIssues,
     UnexpectedRowCount,
+    #[cfg(feature = "python")]
+    Host(Box<dyn std::error::Error + Send + Sync>),
     Execution(String),
 }
 
@@ -96,6 +98,8 @@ impl fmt::Display for NativePluginError {
             Self::UnexpectedRowCount => {
                 formatter.write_str("plugin violated its declared row count contract")
             }
+            #[cfg(feature = "python")]
+            Self::Host(_) => formatter.write_str("host plugin failed"),
             Self::Execution(error) => formatter.write_str(error),
         }
     }
@@ -105,7 +109,7 @@ impl std::error::Error for NativePluginError {}
 
 pub struct NativeIssue {
     pub mask: BooleanArray,
-    pub code: &'static str,
+    pub code: Cow<'static, str>,
     pub message: Cow<'static, str>,
     pub field: Option<String>,
     /// The original input column, when the plugin allows raw-value diagnostics.
@@ -159,7 +163,7 @@ impl Input<'_> {
     ) -> NativeIssue {
         NativeIssue {
             mask,
-            code,
+            code: Cow::Borrowed(code),
             message: Cow::Borrowed(message),
             field: Some(self.field.name.to_string()),
             raw_value_field: None,
@@ -528,22 +532,7 @@ impl BoundPlugin {
                 Ok((table.clone(), result.issues))
             }
             (PluginKind::Expression, Some(name)) if !name.trim().is_empty() => {
-                let result = self.apply(batch)?;
-                let mut fields = batch.fields().to_vec();
-                let mut values = batch.values().to_vec();
-                let field = Field::new(name.into(), result.value.dtype().clone(), true);
-                if let Some(position) = fields.iter().position(|field| field.name.as_str() == name)
-                {
-                    fields[position] = field;
-                    values[position] = result.value;
-                } else {
-                    fields.push(field);
-                    values.push(result.value);
-                }
-                let table =
-                    StructArray::try_new(ArrowDataType::Struct(fields), batch.len(), values, None)
-                        .map_err(execution)?;
-                Ok((table, result.issues))
+                expression_output(batch, name, self.apply(batch)?)
             }
             _ => Err(NativePluginError::InvalidOutput),
         }
@@ -577,6 +566,29 @@ impl BoundPlugin {
         }
         Ok(result)
     }
+}
+
+pub(crate) fn expression_output(
+    batch: &StructArray,
+    name: &str,
+    result: NativeResult,
+) -> Result<(StructArray, Vec<NativeIssue>), NativePluginError> {
+    if result.value.len() != batch.len() {
+        return Err(NativePluginError::UnexpectedRowCount);
+    }
+    let mut fields = batch.fields().to_vec();
+    let mut values = batch.values().to_vec();
+    let field = Field::new(name.into(), result.value.dtype().clone(), true);
+    if let Some(position) = fields.iter().position(|field| field.name.as_str() == name) {
+        fields[position] = field;
+        values[position] = result.value;
+    } else {
+        fields.push(field);
+        values.push(result.value);
+    }
+    let table = StructArray::try_new(ArrowDataType::Struct(fields), batch.len(), values, None)
+        .map_err(execution)?;
+    Ok((table, result.issues))
 }
 
 fn increment(inputs: &[Input<'_>]) -> Result<NativeResult, NativePluginError> {

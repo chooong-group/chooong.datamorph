@@ -25,7 +25,8 @@ or replacing the input. [Complete run](quickstart.md) · [File formats and limit
 ## Native file execution
 
 Use `Pipeline(config).compile_native()` to explicitly select the Rust file
-executor for a local file pipeline with bundled plugins.
+executor for a local file pipeline with bundled plugins and approved
+`PythonBatchPlugin` steps.
 
 ```python
 from pathlib import Path
@@ -45,9 +46,14 @@ source still matches the compiled plan. The same destination overwrite
 policy applies to every run. Results use `ExecutionReport` and the public
 DataMorph error classes.
 
-Use `Pipeline.compile()` for Python plugins, custom registries with
-replacement plugins, or optional plugins configured through the Python
-registry. `compile()` remains the default Python lifecycle.
+For installed batch plugins, pass the registry returned by
+`PluginRegistry.with_core(allowed_external_ids=..., trusted_distributions=...)`
+to `Pipeline`. Set `execution.allow_python_batch` to `true`. The bridge
+enforces batch limits and checks the returned row IDs, values and masks
+before handing them back to Rust for diagnostics and publication.
+
+Use the standard `Pipeline.compile()` path for other Python plugin types
+and for optional host plugins configured through the Python registry.
 
 ## Package boundaries and upgrades
 
