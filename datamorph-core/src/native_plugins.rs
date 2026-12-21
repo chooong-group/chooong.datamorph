@@ -46,6 +46,7 @@ pub enum NativePluginError {
     ParametersNotEmpty,
     InvalidParameters,
     InvalidParameterPath(Vec<crate::config::ConfigLocation>),
+    MissingParameter(Vec<crate::config::ConfigLocation>),
     InvalidParameter {
         name: Option<&'static str>,
         detail: String,
@@ -74,14 +75,17 @@ impl fmt::Display for NativePluginError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownPlugin => formatter.write_str("plugin is absent from the native registry"),
-            Self::ParametersNotEmpty => formatter.write_str("plugin does not accept parameters"),
+            Self::ParametersNotEmpty => {
+                formatter.write_str("params: Extra inputs are not permitted")
+            }
+            Self::MissingParameter(_) => formatter.write_str("params: Field required"),
             Self::InvalidParameters | Self::InvalidParameterPath(_) => {
                 formatter.write_str("params: invalid plugin parameters")
             }
             Self::InvalidParameter {
                 name: Some(name),
                 detail,
-            } => write!(formatter, "params.{name}: {detail}"),
+            } => write!(formatter, "params: {name}: {detail}"),
             Self::InvalidParameter { name: None, detail } => write!(formatter, "params: {detail}"),
             Self::MissingDuplicateKey => formatter.write_str("missing duplicate key columns"),
             Self::Roles { missing, extra } => write!(
@@ -856,7 +860,9 @@ fn decode_parameters<P: serde::de::DeserializeOwned>(
 ) -> Result<P, NativePluginError> {
     serde_path_to_error::deserialize(&serde_json::Value::Object(params.clone())).map_err(|error| {
         let path = crate::config::config_path(&error);
-        if path.is_empty() {
+        if error.inner().to_string().starts_with("missing field `") {
+            NativePluginError::MissingParameter(path)
+        } else if path.is_empty() {
             NativePluginError::InvalidParameters
         } else {
             NativePluginError::InvalidParameterPath(path)

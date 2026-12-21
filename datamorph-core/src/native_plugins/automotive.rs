@@ -274,14 +274,16 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
             if !matches!(previous_time, ArrowDataType::Timestamp(_, _))
                 || previous_time != fields[2].1.dtype()
             {
-                return Err(execution(
-                    "odometer timestamps require the same Datetime dtype and time zone",
+                return Err(input_dtype(
+                    &fields[2].1,
+                    "the same Datetime dtype and time zone as the previous timestamp",
                 ));
             }
             let dtype = fields[1].1.dtype();
             if money::decimal_scale(dtype).is_none() || dtype != fields[3].1.dtype() {
-                return Err(execution(
-                    "odometer reading inputs require the same Decimal dtype",
+                return Err(input_dtype(
+                    &fields[3].1,
+                    "the same Decimal dtype as the previous reading",
                 ));
             }
             let dtype = dtype.clone();

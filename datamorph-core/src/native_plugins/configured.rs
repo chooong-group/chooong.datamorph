@@ -24,8 +24,8 @@ pub(super) fn register_batch_plugins(registry: &mut PluginRegistry<&'static str,
                 return Err(NativePluginError::InvalidParameters);
             }
             let names: Vec<_> = schema.iter().map(|field| field.name.as_str()).collect();
-            let projection =
-                projection::Projection::select(&names, &params.columns).map_err(execution)?;
+            let projection = projection::Projection::select(&names, &params.columns)
+                .map_err(|error| invalid_parameter(Some("columns"), error))?;
             Ok(move |batch: &StructArray| {
                 projection.apply(batch).map(plain_value).map_err(execution)
             })
@@ -52,7 +52,8 @@ pub(super) fn register_batch_plugins(registry: &mut PluginRegistry<&'static str,
             }
             let names: Vec<_> = schema.iter().map(|field| field.name.as_str()).collect();
             let mapping: Vec<_> = params.mapping.into_iter().collect();
-            let projection = projection::Projection::rename(&names, &mapping).map_err(execution)?;
+            let projection = projection::Projection::rename(&names, &mapping)
+                .map_err(|error| invalid_parameter(Some("mapping"), error))?;
             Ok(move |batch: &StructArray| {
                 projection.apply(batch).map(plain_value).map_err(execution)
             })
@@ -81,8 +82,8 @@ pub(super) fn register_batch_plugins(registry: &mut PluginRegistry<&'static str,
                     field.dtype() == &ArrowDataType::Utf8View,
                 )
             });
-            let columns =
-                column_concat::ConcatColumns::bind(fields, params.columns).map_err(execution)?;
+            let columns = column_concat::ConcatColumns::bind(fields, params.columns)
+                .map_err(|error| invalid_parameter(Some("columns"), error))?;
             Ok(move |batch: &StructArray| {
                 columns
                     .apply(batch, &params.separator)
@@ -681,8 +682,18 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         VALUE_STRING,
         super::IssueMode::None,
         |params: Split| {
-            let split = column_split::ColumnSplit::new(params.separator, params.fields)
-                .map_err(execution)?;
+            let split = column_split::ColumnSplit::new(params.separator, params.fields).map_err(
+                |error| {
+                    use column_split::SplitError;
+                    let parameter = match error {
+                        SplitError::EmptySeparator => "separator",
+                        SplitError::FieldCount
+                        | SplitError::BlankField
+                        | SplitError::DuplicateField => "fields",
+                    };
+                    invalid_parameter(Some(parameter), error)
+                },
+            )?;
             Ok(move |inputs: &[Input<'_>]| Ok(plain_value(split.apply(inputs[0].array()?))))
         },
     );
@@ -698,7 +709,8 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         VALUE_STRING,
         super::IssueMode::Declared,
         |params: Pattern| {
-            let regex = text_transform::TextRegex::new(&params.pattern).map_err(execution)?;
+            let regex = text_transform::TextRegex::new(&params.pattern)
+                .map_err(|error| invalid_parameter(Some("pattern"), error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let input = &inputs[0];
                 let mask = regex.mismatch_mask(input.array()?);
@@ -736,7 +748,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         |params: Replace| {
             let replace =
                 text_transform::TextReplace::new(params.pattern, params.replacement, params.regex)
-                    .map_err(execution)?;
+                    .map_err(|error| invalid_parameter(Some("pattern"), error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let value = replace.apply(inputs[0].array()?).map_err(execution)?;
                 Ok(plain_value(value))
@@ -754,8 +766,8 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         VALUE_STRING,
         super::IssueMode::Declared,
         |params: AliasParams| {
-            let aliases =
-                crate::currency::CurrencyAliases::new(params.aliases).map_err(execution)?;
+            let aliases = crate::currency::CurrencyAliases::new(params.aliases)
+                .map_err(|error| invalid_parameter(Some("aliases"), error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let input = &inputs[0];
                 let out = aliases.apply(input.array()?);
@@ -875,7 +887,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
                 params.precision,
                 params.scale,
             )
-            .map_err(execution)?;
+            .map_err(|error| invalid_parameter(None, error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let input = &inputs[0];
                 let out = parser.apply(input.array()?);

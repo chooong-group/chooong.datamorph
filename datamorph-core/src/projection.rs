@@ -35,7 +35,7 @@ impl fmt::Display for ProjectionError {
                     "rename targets collide with untouched columns {names:?}"
                 )
             }
-            Self::Empty => formatter.write_str("expected at least one column"),
+            Self::Empty => formatter.write_str("expected at least 1 column"),
             Self::DuplicateNames => formatter.write_str("params.columns contains duplicate names"),
             Self::DuplicateTargets => {
                 formatter.write_str("params.mapping contains duplicate targets")

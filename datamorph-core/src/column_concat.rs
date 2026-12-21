@@ -19,7 +19,7 @@ pub enum ConcatError {
 impl fmt::Display for ConcatError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyColumns => formatter.write_str("expected at least one column"),
+            Self::EmptyColumns => formatter.write_str("expected at least 1 column"),
             Self::MissingColumn(name) => write!(formatter, "missing input column {name:?}"),
             Self::InvalidType(name) => write!(formatter, "input column {name:?} requires String"),
             Self::SchemaChanged => {

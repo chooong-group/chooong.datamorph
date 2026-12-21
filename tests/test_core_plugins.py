@@ -355,13 +355,15 @@ def test_select_and_simultaneous_rename_preserve_order(tmp_path: Path) -> None:
         (column_step("core.columns.rename", {"mapping": {"value": "other"}}), "untouched columns"),
     ],
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_core_compile_rejects_invalid_parameters_and_columns(
-    tmp_path: Path, step: dict[str, object], message: str
+    tmp_path: Path, step: dict[str, object], message: str, native: bool
 ) -> None:
     pl.DataFrame({"value": ["a"], "other": [1]}).write_parquet(tmp_path / "input.parquet")
     config = make_config(tmp_path, [step])
+    pipeline = Pipeline(config)
     with pytest.raises(StepValidationError, match=message):
-        Pipeline(config).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
 
 
 def test_removed_columns_and_private_index_are_invisible(tmp_path: Path) -> None:
@@ -681,13 +683,15 @@ def test_lookup_after_validation_keeps_original_record_indexes(tmp_path: Path) -
         ("core.currency.normalize", {"aliases": {"EUR": "USD", "€": "EUR"}}, "conflicting alias"),
     ],
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_standard_plugins_fail_invalid_configuration_at_compile(
-    tmp_path: Path, plugin: str, params: dict[str, object], message: str
+    tmp_path: Path, plugin: str, params: dict[str, object], message: str, native: bool
 ) -> None:
     pl.DataFrame(schema={"value": pl.String}).write_parquet(tmp_path / "input.parquet")
     config = make_config(tmp_path, [value_step(plugin, params)])
+    pipeline = Pipeline(config)
     with pytest.raises(StepValidationError, match=message):
-        Pipeline(config).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
     assert not config.sink.path.exists()
 
 

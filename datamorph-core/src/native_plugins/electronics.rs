@@ -352,8 +352,13 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
                 {
                     return Err(NativePluginError::InvalidParameters);
                 }
-                let pattern = Regex::new(&format!(r"\A(?:{})\z", profile.pattern))
-                    .map_err(|_| execution("An MPN profile contains an invalid regex"))?;
+                let pattern =
+                    Regex::new(&format!(r"\A(?:{})\z", profile.pattern)).map_err(|_| {
+                        invalid_parameter(
+                            Some("profiles"),
+                            "An MPN profile contains an invalid regex",
+                        )
+                    })?;
                 let rule = ManufacturerRule {
                     pattern,
                     trim: profile.trim,
@@ -433,7 +438,8 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
                     .insert(entry.mpn, (entry.product_id, entry.package_code))
                     .is_some()
                 {
-                    return Err(execution(
+                    return Err(invalid_parameter(
+                        Some("entries"),
                         "The BOM contains duplicate manufacturer and MPN pairs",
                     ));
                 }
@@ -496,10 +502,14 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
                     .insert(entry.measurement_system, entry.package_code)
                     .is_some()
                 {
-                    return Err(execution("The package snapshot contains duplicate aliases"));
+                    return Err(invalid_parameter(
+                        Some("entries"),
+                        "The package snapshot contains duplicate aliases",
+                    ));
                 }
                 if mapping.len() > 1 && mapping.contains_key(&None) {
-                    return Err(execution(
+                    return Err(invalid_parameter(
+                        Some("entries"),
                         "An alias cannot be both unit-independent and unit-specific",
                     ));
                 }

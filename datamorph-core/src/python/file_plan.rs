@@ -53,6 +53,7 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
                 cause @ (NativePluginError::InvalidParameter { .. }
                 | NativePluginError::InvalidParameters
                 | NativePluginError::InvalidParameterPath(_)
+                | NativePluginError::MissingParameter(_)
                 | NativePluginError::ParametersNotEmpty
                 | NativePluginError::MissingDuplicateKey
                 | NativePluginError::MissingColumn(_)

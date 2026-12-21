@@ -81,14 +81,14 @@ impl DatetimeParser {
                     index
                 };
                 if std::mem::replace(&mut seen[slot], true) {
-                    return Err("params.format must contain each required field exactly once");
+                    return Err(crate::date_text::REQUIRED_DATE_FIELDS);
                 }
             }
             pattern.push_str(capture);
             previous = Some(index);
         }
         if !seen[..6].iter().all(|seen| *seen) {
-            return Err("params.format must contain each required field exactly once");
+            return Err(crate::date_text::REQUIRED_DATE_FIELDS);
         }
         pattern.push_str(&regex::escape(format));
         pattern.push_str(r"\z");

@@ -230,7 +230,8 @@ impl Failure {
                         | NativePluginError::ParametersNotEmpty => {
                             path.push(ConfigLocation::Key("params".to_owned()))
                         }
-                        NativePluginError::InvalidParameterPath(locations) => {
+                        NativePluginError::InvalidParameterPath(locations)
+                        | NativePluginError::MissingParameter(locations) => {
                             path.push(ConfigLocation::Key("params".to_owned()));
                             path.extend(locations);
                         }

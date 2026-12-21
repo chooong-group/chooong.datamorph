@@ -300,7 +300,8 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
         super::IssueMode::Declared,
         |params: TransformParams| {
             if params.source.crs == params.target.crs {
-                return Err(execution(
+                return Err(invalid_parameter(
+                    Some("target"),
                     "Configure a transformation between EPSG:4326 and EPSG:3857",
                 ));
             }

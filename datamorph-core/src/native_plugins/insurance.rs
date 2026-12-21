@@ -72,11 +72,15 @@ impl CanonicalId {
             if !(1..=256).contains(&value.chars().take(257).count()) {
                 return Err(NativePluginError::InvalidParameters);
             }
-            let normalized = normalizer
-                .apply(value)
-                .ok_or_else(|| execution("A reference policy ID fails the configured profile"))?;
+            let normalized = normalizer.apply(value).ok_or_else(|| {
+                invalid_parameter(
+                    Some("profile"),
+                    "A reference policy ID fails the configured profile",
+                )
+            })?;
             if !canonical.insert(normalized) {
-                return Err(execution(
+                return Err(invalid_parameter(
+                    Some("profile"),
                     "The profile maps distinct reference policy IDs to the same ID",
                 ));
             }

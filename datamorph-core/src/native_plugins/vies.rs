@@ -122,25 +122,29 @@ impl Replay {
         };
         let captured = snapshot.captured_on.as_deref().map(date).transpose()?;
         if snapshot.source.is_some() != captured.is_some() {
-            return Err(execution(
+            return Err(invalid_parameter(
+                Some("snapshot"),
                 "VIES snapshot source and capture date must appear together",
             ));
         }
         if snapshot.source == Some(Source::Synthetic) && snapshot.environment != Environment::Test {
-            return Err(execution(
+            return Err(invalid_parameter(
+                Some("snapshot"),
                 "Synthetic VIES evidence requires the test environment",
             ));
         }
         let mut entries = HashMap::with_capacity(snapshot.entries.len());
         for entry in snapshot.entries {
             if !snapshot.environment.accepts(&entry.value) {
-                return Err(execution(
+                return Err(invalid_parameter(
+                    Some("snapshot"),
                     "Expected a VIES identifier for the snapshot environment",
                 ));
             }
             let day = entry.request_date.as_deref().map(date).transpose()?;
             if day.is_none() != matches!(entry.status, Status::Unavailable) {
-                return Err(execution(
+                return Err(invalid_parameter(
+                    Some("snapshot"),
                     "A VIES request date is required for a definitive response only",
                 ));
             }
@@ -148,7 +152,8 @@ impl Replay {
                 .zip(captured)
                 .is_some_and(|(day, captured)| day > captured)
             {
-                return Err(execution(
+                return Err(invalid_parameter(
+                    Some("snapshot"),
                     "VIES request date is after snapshot capture date",
                 ));
             }
@@ -162,7 +167,10 @@ impl Replay {
                 )
                 .is_some()
             {
-                return Err(execution("Duplicate VAT ID in VIES snapshot"));
+                return Err(invalid_parameter(
+                    Some("snapshot"),
+                    "Duplicate VAT ID in VIES snapshot",
+                ));
             }
         }
         Ok(Self {
