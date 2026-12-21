@@ -9,14 +9,13 @@ use std::{
 
 use polars_arrow::datatypes::{ArrowDataType, TimeUnit};
 use rust::{
-    config_file::ConfigurationFile, edifact_native::EdifactDirectory, execution::FilePipeline,
-    native_plugins::NativePlugins, run_budget::RunCancellation,
+    cli_failure::{CliResult, Exit, Failure, Operation},
+    config_file::ConfigurationFile,
+    edifact_native::EdifactDirectory,
+    execution::FilePipeline,
+    native_plugins::NativePlugins,
+    run_budget::RunCancellation,
 };
-
-#[path = "datamorph_native/failure.rs"]
-mod failure;
-
-use failure::{CliResult, Exit, Failure, Operation};
 
 const HELP: &str = "usage: datamorph-native <run|validate|explain> CONFIG [HOST OPTIONS]
        datamorph-native plugins list [PLUGIN OPTIONS]

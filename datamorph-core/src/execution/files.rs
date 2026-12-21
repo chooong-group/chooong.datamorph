@@ -4,6 +4,7 @@ use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 use polars_arrow::{
@@ -32,6 +33,7 @@ use crate::{
     },
 };
 
+#[derive(Clone)]
 pub enum FileSource {
     Parquet(ParquetSourceLimits),
     Csv {
@@ -44,6 +46,7 @@ pub enum FileSource {
     },
 }
 
+#[derive(Clone)]
 pub enum OutputFormat {
     Csv(CsvOutputFormat, bool),
     Ndjson,
@@ -51,6 +54,7 @@ pub enum OutputFormat {
     ParquetWideStrings,
 }
 
+#[derive(Clone)]
 pub struct FileTarget {
     pub path: PathBuf,
     pub format: OutputFormat,
@@ -71,6 +75,7 @@ pub struct HostLimits {
     pub max_tasks: Option<u64>,
 }
 
+#[derive(Clone)]
 pub struct GenerationTarget {
     pub manifest: PathBuf,
     pub overwrite: bool,
@@ -110,7 +115,8 @@ pub struct FilePlan {
     source: PathBuf,
     source_metadata: fs::Metadata,
     source_identity: Option<FileIdentity>,
-    reader: Reader,
+    format: FileSource,
+    initial_reader: Mutex<Option<Reader>>,
     execution: ExecutionPlan,
     sink: FileTarget,
     errors: Option<FileTarget>,
@@ -829,7 +835,12 @@ impl FilePipeline {
             .unwrap_or(MAX_TEXT_RECORD_BYTES)
             .min(MAX_TEXT_RECORD_BYTES)
             .min(self.batch_bytes);
-        let reader = Reader::open(&self.source, self.format, &self.diagnostics, maximum)?;
+        let reader = Reader::open(
+            &self.source,
+            self.format.clone(),
+            &self.diagnostics,
+            maximum,
+        )?;
         if let Reader::Parquet(source, _) = &reader {
             let count = source.num_rows() as u64;
             if count < self.checks.min_rows {
@@ -880,7 +891,8 @@ impl FilePipeline {
             source: self.source,
             source_metadata: info,
             source_identity,
-            reader,
+            format: self.format,
+            initial_reader: Mutex::new(Some(reader)),
             execution,
             sink: self.sink,
             errors: self.errors,
@@ -908,9 +920,10 @@ impl FilePlan {
 
     /// Describe the bound file plan without executing a sink or exposing plugin parameters.
     pub fn explain(&self) -> String {
-        let source_format = match self.reader {
-            Reader::Parquet(..) => "Parquet",
-            Reader::Text(_, format) => format.label(),
+        let source_format = match self.format {
+            FileSource::Parquet(_) => "Parquet",
+            FileSource::Csv { .. } => TextFormat::Csv.label(),
+            FileSource::Ndjson { .. } => TextFormat::Ndjson.label(),
         };
         let mut lines = vec![
             format!("{source_format} scan: {}", self.source.display()),
@@ -975,30 +988,48 @@ impl FilePlan {
         Ok(())
     }
 
-    pub fn run(self) -> Result<Report, ExecutionError> {
+    pub fn run(&self) -> Result<Report, ExecutionError> {
         self.run_published().map(|report| report.report)
     }
 
-    pub fn run_published(self) -> Result<FileReport, ExecutionError> {
+    pub fn run_published(&self) -> Result<FileReport, ExecutionError> {
         self.run_with_cancellation(None)
     }
 
     pub fn run_with_cancellation(
-        mut self,
+        &self,
         cancellation: Option<&'static RunCancellation>,
     ) -> Result<FileReport, ExecutionError> {
+        let mut budget = RunBudget::start(self.limits);
+        if let Some(flag) = cancellation {
+            budget = budget.with_cancellation(flag);
+        }
+        self.run_with_budget(budget)
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn run_with_host_check(
+        &self,
+        check: fn() -> Result<(), RunBudgetError>,
+    ) -> Result<FileReport, ExecutionError> {
+        self.run_with_budget(RunBudget::start(self.limits).with_host_check(check))
+    }
+
+    fn run_with_budget(&self, budget: RunBudget) -> Result<FileReport, ExecutionError> {
         self.check_source_version()?;
-        // resolve the actual parents before checking aliases or staging files
-        self.sink.path = target_path(&self.sink.path, true)?;
-        if let Some(errors) = self.errors.as_mut() {
+        let mut sink = self.sink.clone();
+        let mut errors = self.errors.clone();
+        // Resolve the actual parents before checking aliases or staging files.
+        sink.path = target_path(&sink.path, true)?;
+        if let Some(errors) = errors.as_mut() {
             errors.path = target_path(&errors.path, true)?;
         }
-        let results = &self.sink.path;
-        let errors = self.errors.as_ref().map(|target| target.path.as_path());
-        validate_destinations(&self.source, self.source_identity, results, errors)?;
+        let results = &sink.path;
+        let error_path = errors.as_ref().map(|target| target.path.as_path());
+        validate_destinations(&self.source, self.source_identity, results, error_path)?;
         if let Some(target) = &self.publication {
-            Generation::validate(&target.manifest, results, errors, &self.source)?;
-        } else if let Some(errors) = errors
+            Generation::validate(&target.manifest, results, error_path, &self.source)?;
+        } else if let Some(errors) = error_path
             && results
                 .symlink_metadata()
                 .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
@@ -1012,12 +1043,27 @@ impl FilePlan {
                 "result and diagnostics name the same output entry",
             ));
         }
-        let mut budget = RunBudget::start(self.limits);
-        if let Some(flag) = cancellation {
-            budget = budget.with_cancellation(flag);
-        }
         budget.deadline().map_err(component)?;
         let maximum = self.maximum;
+        // Consume the already-open compile-time reader once. Further runs open independent readers.
+        let initial_reader = self
+            .initial_reader
+            .lock()
+            .map_err(|_| ExecutionError::Configuration("could not acquire the source reader"))?
+            .take();
+        let reader = match initial_reader {
+            Some(reader) => reader,
+            None => {
+                let reader = Reader::open(
+                    &self.source,
+                    self.format.clone(),
+                    &self.diagnostics,
+                    maximum,
+                )?;
+                self.check_source_version()?;
+                reader
+            }
+        };
         let scratch = self
             .scratch_directory
             .as_ref()
@@ -1025,14 +1071,12 @@ impl FilePlan {
             .transpose()?;
         let generation = self
             .publication
-            .take()
+            .clone()
             .map(Generation::prepare)
             .transpose()?;
         let generation_mode = generation.is_some();
-        let target = prepare_target(self.sink.path, self.sink.overwrite, generation_mode)?;
-        let error_files = self
-            .errors
-            .take()
+        let target = prepare_target(sink.path, sink.overwrite, generation_mode)?;
+        let error_files = errors
             .map(|target| {
                 let staged = prepare_target(target.path, target.overwrite, generation_mode)?;
                 let sink = if matches!(target.format, OutputFormat::Ndjson) {
@@ -1054,17 +1098,17 @@ impl FilePlan {
                 Ok::<_, ExecutionError>((staged, sink))
             })
             .transpose()?;
-        let (errors, sink) =
+        let (errors, error_sink) =
             error_files.map_or((None, None), |(path, sink)| (Some(path), Some(sink)));
         let mut ports = Ports {
-            reader: self.reader,
+            reader,
             result: Sink::open(
                 &target.staged(),
                 self.execution.output_schema(),
-                self.sink.format,
+                sink.format,
                 maximum,
             )?,
-            errors: sink,
+            errors: error_sink,
             pending: Vec::new(),
             max_rows: self.checks.max_rows,
             batch_rows: self.batch_rows,

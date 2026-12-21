@@ -3,6 +3,8 @@
 pub mod business_days;
 pub mod calendar;
 pub mod cgroup;
+#[doc(hidden)]
+pub mod cli_failure;
 pub mod column_concat;
 pub mod column_split;
 pub mod comparison;

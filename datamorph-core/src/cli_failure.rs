@@ -1,6 +1,6 @@
 use std::{io, path::PathBuf, process::ExitCode};
 
-use rust::{
+use crate::{
     config_file::ConfigFileError,
     csv::CsvError,
     csv_output::CsvWriteError,
@@ -265,7 +265,7 @@ impl Failure {
 
     #[cfg(unix)]
     pub fn recover(error: ExecutionError, path: PathBuf) -> Box<Self> {
-        use rust::publication::PublicationReadError;
+        use crate::publication::PublicationReadError;
         if let ExecutionError::Component(component) = &error
             && let Some(PublicationReadError::Open { error, .. } | PublicationReadError::Io(error)) =
                 component.downcast_ref()
@@ -291,8 +291,8 @@ fn publication_conflict(error: &ExecutionError) -> bool {
     #[cfg(unix)]
     if let ExecutionError::Component(error) = error
         && let Some(
-            rust::publication::PublicationReadError::Open { error, .. }
-            | rust::publication::PublicationReadError::Io(error),
+            crate::publication::PublicationReadError::Open { error, .. }
+            | crate::publication::PublicationReadError::Io(error),
         ) = error.downcast_ref()
     {
         return error.kind() == io::ErrorKind::AlreadyExists;

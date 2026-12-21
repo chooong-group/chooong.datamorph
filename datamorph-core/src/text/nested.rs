@@ -28,6 +28,7 @@ impl JsonCellOptions {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct NdjsonOptions {
     pub limits: JsonCellOptions,
     pub missing_fields_error: bool,

@@ -3,11 +3,14 @@
 from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
-from typing import Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
 from polars import DataType
 
 from chooong.datamorph.core.plugin_api import Plugin
+
+if TYPE_CHECKING:
+    from chooong.datamorph.pipeline import ExecutionReport
 
 MAX_DECIMAL_PRECISION: Final[int]
 PIPELINE_SCHEMA_VERSION: Final[int]
@@ -294,6 +297,14 @@ class WorkspaceCleanupLease:
 
 class TextBatch(Protocol):
     def __arrow_c_stream__(self, requested_schema: object | None = None) -> object: ...
+
+class _NativePlanError(RuntimeError): ...
+
+class _NativeFilePlan:
+    def __init__(self, config: bytes, base: Path, diagnostic_key: bytes | None) -> None: ...
+    def output_schema(self) -> TextBatch: ...
+    def explain(self) -> str: ...
+    def run(self) -> ExecutionReport: ...
 
 def partition_checkpoint_batch(
     capsule: object, flags: list[str], columns: list[str], index: str

@@ -99,6 +99,7 @@ pub enum ValueErrors {
     RejectRow,
 }
 
+#[derive(Clone)]
 pub struct CsvSourceOptions {
     pub dialect: CsvDialect,
     pub encoding: CsvEncoding,

@@ -39,6 +39,7 @@ pub(crate) fn first_duplicate<T: Eq + Hash>(mut names: impl Iterator<Item = T>) 
 }
 
 /// Ordered, nonempty named columns for a text source.
+#[derive(Clone)]
 pub struct TextSchema<Dtype>(Vec<(String, Dtype)>);
 
 #[derive(Debug, PartialEq, Eq)]

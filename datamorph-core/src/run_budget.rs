@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct RunLimits {
     pub wall_seconds: Option<u128>,
     pub scratch_bytes: Option<u128>,
@@ -59,15 +59,25 @@ impl RunCancellation {
 #[derive(Debug)]
 pub enum RunBudgetError {
     Interrupted(Interruption),
+    #[cfg(feature = "python")]
+    Host(Box<dyn std::error::Error + Send + Sync>),
     Deadline(u128),
-    Limit { item: BudgetItem, maximum: u128 },
-    Stat { path: PathBuf, error: io::Error },
+    Limit {
+        item: BudgetItem,
+        maximum: u128,
+    },
+    Stat {
+        path: PathBuf,
+        error: io::Error,
+    },
 }
 
 impl fmt::Display for RunBudgetError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Interrupted(_) => formatter.write_str("pipeline interrupted"),
+            #[cfg(feature = "python")]
+            Self::Host(_) => formatter.write_str("host stopped pipeline execution"),
             Self::Deadline(seconds) => {
                 write!(formatter, "pipeline exceeded its {seconds}-second deadline")
             }
@@ -97,6 +107,8 @@ pub struct RunBudget {
     limits: RunLimits,
     started: Instant,
     cancellation: Option<&'static RunCancellation>,
+    #[cfg(feature = "python")]
+    host_check: Option<fn() -> Result<(), RunBudgetError>>,
 }
 
 impl RunBudget {
@@ -105,6 +117,8 @@ impl RunBudget {
             limits,
             started: Instant::now(),
             cancellation: None,
+            #[cfg(feature = "python")]
+            host_check: None,
         }
     }
 
@@ -113,7 +127,17 @@ impl RunBudget {
         self
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn with_host_check(mut self, check: fn() -> Result<(), RunBudgetError>) -> Self {
+        self.host_check = Some(check);
+        self
+    }
+
     pub fn deadline(&self) -> Result<(), RunBudgetError> {
+        #[cfg(feature = "python")]
+        if let Some(check) = self.host_check {
+            check()?;
+        }
         if let Some(reason) = self.cancellation.and_then(RunCancellation::requested) {
             return Err(RunBudgetError::Interrupted(reason));
         }
@@ -193,9 +217,8 @@ mod tests {
         };
         let elapsed = Duration::from_secs(2);
         let budget = RunBudget {
-            limits,
             started: Instant::now().checked_sub(elapsed).unwrap(),
-            cancellation: None,
+            ..RunBudget::start(limits)
         };
         let paths = [PathBuf::new()];
         assert!(matches!(

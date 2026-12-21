@@ -38,6 +38,7 @@ from chooong.datamorph.adapters.generation import (
     write_artifact,
     write_manifest,
 )
+from chooong.datamorph.adapters.native_plan import NativeExecutionPlan
 from chooong.datamorph.adapters.parquet import (
     ROW_GROUP_SIZE,
     parquet_projection,
@@ -581,6 +582,33 @@ class Pipeline:
         """Resolve the steps and validate the source and result schemas."""
         with file_errors(ErrorOperation.COMPILE):
             return self.build_plan()
+
+    def compile_native(self) -> NativeExecutionPlan:
+        """Compile a local file pipeline with the bundled Rust plugins."""
+        bundled = _default_registry().registered_plugins
+        for index, step in enumerate(self.config.steps):
+            with step_error_location(index, step.id, step.plugin):
+                plugin = self.registry.registered_plugins.get(step.plugin)
+                if plugin is None or plugin is not bundled.get(step.plugin):
+                    raise StepValidationError(
+                        "the native Python plan requires a bundled plugin",
+                        context=ErrorContext(
+                            ErrorOperation.COMPILE,
+                            step_id=step.id,
+                            plugin_id=step.plugin,
+                            config_path=("plugin",),
+                        ),
+                    )
+        base = Path.cwd()
+        publication = self.config.publication
+        manifest = base / publication.manifest if publication is not None else None
+        return NativeExecutionPlan._compile(
+            self.config.model_dump_json(exclude_unset=True).encode(),
+            base,
+            self.diagnostic_key,
+            self.scope(),
+            manifest,
+        )
 
     def build_plan(self) -> ExecutionPlan:
         budgets = self.config.execution.budgets

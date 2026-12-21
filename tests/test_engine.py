@@ -14,9 +14,11 @@ from chooong.datamorph import (
     DataMorphIOError,
     ExecutionPlan,
     ExecutionReport,
+    NativeExecutionPlan,
     Pipeline,
     PipelineAbort,
     PipelineConfig,
+    SourceChangedError,
 )
 from chooong.datamorph.adapters import filesystem
 from chooong.datamorph.plugins import (
@@ -103,6 +105,84 @@ def test_empty_parquet_preserves_compiled_schema(tmp_path: Path) -> None:
     assert actual.is_empty()
     assert actual.schema == pl.Schema({"id": pl.UInt64, "menge": pl.Int64})
     assert report == ExecutionReport(0, 0, 0, 0, {}, sink, None)
+
+
+def test_native_python_plan_is_reusable_and_keeps_its_source_snapshot(tmp_path: Path) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": [" 2 ", "-7", None]}).write_parquet(source)
+    pipeline = Pipeline(config(source, sink, overwrite=True))
+    plan = pipeline.compile_native()
+    assert isinstance(plan, NativeExecutionPlan)
+    assert plan.output_schema == pipeline.compile().output_schema == pl.Schema({"menge": pl.Int64})
+    assert "Mode: native Rust" in plan.explain()
+    assert not sink.exists()
+
+    for _ in range(2):
+        report = plan.run()
+        assert report.output_file.samefile(sink)
+        assert report == ExecutionReport(3, 3, 0, 0, {}, report.output_file, None)
+        assert pl.read_parquet(sink)["menge"].to_list() == [2, -7, None]
+    previous = sink.read_bytes()
+    pl.DataFrame({"menge": ["9"]}).write_parquet(source)
+    with pytest.raises(SourceChangedError):
+        plan.run()
+    assert sink.read_bytes() == previous
+
+
+def test_native_python_plan_reports_rule_failure_without_publishing(tmp_path: Path) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": [" 2 ", "private-invalid-amount"]}).write_parquet(source)
+    pipeline = Pipeline(config(source, sink))
+    with pytest.raises(PipelineAbort) as error:
+        pipeline.compile_native().run()
+    failure = error.value
+    assert (failure.code, failure.step_id, failure.plugin_id, failure.field) == (
+        "CAST_INVALID",
+        "parse",
+        "core.cast",
+        "menge",
+    )
+    assert failure.record_index == 1
+    assert "private-invalid-amount" not in str(failure)
+    assert set(tmp_path.iterdir()) == {source}
+
+
+def test_native_python_plan_rejects_replacement_for_bundled_id(tmp_path: Path) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": [" 2 "]}).write_parquet(source)
+
+    class Params(BaseModel):
+        pass
+
+    def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
+        return ExpressionResult(pl.lit("custom"))
+
+    replacement = ExpressionPlugin(
+        PluginManifest(
+            name="core.text.strip",
+            api_version=PLUGIN_API_VERSION,
+            kind=PluginKind.EXPRESSION,
+            backend=PluginBackend.POLARS,
+            params_model=Params,
+            input_roles=("value",),
+            streamable=True,
+            deterministic=True,
+            row_preserving=True,
+            emits_issues=False,
+        ),
+        build,
+    )
+    pipeline = Pipeline(config(source, sink), PluginRegistry([replacement]))
+    with pytest.raises(StepValidationError) as error:
+        pipeline.compile_native()
+    context = error.value.context
+    assert context is not None
+    assert (context.step_id, context.plugin_id, context.config_path) == (
+        "trim",
+        "core.text.strip",
+        ("steps", 0, "plugin"),
+    )
+    assert not sink.exists()
 
 
 @pytest.mark.parametrize(

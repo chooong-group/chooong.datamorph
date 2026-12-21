@@ -22,6 +22,33 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 A plan is reusable while its source is unchanged. Recompile after modifying
 or replacing the input. [Complete run](quickstart.md) · [File formats and limits](pipelines.md)
 
+## Native file execution
+
+Use `Pipeline(config).compile_native()` to explicitly select the Rust file
+executor for a local file pipeline with bundled plugins.
+
+```python
+from pathlib import Path
+
+from chooong.datamorph import Pipeline, PipelineConfig
+
+config = PipelineConfig.from_json(Path("pipeline.json").read_bytes())
+plan = Pipeline(config).compile_native()
+print(plan.output_schema)
+report = plan.run()
+print(report.output_file)
+```
+
+`NativeExecutionPlan` exposes the output schema, the plan description and
+`run()`. Each run stages its files independently and verifies that the
+source still matches the compiled plan. The same destination overwrite
+policy applies to every run. Results use `ExecutionReport` and the public
+DataMorph error classes.
+
+Use `Pipeline.compile()` for Python plugins, custom registries with
+replacement plugins, or optional plugins configured through the Python
+registry. `compile()` remains the default Python lifecycle.
+
 ## Package boundaries and upgrades
 
 The public entry points are exported by `chooong.datamorph` and

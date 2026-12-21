@@ -2184,6 +2184,7 @@ fn native_text_schema(
 
 #[pymodule]
 fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    file_plan::register(module)?;
     module.add("MAX_DECIMAL_PRECISION", MAX_DECIMAL_PRECISION)?;
     module.add("PIPELINE_SCHEMA_VERSION", PIPELINE_SCHEMA_VERSION)?;
     module.add("MAX_CONFIG_BYTES", MAX_CONFIG_BYTES)?;
@@ -2466,3 +2467,4 @@ fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRejectingTextReader>()?;
     module.add_class::<FlatTextReader>()
 }
+mod file_plan;
