@@ -260,7 +260,7 @@ def test_late_native_partition_cannot_recreate_stage_after_abort(
     partition = Mock(wraps=pl.PartitionBy)
     monkeypatch.setattr(pl, "PartitionBy", partition)
     with pytest.raises(PipelineAbort, match="CAST_INVALID"):
-        Pipeline(config(source, sink, overwrite=True)).compile().run()
+        Pipeline(config(source, sink, overwrite=True)).build_plan().run()
 
     partition.assert_called_once()
     call = partition.call_args
@@ -358,7 +358,7 @@ def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.Monke
     sink = tmp_path / "output.parquet"
     for value, source in enumerate(sources, start=1):
         pl.DataFrame({"menge": [str(value)]}).write_parquet(source)
-    plans = [Pipeline(config(source, sink)).compile() for source in sources]
+    plans = [Pipeline(config(source, sink)).build_plan() for source in sources]
     ready = Barrier(2)
 
     def commit(source: Path, target: Path, replace: bool) -> None:
@@ -383,7 +383,7 @@ def test_occupied_target_fails_before_staging(
 ) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": [" 1 "]}).write_parquet(source)
-    plan = Pipeline(config(source, sink)).compile()
+    plan = Pipeline(config(source, sink)).build_plan()
     missing = tmp_path / "missing.parquet"
     if dangling:
         try:
@@ -446,7 +446,7 @@ def test_native_sink_failure_cleans_stage(tmp_path: Path, monkeypatch: pytest.Mo
         (Path(directory.name) / "output.parquet").mkdir()
         return directory
 
-    plan = Pipeline(config(source, sink, overwrite=True)).compile()
+    plan = Pipeline(config(source, sink, overwrite=True)).build_plan()
     monkeypatch.setattr("chooong.datamorph.pipeline.TemporaryDirectory", obstructed_stage)
     with pytest.raises(DataMorphIOError):
         plan.run()

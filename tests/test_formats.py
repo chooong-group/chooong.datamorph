@@ -1413,8 +1413,10 @@ def test_reject_budgets_leave_data_and_diagnostics_in_place(
             },
         }
     )
+    pipeline = Pipeline(config)
+    plan = pipeline.build_plan() if budget == "max_scratch_bytes" else pipeline.compile()
     with pytest.raises(ResourceLimitError, match=f"{message} exceeds the budget of {maximum}"):
-        Pipeline(config).compile().run()
+        plan.run()
     assert output.read_bytes() == b"previous result"
     assert error.read_bytes() == b"previous diagnostics"
     assert set(tmp_path.iterdir()) == {source, output, error}
@@ -1447,7 +1449,9 @@ def test_text_reject_streams_result_with_small_scratch_budget(
         }
     )
     pipeline = Pipeline(config)
-    report = (pipeline.compile_native() if native else pipeline.compile()).run()
+    plan = pipeline.compile() if native else pipeline.build_plan()
+    assert ("Mode: native Rust" in plan.explain()) == native
+    report = plan.run()
     assert report.output_file.samefile(output)
     assert report.error_file is not None
     assert report.error_file.samefile(error)

@@ -22,15 +22,17 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 A plan is reusable while its source is unchanged. Recompile after modifying
 or replacing the input. [Complete run](quickstart.md) · [File formats and limits](pipelines.md)
 
-`compile()` uses the Rust executor for CSV and NDJSON conversions without
-plugin steps, with default abort and resource settings, no source checks,
-and ordinary file publication. These plans retain the `ExecutionPlan` API.
+`compile()` keeps the Python compilation checks and returns an
+`ExecutionPlan`. Its `run()` and `explain()` use the Rust executor for
+Parquet inputs, text inputs in reject mode, and CSV and NDJSON conversions
+without plugin steps. These routes support bundled plugins and registered
+Python expressions and batches. Registry replacements run the registered
+implementation. Text inputs with plugin steps in abort mode use Polars.
 
 ## Native file execution
 
-Use `Pipeline(config).compile_native()` to explicitly select the Rust file
-executor for a local file pipeline with bundled plugins and registered
-Python expression or batch steps.
+Use `Pipeline(config).compile_native()` to bind a local file pipeline
+directly to the Rust executor and get a `NativeExecutionPlan`.
 
 ```python
 from pathlib import Path

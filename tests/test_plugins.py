@@ -658,7 +658,7 @@ def test_core_operations_across_reject_checkpoints(
         }
     )
     pipeline = Pipeline(config, registry=registry)
-    plan = pipeline.compile_native() if native else pipeline.compile()
+    plan = pipeline.compile_native() if native else pipeline.build_plan()
     explanation = plan.explain()
     if native:
         assert [

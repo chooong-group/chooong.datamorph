@@ -424,7 +424,7 @@ def test_error_writer_failure_leaves_existing_targets(
 
     monkeypatch.setattr(ExecutionPlan, "stage", staticmethod(stage_with_directory))
     with pytest.raises(DataMorphIOError) as failure:
-        build_pipeline(source, output, error, overwrite=True).compile().run()
+        build_pipeline(source, output, error, overwrite=True).build_plan().run()
     assert (failure.value.code, failure.value.errno) == ("IO_ERROR", errno.EIO)
     assert isinstance(failure.value.__cause__, IsADirectoryError)
     assert output.read_bytes() == b"existing output"
@@ -439,7 +439,7 @@ def test_second_publication_race_keeps_both_actual_artifacts(
         tmp_path / name for name in ("in.parquet", "out.parquet", "err.parquet")
     )
     input(source, [0, 1])
-    plan = build_pipeline(source, output, error).compile()
+    plan = build_pipeline(source, output, error).build_plan()
 
     def commit(staged: Path, target: Path, replace: bool) -> None:
         if target == output:
@@ -561,7 +561,7 @@ def test_concurrent_overwrites_do_not_replace_another_runs_artifacts(
     input(source, [0, 1, 2, 3, 4])
     output.write_bytes(b"existing output")
     error.write_bytes(b"existing error")
-    plan = build_pipeline(source, output, error, overwrite=True).compile()
+    plan = build_pipeline(source, output, error, overwrite=True).build_plan()
     write = type(plan).write_staged
     ready = Barrier(2)
 
@@ -603,7 +603,7 @@ def test_explain_reject_reports_checkpoint_io_without_execution(
     error = tmp_path / "errors.ndjson" if with_errors else None
     input(source, [0, 1, 2, 3, 4])
     pipeline = build_pipeline(source, output, error)
-    plan = pipeline.compile_native() if native else pipeline.compile()
+    plan = pipeline.compile_native() if native else pipeline.build_plan()
     execute = Mock(side_effect=AssertionError("explain must not execute a Polars query"))
     for method in ("collect", "sink_parquet", "sink_ndjson"):
         monkeypatch.setattr(pl.LazyFrame, method, execute)
@@ -696,7 +696,7 @@ def publish_child(source: Path, output: Path, channel: Pipe, *, hold: bool) -> N
     )
     with channel, hook:
         try:
-            build_pipeline(source, output, overwrite=True).compile().run()
+            build_pipeline(source, output, overwrite=True).build_plan().run()
         except FileExistsError:
             channel.send("conflict")
         else:

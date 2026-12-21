@@ -129,7 +129,7 @@ def test_execution_preserves_polars_cause_with_sanitized_message(
 
     monkeypatch.setattr(ExecutionPlan, "run_staged", fail)
     with pytest.raises(ExecutionError, match="pipeline execution failed") as error:
-        build_pipeline(source, sink).compile().run()
+        build_pipeline(source, sink).build_plan().run()
     assert error.value.__cause__ is native
     assert "private text" not in str(error.value)
     assert error.value.context == ErrorContext(ErrorOperation.RUN)

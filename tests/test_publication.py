@@ -31,11 +31,11 @@ from chooong.datamorph.adapters.resources import RunBudget
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
 
 
-def compile_plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
+def compile_plan(parent: Path, *, overwrite: bool = False, legacy: bool = False) -> ExecutionPlan:
     source = parent / "input.parquet"
     if not source.exists():
         pl.DataFrame({"value": ["12", "invalid", "34"]}).write_parquet(source)
-    return Pipeline(
+    pipeline = Pipeline(
         PipelineConfig.model_validate(
             {
                 "schema_version": 1,
@@ -57,7 +57,8 @@ def compile_plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
                 },
             }
         )
-    ).compile()
+    )
+    return pipeline.build_plan() if legacy else pipeline.compile()
 
 
 def test_manifest_commits_result_errors_and_metadata(tmp_path: Path) -> None:
@@ -94,7 +95,7 @@ def test_recovery_rejects_replaced_artifact_entry(tmp_path: Path) -> None:
 def test_full_disk_before_commit_keeps_previous_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = compile_plan(tmp_path, overwrite=True)
+    plan = compile_plan(tmp_path, overwrite=True, legacy=True)
     first = plan.run()
     marker = tmp_path / "latest.json"
     before = marker.read_bytes()
@@ -116,7 +117,7 @@ def test_full_disk_before_commit_keeps_previous_generation(
 def test_directory_sync_error_after_commit_preserves_visible_generation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = compile_plan(tmp_path)
+    plan = compile_plan(tmp_path, legacy=True)
     marker = tmp_path / "latest.json"
 
     def fail_after_commit(path: Path) -> None:
@@ -144,7 +145,7 @@ def interrupted_publish(parent: Path) -> None:
         return replace
 
     with patch.object(Destination, "prepare_commit", interrupt):
-        compile_plan(parent, overwrite=True).run()
+        compile_plan(parent, overwrite=True, legacy=True).run()
 
 
 def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path) -> None:
@@ -170,7 +171,7 @@ def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path
 def test_concurrent_generations_do_not_mix_artifacts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    plan = compile_plan(tmp_path, overwrite=True)
+    plan = compile_plan(tmp_path, overwrite=True, legacy=True)
     first = plan.run()
     ready = Barrier(2)
     write = ExecutionPlan.write_staged

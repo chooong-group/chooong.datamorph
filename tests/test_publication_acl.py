@@ -47,7 +47,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def compile_plan(
-    parent: Path, *, overwrite: bool = False, manifest: Path | None = None
+    parent: Path, *, overwrite: bool = False, manifest: Path | None = None, legacy: bool = False
 ) -> ExecutionPlan:
     source = parent / "source.csv"
     source.write_text("id\n1\nbad\n2\n", encoding="utf-8")
@@ -75,7 +75,8 @@ def compile_plan(
     }
     if manifest is not None:
         raw["publication"] = {"manifest": manifest, "overwrite": overwrite}
-    return Pipeline(PipelineConfig.model_validate(raw)).compile()
+    pipeline = Pipeline(PipelineConfig.model_validate(raw))
+    return pipeline.build_plan() if legacy else pipeline.compile()
 
 
 def mac_acl(path: Path) -> list[str]:
@@ -164,7 +165,7 @@ def test_new_files_and_staging_do_not_inherit_public_acl(
         return write(plan, staged, diagnostics, scratch, budget)
 
     monkeypatch.setattr(ExecutionPlan, "write_staged", inspect)
-    report = compile_plan(tmp_path).run()
+    report = compile_plan(tmp_path, legacy=True).run()
     assert report.error_file is not None
     assert_private(report.output_file)
     assert_private(report.error_file)

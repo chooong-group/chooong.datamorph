@@ -79,11 +79,10 @@ an `ExecutionReport` with row counts and output paths. The
 To use generic EDIFACT pipeline steps offline, supply a local UNECE directory
 to the registry. See the [EDIFACT setup](integrations/tax-geo-industry/README.md#edifact-pipeline-steps).
 
-The Python API uses Rust for plain CSV and NDJSON conversions and Polars
-for other pipelines compiled with `compile()`. The Rust module also
-handles CSV and NDJSON result encoding, typed text batches including nested
-records, Parquet checkpoints, diagnostic events, resource checks and POSIX
-publication.
+The Python API compiles file pipelines to an `ExecutionPlan`. Parquet inputs,
+text inputs in reject mode and plain text conversions use the Rust executor
+with bundled or supported registered plugins. Text inputs with plugin steps
+in abort mode use Polars.
 Rust hosts can bind the bundled plugins through `native_plugins::NativePlugins`
 and apply them to Arrow batches without Python. Its `manifest(id)` method
 reports the active plugin's input roles, types and execution capabilities. EDIFACT extraction and

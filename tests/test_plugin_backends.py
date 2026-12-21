@@ -14,7 +14,13 @@ import pytest
 from polars.testing import assert_frame_equal
 from pydantic import BaseModel
 
-from chooong.datamorph import ExecutionReport, Pipeline, PipelineAbort, PipelineConfig
+from chooong.datamorph import (
+    ExecutionPlan,
+    ExecutionReport,
+    Pipeline,
+    PipelineAbort,
+    PipelineConfig,
+)
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
     BatchInput,
@@ -238,8 +244,9 @@ def test_installed_entry_point_requires_allowlist_and_execution_opt_in(
     assert not sink.exists()
 
 
+@pytest.mark.parametrize("explicit", [False, True])
 def test_native_plan_runs_approved_batch_between_rust_steps(
-    tmp_path: Path, external_package: None
+    tmp_path: Path, external_package: None, explicit: bool
 ) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     errors = tmp_path / "errors.ndjson"
@@ -256,7 +263,11 @@ def test_native_plan_runs_approved_batch_between_rust_steps(
         errors=errors,
         batch_size=1,
     )
-    plan = build_pipeline(config, Reference.BATCH).compile_native()
+    pipeline = build_pipeline(config, Reference.BATCH)
+    plan = pipeline.compile_native() if explicit else pipeline.compile()
+    if not explicit:
+        assert isinstance(plan, ExecutionPlan)
+    assert "Mode: native Rust" in plan.explain()
     assert plan.output_schema == frame.schema
     expected = frame.filter((pl.col(FIELD) != MAX - 1).fill_null(True)).with_columns(
         pl.col(FIELD) + 3

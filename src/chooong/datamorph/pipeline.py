@@ -232,9 +232,17 @@ class ExecutionPlan:
 
     def run(self) -> ExecutionReport:
         """Stream to a private file and publish only after validation succeeds."""
-        if self._native is not None:
-            return replace(self._native.run(), output_file=self.output_file)
         with file_errors(ErrorOperation.RUN):
+            if self._native is not None:
+                self.check_source_digest()
+                report = self._native.run()
+                if report.manifest_file is None:
+                    return replace(
+                        report,
+                        output_file=self.output_file,
+                        error_file=self.error.destination.path if self.error is not None else None,
+                    )
+                return report
             try:
                 return self.run_with_source_errors(RunBudget.start(self.budgets))
             except PolarsError as cause:
@@ -593,28 +601,21 @@ class Pipeline:
         """Resolve the steps and validate the source and result schemas."""
         with file_errors(ErrorOperation.COMPILE):
             plan = self.build_plan()
-            if not self._uses_native_text_plan():
+            if not self._uses_native_execution():
                 return plan
             native = self.compile_native()
             plan.check_source()
             return replace(plan, _native=native)
 
-    def _uses_native_text_plan(self) -> bool:
-        source = self.config.source
-        execution = self.config.execution
-        return (
-            self.filesystem is None
-            and not self.config.steps
-            and not isinstance(source, ParquetSource)
-            and not isinstance(self.config.sink, ParquetSink)
-            and execution.budgets == ResourceBudget()
-            and execution.scratch_directory is None
-            and self.config.error_handling.action is Action.ABORT
-            and self.config.publication is None
-            and source.sha256 is None
-            and source.min_rows == 0
-            and source.max_rows is None
-        )
+    def _uses_native_execution(self) -> bool:
+        if not self._supports_native_plugins():
+            return False
+        if isinstance(self.config.source, ParquetSource):
+            return True
+        if self.config.error_handling.action is Action.REJECT_ROW:
+            return True
+        # Text abort pipelines with steps still use the faster Polars path.
+        return not self.config.steps and not isinstance(self.config.sink, ParquetSink)
 
     def compile_native(self) -> NativeExecutionPlan:
         """Compile a local file pipeline with native and registered Python plugins."""
