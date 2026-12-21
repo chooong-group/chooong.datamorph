@@ -375,14 +375,23 @@ mod tests {
         assert!(!generation.exists());
         assert!(artifacts.join("out.csv").exists());
 
-        staged
+        let durability = staged
             .publish::<PublicationReadError>(
                 || Ok(()),
                 || Ok(crate::filesystem::CommitMode::Replace),
-                sync_directory,
+                |path| {
+                    if pending.exists() {
+                        sync_directory(path)
+                    } else {
+                        Err(io::Error::from_raw_os_error(libc::EIO).into())
+                    }
+                },
             )
-            .unwrap()
             .unwrap();
+        assert!(matches!(
+            durability,
+            Err(PublicationReadError::Io(error)) if error.raw_os_error() == Some(libc::EIO)
+        ));
         assert_eq!(std::fs::read(manifest).unwrap(), b"{}\n");
         RecoveryDirectory::open(parent)
             .unwrap()
