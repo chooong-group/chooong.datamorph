@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 import polars as pl
 import polars.selectors as cs
-from polars.exceptions import PolarsError
+from polars.exceptions import ComputeError, PolarsError
 from pydantic import BaseModel
 
 from chooong.datamorph.adapters.filesystem import PathScope
@@ -225,6 +225,7 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
     if not isinstance(payload, str):
         return ExecutionError("invalid native pipeline response")
     detail = _Failure.model_validate_json(payload)
+    message = detail_message if isinstance(detail_message, str) else detail.message
     if (
         rejected is True
         and isinstance(detail_message, str)
@@ -248,11 +249,12 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
         category_source = (
             SourceLimitError if code is SourceErrorCode.RESOURCE_LIMIT else SourceRecordError
         )
-        failure = category_source(code, detail.message, detail.record_index, detail.field)
+        failure = category_source(code, message, detail.record_index, detail.field)
+        if code is SourceErrorCode.VALUE_INVALID:
+            failure.__cause__ = ComputeError(message)
     elif detail.code == ResourceLimitError.code and detail.operation is ErrorOperation.WRITE_OUTPUT:
-        failure = OutputLimitError(detail.message, detail.record_index)
+        failure = OutputLimitError(message, detail.record_index)
     else:
-        message = detail_message if isinstance(detail_message, str) else detail.message
         failure = _ERROR_TYPES.get(detail.code, ExecutionError)(message)
     failure.record_index = detail.record_index
     failure.field = detail.field
@@ -284,7 +286,8 @@ class NativeExecutionPlan:
         try:
             plan = _NativeFilePlan(config, base, diagnostic_key, dict(host_steps))
         except _NativePlanError as exc:
-            raise _failure(exc, manifest) from None
+            failure = _failure(exc, manifest)
+            raise failure from failure.__cause__
         return cls(plan, scope, manifest)
 
     @property
@@ -305,4 +308,5 @@ class NativeExecutionPlan:
         try:
             return self._plan.run()
         except _NativePlanError as exc:
-            raise _failure(exc, self._manifest) from None
+            failure = _failure(exc, self._manifest)
+            raise failure from failure.__cause__

@@ -44,7 +44,9 @@ print(report.output_file)
 `run()`. Each run stages its files independently and verifies that the
 source still matches the compiled plan. The same destination overwrite
 policy applies to every run. Results use `ExecutionReport` and the public
-DataMorph error classes.
+DataMorph error classes. Text input errors include the record position when
+available. An invalid typed value identifies its input column and declared
+type. Error messages omit record values.
 
 For installed Python plugins, pass the registry returned by
 `PluginRegistry.with_core(allowed_external_ids=..., trusted_distributions=...)`

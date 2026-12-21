@@ -5,6 +5,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 use std::str::FromStr;
 
+use polars_arrow::datatypes::{ArrowDataType, TimeUnit as ArrowTimeUnit};
 use serde::de::{Error, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -254,6 +255,65 @@ impl<'de> Deserialize<'de> for StructFields {
         }
 
         deserializer.deserialize_map(StructVisitor)
+    }
+}
+
+fn arrow_time_unit_name(unit: ArrowTimeUnit) -> &'static str {
+    match unit {
+        ArrowTimeUnit::Second => "s",
+        ArrowTimeUnit::Millisecond => "ms",
+        ArrowTimeUnit::Microsecond => "us",
+        ArrowTimeUnit::Nanosecond => "ns",
+    }
+}
+
+pub fn dtype_name(dtype: &ArrowDataType) -> String {
+    use ArrowDataType as Dtype;
+    match dtype {
+        Dtype::Utf8 | Dtype::LargeUtf8 | Dtype::Utf8View => "String".to_owned(),
+        Dtype::Binary | Dtype::LargeBinary | Dtype::BinaryView | Dtype::FixedSizeBinary(_) => {
+            "Binary".to_owned()
+        }
+        Dtype::Date32 => "Date".to_owned(),
+        Dtype::Time32(_) | Dtype::Time64(_) => "Time".to_owned(),
+        Dtype::Timestamp(unit, zone) => {
+            let zone = zone
+                .as_ref()
+                .map_or_else(|| "None".to_owned(), |zone| format!("'{zone}'"));
+            format!(
+                "Datetime(time_unit='{}', time_zone={zone})",
+                arrow_time_unit_name(*unit)
+            )
+        }
+        Dtype::Duration(unit) => format!("Duration(time_unit='{}')", arrow_time_unit_name(*unit)),
+        Dtype::Decimal(precision, scale)
+        | Dtype::Decimal32(precision, scale)
+        | Dtype::Decimal64(precision, scale) => {
+            format!("Decimal(precision={precision}, scale={scale})")
+        }
+        Dtype::List(item) | Dtype::LargeList(item) => format!("List({})", dtype_name(item.dtype())),
+        Dtype::FixedSizeList(item, count) => {
+            let mut element = item.dtype();
+            let mut shape = vec![count.to_string()];
+            while let Dtype::FixedSizeList(item, count) = element {
+                shape.push(count.to_string());
+                element = item.dtype();
+            }
+            let trailing = if shape.len() == 1 { "," } else { "" };
+            format!(
+                "Array({}, shape=({}{trailing}))",
+                dtype_name(element),
+                shape.join(", ")
+            )
+        }
+        Dtype::Struct(fields) => {
+            let fields = fields
+                .iter()
+                .map(|field| format!("'{}': {}", field.name, dtype_name(field.dtype())))
+                .collect::<Vec<_>>();
+            format!("Struct({{{}}})", fields.join(", "))
+        }
+        other => format!("{other:?}"),
     }
 }
 

@@ -100,6 +100,15 @@ pub enum ExecutionError {
     InvalidConfig(Box<ConfigFailure>),
     SourceChanged(&'static str),
     Source(&'static str),
+    InvalidSourceValue {
+        record_index: u64,
+        field: String,
+        dtype: ArrowDataType,
+    },
+    CsvNullCollision {
+        field: String,
+        dtype: ArrowDataType,
+    },
     Aborted(Box<DiagnosticEvent>),
     NullIssue {
         step: String,
@@ -113,7 +122,7 @@ pub enum ExecutionError {
         cause: NativePluginError,
     },
     Resource(&'static str),
-    Schema(&'static str),
+    Schema(String),
     Io(io::Error),
     SourceIo {
         path: std::path::PathBuf,
@@ -137,10 +146,27 @@ impl fmt::Display for ExecutionError {
         match self {
             Self::Configuration(message)
             | Self::Resource(message)
-            | Self::Schema(message)
             | Self::Source(message)
             | Self::SourceChanged(message) => formatter.write_str(message),
+            Self::Schema(message) => formatter.write_str(message),
             Self::InvalidConfig(_) => formatter.write_str("invalid pipeline configuration"),
+            Self::InvalidSourceValue {
+                record_index,
+                field,
+                dtype,
+            } => write!(
+                formatter,
+                "record {}, column '{}' ({}): value does not match the declared type",
+                u128::from(*record_index) + 1,
+                field,
+                crate::dtypes::dtype_name(dtype)
+            ),
+            Self::CsvNullCollision { field, dtype } => write!(
+                formatter,
+                "CSV output column '{}' ({}): value collides with the null marker",
+                field,
+                crate::dtypes::dtype_name(dtype)
+            ),
             Self::Aborted(event) => write!(formatter, "{}: {}", event.code, event.message),
             Self::NullIssue { step, plugin, code } => write!(
                 formatter,
@@ -570,6 +596,13 @@ impl ExecutionPlan {
                 .ok_or(ExecutionError::Configuration(
                     "source issue field is outside the schema",
                 ))?;
+            if options.action == ErrorAction::Abort {
+                return Err(ExecutionError::InvalidSourceValue {
+                    record_index: issue.record_index,
+                    field: field.name.to_string(),
+                    dtype: field.dtype().clone(),
+                });
+            }
             valid[row] = false;
             let source_id = ports.source_id();
             emit(

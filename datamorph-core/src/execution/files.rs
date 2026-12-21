@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     config::TextSchema,
-    csv_output::{CsvOutputColumn, CsvOutputFormat, CsvWriter},
+    csv_output::{CsvOutputColumn, CsvOutputFormat, CsvWriteError, CsvWriter},
     diagnostics::{DiagnosticValue, ErrorAction},
     filesystem::{CommitMode, commit_file},
     native_plugins::{NativePluginError, NativePlugins},
@@ -291,10 +291,12 @@ fn source_io(path: &Path, error: io::Error) -> ExecutionError {
 
 impl OutputFormat {
     fn csv_columns(fields: &[Field], nested: bool) -> Result<Vec<CsvOutputColumn>, ExecutionError> {
-        if !nested && fields.iter().any(|field| is_nested(field.dtype())) {
-            return Err(ExecutionError::Configuration(
-                "CSV output contains nested values; set sink.nested to json",
-            ));
+        if !nested && let Some(field) = fields.iter().find(|field| is_nested(field.dtype())) {
+            return Err(ExecutionError::Schema(format!(
+                "CSV output column '{}': unsupported type {} without nested='json'",
+                field.name,
+                crate::dtypes::dtype_name(field.dtype())
+            )));
         }
         Ok(fields
             .iter()
@@ -373,7 +375,17 @@ impl Sink {
         match self {
             Self::Csv(writer) => writer
                 .write_batch(&encode_batch(batch, true).map_err(component)?)
-                .map_err(component),
+                .map_err(|error| {
+                    if let CsvWriteError::NullCollision(index) = error
+                        && let Some(field) = batch.fields().get(index)
+                    {
+                        return ExecutionError::CsvNullCollision {
+                            field: field.name.to_string(),
+                            dtype: field.dtype().clone(),
+                        };
+                    }
+                    component(error)
+                }),
             Self::Ndjson(writer) => writer
                 .write_batch(&encode_batch(batch, false).map_err(component)?)
                 .map_err(component),

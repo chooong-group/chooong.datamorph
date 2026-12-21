@@ -9,9 +9,14 @@ use pyo3::{create_exception, exceptions::PyRuntimeError, prelude::*, types::PyCa
 use super::{TextBatch, arrow_reader, arrow_struct};
 use crate::{
     cli_failure::{Exit, Failure, Operation},
+    csv::CsvError,
+    csv_output::CsvWriteError,
     execution::{ExecutionError, FilePipeline, FilePlan, PlanPlugin},
     native_plugins::{NativeIssue, NativePluginError, NativePlugins, NativeResult},
+    ndjson::{NdjsonError, NdjsonWriteError},
+    parquet::CheckpointReadError,
     run_budget::RunBudgetError,
+    text::source::TextSourceError,
 };
 
 create_exception!(rust, _NativePlanError, PyRuntimeError);
@@ -36,19 +41,14 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
         _ => None,
     };
     let detail_message = match &error {
-        ExecutionError::NullIssue { .. } => Some(error.to_string()),
-        ExecutionError::Resource(message) | ExecutionError::Source(message) => {
-            Some((*message).to_owned())
-        }
-        ExecutionError::Component(component) => component
-            .downcast_ref::<RunBudgetError>()
-            .filter(|error| {
-                matches!(
-                    error,
-                    RunBudgetError::Deadline(_) | RunBudgetError::Limit { .. }
-                )
-            })
-            .map(ToString::to_string),
+        ExecutionError::NullIssue { .. }
+        | ExecutionError::InvalidSourceValue { .. }
+        | ExecutionError::CsvNullCollision { .. } => Some(error.to_string()),
+        ExecutionError::Resource(message)
+        | ExecutionError::Source(message)
+        | ExecutionError::Configuration(message) => Some((*message).to_owned()),
+        ExecutionError::Schema(message) => Some(message.clone()),
+        ExecutionError::Component(component) => component_detail(component.as_ref()),
         _ => None,
     };
     let failure = Failure::execution(error, phase, exit);
@@ -62,6 +62,60 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
             _NativePlanError::new_err((detail, detail_message, failure.exit == Exit::Rejected))
         }
         Err(_) => PyRuntimeError::new_err("could not encode the native pipeline error"),
+    }
+}
+
+fn component_detail(error: &(dyn std::error::Error + 'static)) -> Option<String> {
+    if let Some(error) = error.downcast_ref::<TextSourceError>() {
+        return match error {
+            TextSourceError::Csv {
+                cause: CsvError::Io(_),
+                ..
+            }
+            | TextSourceError::Ndjson {
+                cause: NdjsonError::Io(_),
+                ..
+            } => None,
+            TextSourceError::Csv { index, cause } => {
+                let position = index.map_or_else(
+                    || "header".to_owned(),
+                    |index| format!("record {}", u128::from(index) + 1),
+                );
+                Some(format!("CSV {position}: {cause}"))
+            }
+            TextSourceError::Json {
+                index,
+                column: Some(_),
+                ..
+            } => Some(format!("CSV record {}: {error}", u128::from(*index) + 1)),
+            TextSourceError::Ndjson { index, .. }
+            | TextSourceError::Json { index, .. }
+            | TextSourceError::ExpectedObject(index)
+            | TextSourceError::UnknownKey(index) => {
+                Some(format!("NDJSON record {}: {error}", u128::from(*index) + 1))
+            }
+            _ => None,
+        };
+    }
+    if let Some(error) = error.downcast_ref::<CsvWriteError>() {
+        return match error {
+            CsvWriteError::Io(_) => None,
+            _ => Some(error.to_string()),
+        };
+    }
+    if let Some(NdjsonWriteError::Limit(error)) = error.downcast_ref::<NdjsonWriteError>() {
+        return Some(error.to_string());
+    }
+    if let Some(error @ CheckpointReadError::UnsupportedType(..)) =
+        error.downcast_ref::<CheckpointReadError>()
+    {
+        return Some(error.to_string());
+    }
+    match error.downcast_ref::<RunBudgetError>() {
+        Some(error @ (RunBudgetError::Deadline(_) | RunBudgetError::Limit { .. })) => {
+            Some(error.to_string())
+        }
+        _ => None,
     }
 }
 

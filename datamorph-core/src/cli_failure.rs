@@ -160,6 +160,11 @@ impl Failure {
             }
             ExecutionError::Resource(_) => Self::new(exit, "RESOURCE_LIMIT", Some(phase)),
             ExecutionError::Schema(_) => Self::new(exit, "SCHEMA_ERROR", None),
+            ExecutionError::CsvNullCollision { field, .. } => {
+                let mut failure = Self::new(exit, "SCHEMA_ERROR", Some(Operation::WriteOutput));
+                failure.field = Some(field);
+                failure
+            }
             ExecutionError::Source(_) => {
                 Self::new(exit, "SOURCE_ERROR", Some(Operation::ReadSource))
             }
@@ -167,21 +172,25 @@ impl Failure {
                 Self::io(&error, exit, Some(Operation::ReadSource), Some(path))
             }
             ExecutionError::SourceChanged(_) => Self::new(exit, "SOURCE_CHANGED", Some(phase)),
+            ExecutionError::InvalidSourceValue {
+                record_index,
+                field,
+                ..
+            } => {
+                let mut failure =
+                    Self::new(Exit::Failed, SourceIssue::CODE, Some(Operation::ReadSource));
+                failure.record_index = Some(record_index);
+                failure.field = Some(field);
+                failure
+            }
             ExecutionError::Aborted(event) => {
-                let source = event.code == SourceIssue::CODE;
-                let (exit, operation) = if source {
-                    (Exit::Failed, Operation::ReadSource)
-                } else {
-                    (Exit::Rejected, Operation::Run)
-                };
-                let mut failure = Self::new(exit, SourceIssue::CODE, Some(operation));
+                let mut failure =
+                    Self::new(Exit::Rejected, SourceIssue::CODE, Some(Operation::Run));
                 failure.code = event.code.into();
                 failure.record_index = Some(event.record_index);
                 failure.field = event.field;
-                if !source {
-                    failure.step_id = Some(event.step_id);
-                    failure.plugin_id = Some(event.plugin);
-                }
+                failure.step_id = Some(event.step_id);
+                failure.plugin_id = Some(event.plugin);
                 failure
             }
             ExecutionError::Plugin {

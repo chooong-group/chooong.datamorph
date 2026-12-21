@@ -91,7 +91,13 @@ impl ColumnType {
             Dtype::Scalar(Scalar::Time) => Some(Self::Time),
             Dtype::Scalar(Scalar::Binary) => Some(Self::Binary),
             Dtype::Scalar(Scalar::Null) => Some(Self::Null),
-            Dtype::Datetime { unit, zone } => Some(Self::Datetime(unit, zone)),
+            Dtype::Datetime { unit, zone } => {
+                let zone = match zone {
+                    Some(zone) => Some(text_time_zone(&zone)?),
+                    None => None,
+                };
+                Some(Self::Datetime(unit, zone))
+            }
             Dtype::Duration(unit) => Some(Self::Duration(unit)),
             Dtype::Decimal { precision, scale } => Some(Self::Decimal { precision, scale }),
             Dtype::List(item) => Some(Self::List(Box::new(Self::from_dtype(*item)?))),
@@ -216,6 +222,32 @@ impl ColumnType {
             Self::Binary => decode_binary(&field).ok().map(Value::Binary),
         }
     }
+}
+
+fn text_time_zone(name: &str) -> Option<String> {
+    if matches!(name, "+00:00" | "00:00") {
+        return Some("UTC".to_owned());
+    }
+    if let Ok(zone) = crate::datetime::zone(name) {
+        return Some(zone.name().to_owned());
+    }
+    let (offset, sign) = match name.as_bytes() {
+        [b'-', rest @ ..] => (rest, '+'),
+        [b'+', rest @ ..] => (rest, '-'),
+        rest => (rest, '-'),
+    };
+    let hour = match offset {
+        [a @ b'0'..=b'9', b @ b'0'..=b'9', b':', b'0', b'0']
+        | [a @ b'0'..=b'9', b @ b'0'..=b'9', b'0', b'0'] => (a - b'0') * 10 + (b - b'0'),
+        _ => return None,
+    };
+    if hour > 14 {
+        return None;
+    }
+    let canonical = format!("Etc/GMT{sign}{hour}");
+    crate::datetime::zone(&canonical)
+        .ok()
+        .map(|zone| zone.name().to_owned())
 }
 
 fn signed<T: FromStr>(text: &str, syntax: NumberSyntax) -> Option<T> {

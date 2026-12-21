@@ -7,10 +7,10 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use polars_arrow::datatypes::{ArrowDataType, TimeUnit};
 use rust::{
     cli_failure::{CliResult, Exit, Failure, Operation},
     config_file::ConfigurationFile,
+    dtypes::dtype_name,
     edifact_native::EdifactDirectory,
     execution::FilePipeline,
     native_plugins::NativePlugins,
@@ -424,65 +424,6 @@ fn run() -> CliResult<ExitCode> {
 struct Validation<'a> {
     valid: bool,
     output_schema: BTreeMap<&'a str, String>,
-}
-
-fn time_unit(unit: TimeUnit) -> &'static str {
-    match unit {
-        TimeUnit::Second => "s",
-        TimeUnit::Millisecond => "ms",
-        TimeUnit::Microsecond => "us",
-        TimeUnit::Nanosecond => "ns",
-    }
-}
-
-fn dtype_name(dtype: &ArrowDataType) -> String {
-    use ArrowDataType as Dtype;
-    match dtype {
-        Dtype::Utf8 | Dtype::LargeUtf8 | Dtype::Utf8View => "String".to_owned(),
-        Dtype::Binary | Dtype::LargeBinary | Dtype::BinaryView | Dtype::FixedSizeBinary(_) => {
-            "Binary".to_owned()
-        }
-        Dtype::Date32 => "Date".to_owned(),
-        Dtype::Time32(_) | Dtype::Time64(_) => "Time".to_owned(),
-        Dtype::Timestamp(unit, zone) => {
-            let zone = zone
-                .as_ref()
-                .map_or_else(|| "None".to_owned(), |zone| format!("'{zone}'"));
-            format!(
-                "Datetime(time_unit='{}', time_zone={zone})",
-                time_unit(*unit)
-            )
-        }
-        Dtype::Duration(unit) => format!("Duration(time_unit='{}')", time_unit(*unit)),
-        Dtype::Decimal(precision, scale)
-        | Dtype::Decimal32(precision, scale)
-        | Dtype::Decimal64(precision, scale) => {
-            format!("Decimal(precision={precision}, scale={scale})")
-        }
-        Dtype::List(item) | Dtype::LargeList(item) => format!("List({})", dtype_name(item.dtype())),
-        Dtype::FixedSizeList(item, count) => {
-            let mut element = item.dtype();
-            let mut shape = vec![count.to_string()];
-            while let Dtype::FixedSizeList(item, count) = element {
-                shape.push(count.to_string());
-                element = item.dtype();
-            }
-            let trailing = if shape.len() == 1 { "," } else { "" };
-            format!(
-                "Array({}, shape=({}{trailing}))",
-                dtype_name(element),
-                shape.join(", ")
-            )
-        }
-        Dtype::Struct(fields) => {
-            let fields = fields
-                .iter()
-                .map(|field| format!("'{}': {}", field.name, dtype_name(field.dtype())))
-                .collect::<Vec<_>>();
-            format!("Struct({{{}}})", fields.join(", "))
-        }
-        other => format!("{other:?}"),
-    }
 }
 
 fn print_json(value: &impl serde::Serialize) -> CliResult<()> {

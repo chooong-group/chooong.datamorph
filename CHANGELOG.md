@@ -29,6 +29,8 @@
 - Preserve cross-batch Python expressions and explicitly registered
   replacements of bundled plugin IDs in the Rust file plan. Row-local
   expressions can opt into bounded batch execution.
+- Preserve text error details in Python runs backed by Rust, including
+  record positions, invalid column types and CSV null-marker collisions.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL

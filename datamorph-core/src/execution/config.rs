@@ -527,8 +527,12 @@ impl Source {
                 if column.name.contains('\0') {
                     return Err(ExecutionError::Configuration("invalid text column name"));
                 }
-                let dtype = ColumnType::from_name(&column.dtype)
-                    .ok_or(ExecutionError::Schema("unsupported text source type"))?;
+                let dtype = ColumnType::from_name(&column.dtype).ok_or_else(|| {
+                    ExecutionError::Schema(format!(
+                        "column '{}': unsupported text type",
+                        column.name
+                    ))
+                })?;
                 Ok((column.name, dtype))
             })
             .collect::<Result<Vec<_>, _>>()?;

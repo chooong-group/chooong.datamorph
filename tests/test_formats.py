@@ -332,8 +332,9 @@ def test_source_batches_respect_encoded_byte_budget(
 
 
 @pytest.mark.parametrize(("dtype", "value"), [("String", '"MISSING"'), ("Int64", "42")])
+@pytest.mark.parametrize("native", [False, True])
 def test_csv_null_marker_collision_aborts_publication(
-    tmp_path: Path, dtype: str, value: str
+    tmp_path: Path, dtype: str, value: str, native: bool
 ) -> None:
     source, output, error = (tmp_path / name for name in ("in.ndjson", "out.csv", "errors.ndjson"))
     source.write_text(f'{{"value":{value}}}\n', encoding="utf-8")
@@ -344,8 +345,9 @@ def test_csv_null_marker_collision_aborts_publication(
         {"format": "csv", "path": output, "overwrite": True, "null_marker": value.strip('"')},
         error=error,
     )
+    pipeline = Pipeline(config)
     with pytest.raises(ValueError, match=rf"'value' \({dtype}\).*collides"):
-        Pipeline(config).compile().run()
+        (pipeline.compile_native() if native else pipeline.compile()).run()
     assert output.read_bytes() == b"old result"
     assert error.read_bytes() == b"old diagnostics"
     assert set(tmp_path.iterdir()) == {source, output, error}
@@ -1006,15 +1008,19 @@ def test_text_reader_rejects_ambiguous_or_invalid_input(
         ("Datetime(ns, UTC)", '"9999-12-31T23:59:59.123456789Z"'),
     ],
 )
-def test_typed_text_input_rejects_lossy_conversion(tmp_path: Path, dtype: str, value: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_typed_text_input_rejects_lossy_conversion(
+    tmp_path: Path, dtype: str, value: str, native: bool
+) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "out.parquet"
     source.write_text(f'{{"value":{value}}}\n', encoding="utf-8")
     config = make_config(
         {"format": "ndjson", "path": source, "schema": output_schema(("value",), (dtype,))},
         {"format": "parquet", "path": output},
     )
+    pipeline = Pipeline(config)
     with pytest.raises(SourceRecordError, match=r"record 1, column 'value' \(") as failure:
-        Pipeline(config).compile().run()
+        (pipeline.compile_native() if native else pipeline.compile()).run()
     assert failure.value.code is SourceErrorCode.VALUE_INVALID
     assert failure.value.record_index == 0
     assert failure.value.field == "value"
@@ -1023,15 +1029,17 @@ def test_typed_text_input_rejects_lossy_conversion(tmp_path: Path, dtype: str, v
 
 
 @pytest.mark.parametrize("dtype", ["Decimal(76,28)", "Float16", "Datetime(us, Not/AZone)"])
-def test_unsupported_text_schema_fails_at_compile(tmp_path: Path, dtype: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_unsupported_text_schema_fails_at_compile(tmp_path: Path, dtype: str, native: bool) -> None:
     source = tmp_path / "input.ndjson"
     source.touch()
     config = make_config(
         {"format": "ndjson", "path": source, "schema": output_schema(("value",), (dtype,))},
         {"format": "parquet", "path": tmp_path / "out.parquet"},
     )
+    pipeline = Pipeline(config)
     with pytest.raises(ValueError, match="column 'value': unsupported text type"):
-        Pipeline(config).compile()
+        pipeline.compile_native() if native else pipeline.compile()
 
 
 @pytest.mark.parametrize("options", [{"delimiter": '"'}, {"null_marker": ","}, {"null_marker": ""}])
@@ -1174,7 +1182,13 @@ def test_nested_json_preserves_null_array_and_diagnostic_position(
     )
 
 
-def test_ndjson_preserves_nanosecond_timestamp_range(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("native", "zone", "canonical"),
+    [(False, "UTC", "UTC"), (True, "UTC", "UTC"), (True, "+01:00", "Etc/GMT-1")],
+)
+def test_ndjson_preserves_nanosecond_timestamp_range(
+    tmp_path: Path, native: bool, zone: str, canonical: str
+) -> None:
     source = tmp_path / "input.ndjson"
     source.write_text(
         '{"value":"1677-09-21T00:12:43.145224192Z"}\n{"value":"2262-04-11T23:47:16.854775807Z"}\n',
@@ -1184,13 +1198,14 @@ def test_ndjson_preserves_nanosecond_timestamp_range(tmp_path: Path) -> None:
         {
             "format": "ndjson",
             "path": source,
-            "schema": output_schema(("value",), ("Datetime(ns,UTC)",)),
+            "schema": output_schema(("value",), (f"Datetime(ns,{zone})",)),
         },
         {"format": "parquet", "path": tmp_path / "out.parquet"},
     )
-    report = Pipeline(config).compile().run()
+    pipeline = Pipeline(config)
+    report = (pipeline.compile_native() if native else pipeline.compile()).run()
     result = pl.read_parquet(report.output_file)
-    assert result.schema["value"] == pl.Datetime("ns", "UTC")
+    assert result.schema["value"] == pl.Datetime("ns", canonical)
     assert result["value"].cast(pl.Int64).to_list() == [-(2**63), 2**63 - 1]
 
 
@@ -1396,8 +1411,9 @@ def test_text_reject_streams_result_with_small_scratch_budget(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("unused", "budget", "limit"), [("0", "max_json_nodes", 3), ("[]", "max_json_depth", 1)]
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_ndjson_structure_budget_applies_before_ignoring_unknown_fields(
-    tmp_path: Path, unused: str, budget: str, limit: int
+    tmp_path: Path, unused: str, budget: str, limit: int, native: bool
 ) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "output.ndjson"
     source.write_text(
@@ -1417,8 +1433,9 @@ def test_ndjson_structure_budget_applies_before_ignoring_unknown_fields(
             "execution": {"budgets": {budget: limit}},
         }
     )
+    pipeline = Pipeline(config)
     with pytest.raises(SourceRecordError, match="depth or node budget") as error:
-        Pipeline(config).compile().run()
+        (pipeline.compile_native() if native else pipeline.compile()).run()
     assert error.value.code is SourceErrorCode.RESOURCE_LIMIT
     assert error.value.record_index == 1
     assert not output.exists()
@@ -1452,7 +1469,10 @@ def test_plugin_parameter_budget_counts_root_and_parameter_values(
     assert read_json(output) == [{"value": 7}]
 
 
-def test_ndjson_decodes_escaped_keys_before_checking_duplicates(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_ndjson_decodes_escaped_keys_before_checking_duplicates(
+    tmp_path: Path, native: bool
+) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "result.ndjson"
     output.write_bytes(b"previous result")
     header = '{"count\\u0022":7,"v\\u0061lue":"one\\n\\ud83d\\ude00"}\n'
@@ -1465,8 +1485,9 @@ def test_ndjson_decodes_escaped_keys_before_checking_duplicates(tmp_path: Path) 
         },
         {"format": "ndjson", "path": output, "overwrite": True},
     )
+    pipeline = Pipeline(config)
     with pytest.raises(SourceRecordError, match="duplicate key") as error:
-        Pipeline(config).compile().run()
+        (pipeline.compile_native() if native else pipeline.compile()).run()
     assert error.value.code is SourceErrorCode.STRUCTURE_INVALID
     assert error.value.record_index == 1
     assert output.read_bytes() == b"previous result"
