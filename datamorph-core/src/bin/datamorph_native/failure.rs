@@ -68,6 +68,9 @@ impl Failure {
             message: match (exit, code) {
                 (_, "USAGE_ERROR") => "invalid arguments; use --help for the command syntax",
                 (_, "CLI_OUTPUT_ERROR") => "could not write the CLI response",
+                (_, "PYTHON_RUNTIME_UNAVAILABLE") => {
+                    "set DATAMORPH_PYTHON to the absolute path of a Python interpreter with DataMorph installed"
+                }
                 (_, "EDI_DIRECTORY_INVALID" | "EDI_DIRECTORY_VERSION_UNSUPPORTED") => {
                     "the EDIFACT directory could not be loaded"
                 }
@@ -101,6 +104,13 @@ impl Failure {
         Self::new(Exit::Configuration, "USAGE_ERROR", None)
     }
 
+    #[cfg(unix)]
+    pub fn cleanup_io() -> Box<Self> {
+        let mut failure = Self::new(Exit::Failed, "IO_ERROR", None);
+        failure.message = "local file operation failed";
+        failure
+    }
+
     pub fn configuration() -> Box<Self> {
         Self::new(
             Exit::Configuration,
@@ -125,25 +135,17 @@ impl Failure {
         failure
     }
 
-    pub fn config_file(error: &ConfigFileError, path: PathBuf) -> Box<Self> {
-        let mut failure = match error {
-            ConfigFileError::Open(error) | ConfigFileError::Read(error) => {
-                return Self::io(
-                    error,
-                    Exit::Configuration,
-                    Some(Operation::Configure),
-                    Some(path),
-                );
-            }
-            ConfigFileError::Limit => Self::new(
+    pub fn config_file(error: &ConfigFileError, path: PathBuf, limit_exit: Exit) -> Box<Self> {
+        match error {
+            ConfigFileError::Open(error) | ConfigFileError::Read(error) => Self::io(
+                error,
                 Exit::Configuration,
-                "RESOURCE_LIMIT",
                 Some(Operation::Configure),
+                Some(path),
             ),
+            ConfigFileError::Limit => Self::new(limit_exit, "RESOURCE_LIMIT", None),
             ConfigFileError::NotRegular | ConfigFileError::ShortKey => Self::configuration(),
-        };
-        failure.path = Some(path);
-        failure
+        }
     }
 
     pub fn execution(error: ExecutionError, phase: Operation, exit: Exit) -> Box<Self> {
@@ -157,6 +159,10 @@ impl Failure {
                 failure
             }
             ExecutionError::Resource(_) => Self::new(exit, "RESOURCE_LIMIT", Some(phase)),
+            ExecutionError::Schema(_) => Self::new(exit, "SCHEMA_ERROR", None),
+            ExecutionError::SourceIo { path, error } => {
+                Self::io(&error, exit, Some(Operation::ReadSource), Some(path))
+            }
             ExecutionError::SourceChanged(_) => Self::new(exit, "SOURCE_CHANGED", Some(phase)),
             ExecutionError::Aborted(event) => {
                 let source = event.code == SourceIssue::CODE;
@@ -270,13 +276,11 @@ impl Failure {
         {
             return Self::io(error, Exit::Failed, Some(Operation::Recover), Some(path));
         }
-        let mut failure = Self::new(
+        Self::new(
             Exit::Publication,
             "PUBLICATION_INTEGRITY_ERROR",
             Some(Operation::Recover),
-        );
-        failure.path = Some(path);
-        failure
+        )
     }
 }
 

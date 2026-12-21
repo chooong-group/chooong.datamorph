@@ -111,7 +111,12 @@ pub enum ExecutionError {
         cause: NativePluginError,
     },
     Resource(&'static str),
+    Schema(&'static str),
     Io(io::Error),
+    SourceIo {
+        path: std::path::PathBuf,
+        error: io::Error,
+    },
     Publication {
         path: std::path::PathBuf,
         cause: Box<ExecutionError>,
@@ -130,6 +135,7 @@ impl fmt::Display for ExecutionError {
         match self {
             Self::Configuration(message)
             | Self::Resource(message)
+            | Self::Schema(message)
             | Self::SourceChanged(message) => formatter.write_str(message),
             Self::InvalidConfig(_) => formatter.write_str("invalid pipeline configuration"),
             Self::Aborted(event) => write!(formatter, "{}: {}", event.code, event.message),
@@ -147,7 +153,7 @@ impl fmt::Display for ExecutionError {
                 formatter,
                 "manifest is visible; directory sync failed: {error}"
             ),
-            Self::Io(error) => fmt::Display::fmt(error, formatter),
+            Self::Io(error) | Self::SourceIo { error, .. } => fmt::Display::fmt(error, formatter),
             Self::Component(error) => fmt::Display::fmt(error, formatter),
         }
     }

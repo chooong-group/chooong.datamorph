@@ -161,7 +161,11 @@ impl Reader {
         diagnostics: &Diagnostics,
         limit: usize,
     ) -> Result<Self, ExecutionError> {
-        let open = || regular_file(path).map(BufReader::new);
+        let open = || {
+            regular_file(path)
+                .map(BufReader::new)
+                .map_err(|error| source_io(path, error))
+        };
         let (mut text, id) = match format {
             FileSource::Parquet(limits) => {
                 return Ok(Self::Parquet(
@@ -269,6 +273,13 @@ impl Reader {
             }
             Self::Text(reader, _) => reader.read_batch(max_rows, max_bytes).map_err(component),
         }
+    }
+}
+
+fn source_io(path: &Path, error: io::Error) -> ExecutionError {
+    ExecutionError::SourceIo {
+        path: path.to_owned(),
+        error,
     }
 }
 
@@ -570,6 +581,20 @@ fn parent(path: &Path) -> &Path {
         .unwrap_or_else(|| Path::new("."))
 }
 
+fn target_path(path: &Path, require_parent: bool) -> Result<PathBuf, ExecutionError> {
+    let name = path.file_name().ok_or(ExecutionError::Configuration(
+        "a target requires a filename",
+    ))?;
+    let directory = parent(path);
+    let directory = match directory.canonicalize() {
+        Err(error) if !require_parent && error.kind() == io::ErrorKind::NotFound => {
+            std::path::absolute(directory)?
+        }
+        other => other?,
+    };
+    Ok(directory.join(name))
+}
+
 struct StagedTarget {
     destination: PathBuf,
     before: Option<fs::Metadata>,
@@ -752,24 +777,24 @@ impl FilePipeline {
                 self.diagnostics.fields.keys().map(String::as_str),
             )
             .map_err(component)?;
-        let info = self.source.metadata()?;
+        let info = self
+            .source
+            .metadata()
+            .map_err(|error| source_io(&self.source, error))?;
         if !info.is_file() {
             return Err(ExecutionError::Configuration(
                 "a source must be a regular file",
             ));
         }
-        let source_key = self.source.canonicalize()?;
-        let key = |target: &Path| -> Result<PathBuf, ExecutionError> {
-            let name = target.file_name().ok_or(ExecutionError::Configuration(
-                "a target requires a filename",
-            ))?;
-            Ok(parent(target).canonicalize()?.join(name))
-        };
-        let result_key = key(&self.sink.path)?;
+        let source_key = self
+            .source
+            .canonicalize()
+            .map_err(|error| source_io(&self.source, error))?;
+        let result_key = target_path(&self.sink.path, false)?;
         let error_key = self
             .errors
             .as_ref()
-            .map(|target| key(&target.path))
+            .map(|target| target_path(&target.path, false))
             .transpose()?;
         let source_identity = file_identity(&source_key)?;
         validate_destinations(
@@ -963,6 +988,11 @@ impl FilePlan {
         cancellation: Option<&'static RunCancellation>,
     ) -> Result<FileReport, ExecutionError> {
         self.check_source_version()?;
+        // resolve the actual parents before checking aliases or staging files
+        self.sink.path = target_path(&self.sink.path, true)?;
+        if let Some(errors) = self.errors.as_mut() {
+            errors.path = target_path(&errors.path, true)?;
+        }
         let results = &self.sink.path;
         let errors = self.errors.as_ref().map(|target| target.path.as_path());
         validate_destinations(&self.source, self.source_identity, results, errors)?;

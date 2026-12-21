@@ -811,7 +811,7 @@ fn decode_parameters<P: serde::de::DeserializeOwned>(
     params: &Parameters,
 ) -> Result<P, NativePluginError> {
     serde_path_to_error::deserialize(&serde_json::Value::Object(params.clone())).map_err(|error| {
-        let path = crate::config::config_path(error.path());
+        let path = crate::config::config_path(&error);
         if path.is_empty() {
             NativePluginError::InvalidParameters
         } else {

@@ -265,6 +265,10 @@ jobs:
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
           uv run --frozen --no-sync twine check --strict "$RUNNER_TEMP"/plugin-wheel/*.whl
           test_dir="$PWD/tests"
+          cargo build --manifest-path datamorph-core/Cargo.toml --locked --no-default-features \
+            --target "$RUST_TARGET" --bin datamorph-native
+          native_cli="$PWD/datamorph-core/target/$RUST_TARGET/debug/datamorph-native"
+          if [ "$RUNNER_OS" = Windows ]; then native_cli="$(cygpath -w "$native_cli.exe")"; fi
           for index in 32 64; do
             test_env="$RUNNER_TEMP/plugins-$index"
             uv venv --python 3.13 "$test_env"
@@ -281,6 +285,9 @@ jobs:
               (cd "$RUNNER_TEMP" && DATAMORPH_EDIFACT_TEST_D96A="$RUNNER_TEMP/d96a.zip" \
                 DATAMORPH_VERIFY_EXAMPLES="$examples" POLARS_FORCE_PKG=32 POLARS_MAX_THREADS=4 \
                 "$test_python" -I -m pytest -q "$test_dir")
+              (cd "$RUNNER_TEMP" && DATAMORPH_TEST_CLI="$native_cli" \
+                DATAMORPH_EDIFACT_TEST_D96A="$RUNNER_TEMP/d96a.zip" POLARS_FORCE_PKG=32 POLARS_MAX_THREADS=4 \
+                "$test_python" -I -m pytest -q "$test_dir/test_cli.py")
             else
               (cd "$RUNNER_TEMP" && POLARS_FORCE_PKG=64 POLARS_MAX_THREADS=4 \
                 "$test_python" -I -m pytest -q "$test_dir/test_p0_completion.py" "$test_dir/test_standard_plugins.py" \

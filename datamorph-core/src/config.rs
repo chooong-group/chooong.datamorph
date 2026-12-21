@@ -161,8 +161,12 @@ pub enum ConfigLocation {
     Index(usize),
 }
 
-pub(crate) fn config_path(path: &serde_path_to_error::Path) -> Vec<ConfigLocation> {
-    path.iter()
+pub(crate) fn config_path(
+    error: &serde_path_to_error::Error<impl fmt::Display>,
+) -> Vec<ConfigLocation> {
+    let mut path = error
+        .path()
+        .iter()
         .filter_map(|segment| match segment {
             serde_path_to_error::Segment::Seq { index } => Some(ConfigLocation::Index(*index)),
             serde_path_to_error::Segment::Map { key } => Some(ConfigLocation::Key(key.clone())),
@@ -171,7 +175,16 @@ pub(crate) fn config_path(path: &serde_path_to_error::Path) -> Vec<ConfigLocatio
             }
             serde_path_to_error::Segment::Unknown => None,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // Serde reports a required field at the enclosing object because no field value was visited.
+    let message = error.inner().to_string();
+    if let Some((field, _)) = message
+        .strip_prefix("missing field `")
+        .and_then(|message| message.split_once('`'))
+    {
+        path.push(ConfigLocation::Key(field.to_owned()));
+    }
+    path
 }
 
 #[cfg(test)]

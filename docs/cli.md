@@ -35,8 +35,17 @@ pipeline. The default list contains the bundled native plugins. Supply
 `--edifact-archive PATH` for the two plugins that use the UNECE D.96A directory.
 Use the same options when you run a pipeline with those plugins. Use
 `plugins inspect ID` to inspect an active plugin. The native catalog reports
-`rust` as its backend. Native plugin options apply to the bundled registry.
-Installed Python distributions run through the Python CLI.
+`rust` as its backend.
+
+To load an installed Python plugin, set `DATAMORPH_PYTHON` to the absolute path
+of a Python interpreter with the DataMorph wheel and the plugin installed.
+On Windows, use the path to `python.exe`. Invoke `datamorph-native` with both
+`--allow-plugin ID` and `--trust-distribution NAME==VERSION`. These options work
+with `run`, `validate`, `explain`, `plugins list` and `plugins inspect`.
+During the migration, the approved invocation goes through the installed
+Python CLI, which checks entry-point IDs, distribution versions and
+`execution.allow_python_batch` for batch plugins. Commands without
+`--allow-plugin` start no Python process.
 
 `datamorph-native schema` exports the v1 configuration JSON Schema.
 `run` reports row counts and the paths it published. Failures are JSON on

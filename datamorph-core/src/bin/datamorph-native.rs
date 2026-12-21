@@ -4,7 +4,7 @@ use std::{
     ffi::{OsStr, OsString},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode},
 };
 
 use polars_arrow::datatypes::{ArrowDataType, TimeUnit};
@@ -27,7 +27,21 @@ const HELP: &str = "usage: datamorph-native <run|validate|explain> CONFIG [HOST 
        datamorph-native version
 
 Host options: --source-root DIR --output-root DIR --scratch-root DIR --diagnostic-key-file PATH
-Plugin options: --pseudonymization-key-file PATH --edifact-archive PATH --edifact-version 96A";
+Plugin options: --pseudonymization-key-file PATH --edifact-archive PATH --edifact-version 96A
+External plugins: --allow-plugin ID --trust-distribution NAME==VERSION
+                  Set DATAMORPH_PYTHON to the absolute path of the Python interpreter.";
+
+// Keep import failures in the CLI error envelope without exposing host paths.
+const PYTHON_CLI: &str = "
+import sys
+failure = sys.argv.pop(1)
+try:
+    from chooong.datamorph.adapters.cli import main
+except ImportError:
+    sys.stderr.write(failure + '\\n')
+    raise SystemExit(2) from None
+raise SystemExit(main())
+";
 
 static CANCELLATION: RunCancellation = RunCancellation::new();
 
@@ -46,19 +60,26 @@ struct Options {
 }
 
 impl Options {
-    fn registry(&self) -> CliResult<NativePlugins> {
+    fn uses_python(&self, registration_exit: Exit) -> CliResult<bool> {
         rust::registry::parse_distribution_pins(&self.trusted_distributions)
             .map_err(|_| Failure::configuration())?;
-        if !self.allowed.is_empty() {
+        if self.allowed.is_empty() {
+            return Ok(false);
+        }
+        if self.trusted_distributions.is_empty() {
             return Err(Failure::new(
-                Exit::Failed,
+                registration_exit,
                 "PLUGIN_REGISTRATION_ERROR",
                 None,
             ));
         }
+        Ok(true)
+    }
+
+    fn registry(&self, exit: Exit) -> CliResult<NativePlugins> {
         let mut plugins = NativePlugins::default();
         if let Some(path) = self.pseudonymization.as_ref() {
-            let key = load(ConfigurationFile::Key, path)?;
+            let key = load(ConfigurationFile::Key, path, exit)?;
             plugins
                 .enable_pseudonymization(&key)
                 .map_err(|_| Failure::configuration())?;
@@ -85,9 +106,9 @@ impl Options {
     }
 }
 
-fn load(kind: ConfigurationFile, path: &Path) -> CliResult<Vec<u8>> {
+fn load(kind: ConfigurationFile, path: &Path, limit_exit: Exit) -> CliResult<Vec<u8>> {
     kind.load(path)
-        .map_err(|error| Failure::config_file(&error, path.to_owned()))
+        .map_err(|error| Failure::config_file(&error, path.to_owned(), limit_exit))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,19 +183,27 @@ fn schemas() -> CliResult<serde_json::Value> {
     serde_json::from_str(SCHEMAS).map_err(|_| Failure::new(Exit::Failed, "CLI_SCHEMA_ERROR", None))
 }
 
-fn plugin_command(args: &[OsString]) -> CliResult<()> {
+fn plugin_command(command: &OsStr, args: &[OsString]) -> CliResult<ExitCode> {
     let (subcommand, tail) = args.split_first().ok_or_else(Failure::usage)?;
     let (positional, options) = options(tail, Scope::Plugins)?;
+    let registration_exit = match (subcommand.to_str(), positional.as_slice()) {
+        (Some("list"), []) => Exit::Failed,
+        (Some("inspect"), [_]) => Exit::Configuration,
+        _ => return Err(Failure::usage()),
+    };
+    if options.uses_python(registration_exit)? {
+        return python_cli(command, args);
+    }
     match (subcommand.to_str(), positional.as_slice()) {
         (Some("list"), []) => {
-            let registry = options.registry()?;
+            let registry = options.registry(registration_exit)?;
             let mut plugins = registry.ids().collect::<Vec<_>>();
             plugins.sort_unstable();
             print_json(&serde_json::json!({"plugins": plugins}))
         }
         (Some("inspect"), [id]) => {
             let id = id.to_str().ok_or_else(Failure::configuration)?;
-            let registry = options.registry()?;
+            let registry = options.registry(registration_exit)?;
             let manifest = registry.manifest(id).ok_or_else(Failure::configuration)?;
             let schema = schemas()?;
             let parameters = schema["parameters"]
@@ -198,7 +227,8 @@ fn plugin_command(args: &[OsString]) -> CliResult<()> {
             }))
         }
         _ => Err(Failure::usage()),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn recover(path: &Path) -> CliResult<()> {
@@ -225,10 +255,12 @@ fn cleanup(args: &[OsString]) -> CliResult<()> {
         let removed =
             rust::workspace::cleanup_workspaces(Path::new(path), options.min_age.unwrap_or(86_400))
                 .map_err(|error| {
-                    if error.is::<rust::path_policy::PathPolicyError>() {
-                        return Failure::new(Exit::Failed, "PATH_POLICY_ERROR", None);
+                    match error.downcast_ref::<rust::path_policy::PathPolicyError>() {
+                        Some(rust::path_policy::PathPolicyError::Io { .. }) | None => {
+                            Failure::cleanup_io()
+                        }
+                        Some(_) => Failure::new(Exit::Failed, "PATH_POLICY_ERROR", None),
                     }
-                    Failure::new(Exit::Failed, "IO_ERROR", None)
                 })?;
         print_json(&serde_json::json!({"removed": removed}))
     }
@@ -246,16 +278,24 @@ enum PipelineCommand {
     Explain,
 }
 
-fn pipeline(command: PipelineCommand, args: &[OsString]) -> CliResult<()> {
+fn pipeline(command: PipelineCommand, name: &OsStr, args: &[OsString]) -> CliResult<ExitCode> {
     let (positional, options) = options(args, Scope::Pipeline)?;
     let [file] = positional.as_slice() else {
         return Err(Failure::usage());
     };
-    let data = load(ConfigurationFile::Pipeline, Path::new(file))?;
+    let exit = if command == PipelineCommand::Run {
+        Exit::Failed
+    } else {
+        Exit::Configuration
+    };
+    if options.uses_python(exit)? {
+        return python_cli(name, args);
+    }
+    let data = load(ConfigurationFile::Pipeline, Path::new(file), exit)?;
     let diagnostic = options
         .diagnostic
         .as_deref()
-        .map(|path| load(ConfigurationFile::Key, path))
+        .map(|path| load(ConfigurationFile::Key, path, exit))
         .transpose()?;
     let current = env::current_dir().map_err(|error| {
         Failure::io(
@@ -266,7 +306,7 @@ fn pipeline(command: PipelineCommand, args: &[OsString]) -> CliResult<()> {
         )
     })?;
     let pipeline = FilePipeline::from_json(&data, &current, diagnostic.as_deref())
-        .map_err(|error| Failure::execution(error, Operation::Configure, Exit::Configuration))?;
+        .map_err(|error| Failure::execution(error, Operation::Configure, exit))?;
     if options.roots.iter().any(|paths| !paths.is_empty()) {
         #[cfg(unix)]
         pipeline
@@ -285,12 +325,7 @@ fn pipeline(command: PipelineCommand, args: &[OsString]) -> CliResult<()> {
             Some(Operation::Configure),
         ));
     }
-    let plugins = options.registry()?;
-    let exit = if command == PipelineCommand::Run {
-        Exit::Failed
-    } else {
-        Exit::Configuration
-    };
+    let plugins = options.registry(exit)?;
     let plan = pipeline
         .compile(&plugins)
         .map_err(|error| Failure::execution(error, Operation::Compile, exit))?;
@@ -313,10 +348,52 @@ fn pipeline(command: PipelineCommand, args: &[OsString]) -> CliResult<()> {
                 output_schema,
             })
         }
+    }?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn python_cli(command: &OsStr, args: &[OsString]) -> CliResult<ExitCode> {
+    let failure = || Failure::new(Exit::Configuration, "PYTHON_RUNTIME_UNAVAILABLE", None);
+    let interpreter = env::var_os("DATAMORPH_PYTHON")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(failure)?;
+    #[cfg(windows)]
+    if !interpreter
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+    {
+        return Err(failure());
+    }
+    let json = serde_json::to_string(&ErrorEnvelope { error: &failure() })
+        .expect("static CLI error is serializable");
+    // Execute the installed compatibility CLI for explicit Python invocations.
+    // R-008 will move Python plugin execution into the shared Rust plan.
+    let mut python = Command::new(interpreter);
+    python
+        .args(["-I", "-X", "utf8", "-c", PYTHON_CLI, &json])
+        .arg(command)
+        .args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Keep the process ID and forward standard streams and signals directly.
+        let _ = python.exec();
+        Err(failure())
+    }
+    #[cfg(not(unix))]
+    {
+        let status = python.status().map_err(|_| failure())?;
+        let code = status.code().and_then(|code| u8::try_from(code).ok());
+        match (code, CANCELLATION.requested()) {
+            (Some(code @ (0..=4 | 130 | 143)), _) => Ok(ExitCode::from(code)),
+            (_, Some(reason)) => Err(Failure::interrupted(reason)),
+            _ => Err(Failure::new(Exit::Failed, "PYTHON_RUNTIME_FAILED", None)),
+        }
     }
 }
 
-fn run() -> CliResult<()> {
+fn run() -> CliResult<ExitCode> {
     let args = env::args_os().skip(1).collect::<Vec<_>>();
     let (command, args) = args.split_first().ok_or_else(Failure::usage)?;
     if command == "--help"
@@ -327,7 +404,7 @@ fn run() -> CliResult<()> {
             .any(|arg| arg == "--help" || arg == "-h")
     {
         println!("{HELP}");
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
     match (command.to_str(), args) {
         (Some("version"), []) => {
@@ -336,12 +413,13 @@ fn run() -> CliResult<()> {
         (Some("schema"), []) => print_json(&schemas()?["pipeline"]),
         (Some("recover"), [path]) => recover(Path::new(path)),
         (Some("cleanup"), args) => cleanup(args),
-        (Some("plugins"), args) => plugin_command(args),
-        (Some("run"), args) => pipeline(PipelineCommand::Run, args),
-        (Some("validate"), args) => pipeline(PipelineCommand::Validate, args),
-        (Some("explain"), args) => pipeline(PipelineCommand::Explain, args),
+        (Some("plugins"), args) => return plugin_command(command, args),
+        (Some("run"), args) => return pipeline(PipelineCommand::Run, command, args),
+        (Some("validate"), args) => return pipeline(PipelineCommand::Validate, command, args),
+        (Some("explain"), args) => return pipeline(PipelineCommand::Explain, command, args),
         _ => Err(Failure::usage()),
-    }
+    }?;
+    Ok(ExitCode::SUCCESS)
 }
 
 #[derive(serde::Serialize)]
@@ -483,7 +561,7 @@ fn main() -> ExitCode {
         .map_err(|error| Failure::io(&error, Exit::Failed, None, None))
         .and_then(|()| run());
     match invocation {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(mut error) => {
             if error.exit != Exit::Publication
                 && let Some(reason) = CANCELLATION.requested()

@@ -58,6 +58,9 @@ On POSIX, use `datamorph-native recover MANIFEST` to verify a published
 generation and `datamorph-native cleanup DIRECTORY` to remove expired scratch workspaces. Linux also supports the file root options described in the
 [CLI guide](docs/cli.md#host-options). This runner is built from the checkout.
 The wheel provides the Python API and the `datamorph` CLI.
+For explicitly approved Python plugins, set `DATAMORPH_PYTHON` to an interpreter
+with the wheel and plugin installed. See the [CLI guide](docs/cli.md#native-cli)
+for the exact approval options.
 The native Parquet reader limits footers to 64 MiB and row groups to 256 MiB
 and 1,048,576 rows. For stateful duplicate processing, configure
 `source.max_rows` or a hard Linux memory budget.

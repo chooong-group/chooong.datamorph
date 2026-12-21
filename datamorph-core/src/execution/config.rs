@@ -164,7 +164,8 @@ struct Rule {
 #[serde(deny_unknown_fields)]
 struct Execution {
     #[serde(default)]
-    allow_python_batch: bool,
+    #[serde(rename = "allow_python_batch")]
+    _allow_python_batch: bool,
     #[serde(default, deserialize_with = "present")]
     python_batch_size: Option<usize>,
     #[serde(default)]
@@ -232,7 +233,7 @@ impl FilePipeline {
         }
         let mut decoder = serde_json::Deserializer::from_slice(data);
         let config: Config = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
-            let path = config_path(error.path());
+            let path = config_path(&error);
             let mut failure = ConfigFailure {
                 path,
                 step: None,
@@ -268,11 +269,6 @@ impl FilePipeline {
             ));
         }
         let runtime = config.execution;
-        if runtime.allow_python_batch {
-            return Err(ExecutionError::Configuration(
-                "native execution does not load Python batch plugins",
-            ));
-        }
         if runtime
             .python_batch_size
             .is_some_and(|size| !(1..=65_536).contains(&size))
@@ -517,9 +513,8 @@ impl Source {
                 if column.name.contains('\0') {
                     return Err(ExecutionError::Configuration("invalid text column name"));
                 }
-                let dtype = ColumnType::from_name(&column.dtype).ok_or(
-                    ExecutionError::Configuration("unsupported text source type"),
-                )?;
+                let dtype = ColumnType::from_name(&column.dtype)
+                    .ok_or(ExecutionError::Schema("unsupported text source type"))?;
                 Ok((column.name, dtype))
             })
             .collect::<Result<Vec<_>, _>>()?;

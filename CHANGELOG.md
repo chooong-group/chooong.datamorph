@@ -14,6 +14,9 @@
 - Export configuration and parameter schemas, inspect native plugins, and clean
   up expired POSIX workspaces from the native CLI. File runs report published
   paths and return structured JSON errors with command exit codes.
+- Use `--allow-plugin` and `--trust-distribution` with `datamorph-native` to
+  run or inspect explicitly approved Python plugins through the installed
+  Python CLI. Set `DATAMORPH_PYTHON` to its interpreter.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL
