@@ -193,54 +193,46 @@ mod tests {
             acl.extend(mode.to_le_bytes());
             acl.extend(id.to_le_bytes());
         }
-        // SAFETY: the live fd and the specified ACL's allocated bytes are valid.
-        assert_eq!(
-            unsafe {
-                libc::fsetxattr(
-                    old.as_raw_fd(),
-                    attribute.as_ptr(),
-                    acl.as_ptr().cast(),
-                    acl.len(),
-                    0,
-                )
-            },
-            0,
-            "{}",
-            io::Error::last_os_error()
-        );
+        // SAFETY: the file descriptor is live, the name is NUL-terminated, and acl contains acl.len() readable bytes.
+        let status = unsafe {
+            libc::fsetxattr(
+                old.as_raw_fd(),
+                attribute.as_ptr(),
+                acl.as_ptr().cast(),
+                acl.len(),
+                0,
+            )
+        };
+        assert_eq!(status, 0, "{}", io::Error::last_os_error());
         fs::set_permissions(&old_path, Permissions::from_mode(0o4640)).unwrap();
 
         prepare_permissions(&staged, &staged_path, Some(&old_path), true).unwrap();
         assert_eq!(staged.metadata().unwrap().mode() & 0o7777, 0o640);
         let mut actual = vec![0_u8; acl.len()];
-        // SAFETY: the attribute is constant and the output buffer covers its advertised length.
-        assert_eq!(
-            unsafe {
-                libc::fgetxattr(
-                    staged.as_raw_fd(),
-                    attribute.as_ptr(),
-                    actual.as_mut_ptr().cast(),
-                    actual.len(),
-                )
-            },
-            acl.len() as isize
-        );
+        // SAFETY: the file descriptor is live, the name is NUL-terminated, and actual contains actual.len() writable bytes.
+        let size = unsafe {
+            libc::fgetxattr(
+                staged.as_raw_fd(),
+                attribute.as_ptr(),
+                actual.as_mut_ptr().cast(),
+                actual.len(),
+            )
+        };
+        assert_eq!(size, acl.len() as isize);
         assert_eq!(actual, acl);
 
         prepare_permissions(&staged, &staged_path, None, false).unwrap();
         assert_eq!(staged.metadata().unwrap().mode() & 0o7777, 0o600);
-        // SAFETY: a null buffer with length zero requests only the attribute size.
-        assert_eq!(
-            unsafe {
-                libc::fgetxattr(
-                    staged.as_raw_fd(),
-                    attribute.as_ptr(),
-                    std::ptr::null_mut(),
-                    0,
-                )
-            },
-            -1
-        );
+        // SAFETY: the file descriptor is live and the name is NUL-terminated. A null buffer with length zero requests only the attribute size.
+        let size = unsafe {
+            libc::fgetxattr(
+                staged.as_raw_fd(),
+                attribute.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(size, -1);
         assert_eq!(
             io::Error::last_os_error().raw_os_error(),
             Some(libc::ENODATA)
