@@ -153,12 +153,14 @@ def test_native_units_preserves_non_finite_diagnostics(tmp_path: Path) -> None:
     assert pl.read_parquet(native.output_file)["value"].to_list() == [1000.0]
 
 
-def test_units_reject_cross_dimension_parameters_at_compile(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_units_reject_cross_dimension_parameters_at_compile(tmp_path: Path, native: bool) -> None:
     pl.DataFrame({"value": [1.0]}).write_parquet(tmp_path / "source.parquet")
+    pipeline = Pipeline(
+        make_config(tmp_path, [make_step("units.convert", {"from_unit": "m", "to_unit": "kg"})])
+    )
     with pytest.raises(StepValidationError, match="same dimension"):
-        Pipeline(
-            make_config(tmp_path, [make_step("units.convert", {"from_unit": "m", "to_unit": "kg"})])
-        ).compile()
+        pipeline.compile_native() if native else pipeline.compile()
 
 
 def test_country_names_codes_and_aliases(tmp_path: Path) -> None:

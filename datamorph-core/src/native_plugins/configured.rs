@@ -161,8 +161,8 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         super::IssueMode::Declared,
         |params: CountryParams| {
             use crate::country::{CountryLookup, UNKNOWN};
-            let country =
-                CountryLookup::new(params.output_code, params.aliases).map_err(execution)?;
+            let country = CountryLookup::new(params.output_code, params.aliases)
+                .map_err(|error| invalid_parameter(Some("aliases"), error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let source = &inputs[0];
                 let values = source.array::<Utf8ViewArray>()?;
@@ -193,8 +193,8 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         &[(VALUE, Some(ArrowDataType::Float64))],
         super::IssueMode::Declared,
         |params: UnitParams| {
-            let conversion =
-                units::Conversion::new(params.from_unit, params.to_unit).map_err(execution)?;
+            let conversion = units::Conversion::new(params.from_unit, params.to_unit)
+                .map_err(|error| invalid_parameter(None, error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let source = &inputs[0];
                 let input = source.array::<PrimitiveArray<f64>>()?;
@@ -400,7 +400,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         |params: IbanValidate| {
             use crate::iban::{self, Issue};
             let validator = iban::Validator::new(&params.registry_version, params.formats)
-                .map_err(execution)?;
+                .map_err(|error| invalid_parameter(None, error))?;
             Ok(move |inputs: &[Input<'_>]| {
                 let source = &inputs[0];
                 let input = source.array::<Utf8ViewArray>()?;
@@ -441,7 +441,14 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
         super::IssueMode::Declared,
         |params: SkuParams| {
             let catalog = crate::sku::Catalog::new(&params.catalog_version, params.entries)
-                .map_err(execution)?;
+                .map_err(|error| {
+                    use crate::sku::CatalogError;
+                    let name = match error {
+                        CatalogError::InvalidVersion => "catalog_version",
+                        _ => "entries",
+                    };
+                    invalid_parameter(Some(name), error)
+                })?;
             Ok(move |inputs: &[Input<'_>]| {
                 let supplier = inputs[0].array::<Utf8ViewArray>()?;
                 let sku = inputs[1].array::<Utf8ViewArray>()?;

@@ -31,7 +31,8 @@
   expressions can opt into bounded batch execution.
 - Preserve text error details in Python runs backed by Rust, including
   record positions, invalid column types and CSV null-marker collisions.
-
+- Report native text record limits, invalid JSON values, timestamp ranges
+  and plugin parameter failures through the corresponding Python errors.
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL
   validation uses the bundled OASIS schemas and the host's libxml2 library.
@@ -51,6 +52,10 @@
 
 ### Fixed
 
+- Report CSV encoding failures in headers and rows as `UnicodeEncodeError`
+  in both Python execution routes, with the original character span and
+  redacted input. Consumers that caught the previous row-level `TypeError`
+  should catch `UnicodeEncodeError`.
 - Clean up the staged generation when a competing publication wins.
 - Prevent a late Parquet partition writer from recreating the staging directory
   after a pipeline aborts.

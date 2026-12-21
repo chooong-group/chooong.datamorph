@@ -122,6 +122,7 @@ record values. Inspect chained causes only in a trusted debugging environment.
 | `SourceChangedError` | The input changed between compilation and execution. Recompile against the intended source. |
 | `SchemaError` | A source or sink schema cannot be used. |
 | `ResourceLimitError` | A parser or writer exceeded an enforced limit. Oversized serialized records raise `OutputLimitError`. |
+| `UnicodeEncodeError` | A CSV header or cell cannot be written in the selected encoding. `start` and `end` refer to the original text. The exception's `object` contains placeholders. |
 | `DataMorphIOError` | A filesystem operation failed. Missing files and denied access have dedicated subclasses. |
 | `SecurityError` | A host policy rejected the operation, for example `PathPolicyError`. |
 | `ExecutionError` | Polars could not complete execution. The original cause is chained. |

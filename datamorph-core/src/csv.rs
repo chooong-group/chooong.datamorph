@@ -14,7 +14,7 @@ const WINDOWS_1252_HIGH: [char; 32] = [
     '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\0', 'ž', 'Ÿ',
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CsvEncoding {
     Utf8,
     Windows1252,
@@ -165,6 +165,10 @@ pub struct CsvReader<R> {
 }
 
 impl<R: BufRead> CsvReader<R> {
+    pub(crate) fn encoding(&self) -> CsvEncoding {
+        self.encoding
+    }
+
     pub fn new(
         input: R,
         dialect: CsvDialect,

@@ -32,6 +32,7 @@ pub enum TextSourceError {
     Csv {
         index: Option<u64>,
         cause: CsvError,
+        encoding: CsvEncoding,
     },
     Ndjson {
         index: u64,
@@ -178,8 +179,11 @@ impl<R: BufRead> TextSource<R> {
         if offset == 0 {
             match reader
                 .read_header_bytes()
-                .map_err(|cause| TextSourceError::Csv { index: None, cause })?
-            {
+                .map_err(|cause| TextSourceError::Csv {
+                    index: None,
+                    cause,
+                    encoding,
+                })? {
                 Some(header) => start = header as u64,
                 None => finished = true,
             }
@@ -361,6 +365,7 @@ impl<R: BufRead> TextSource<R> {
                 .map_err(|cause| TextSourceError::Csv {
                     index: Some(self.index),
                     cause,
+                    encoding: reader.encoding(),
                 }),
             Input::Ndjson(reader, _) => reader
                 .read()
@@ -385,7 +390,11 @@ impl<R: BufRead> TextSource<R> {
                     };
                     let value = if column.kind.is_nested() {
                         let limits = json.expect("nested CSV source requires JSON options");
-                        match json_record::decode(cell, limits.max_depth, limits.max_nodes) {
+                        match json_record::decode_text_values(
+                            cell,
+                            limits.max_depth,
+                            limits.max_nodes,
+                        ) {
                             Ok(value) if !compatible_numbers(&value) => {
                                 return Err(TextSourceError::Compatibility(self.index));
                             }
@@ -421,13 +430,16 @@ impl<R: BufRead> TextSource<R> {
                 })
                 .collect(),
             (Input::Ndjson(_, options), Record::Ndjson(line, _)) => {
-                let value =
-                    json_record::decode(line, options.limits.max_depth, options.limits.max_nodes)
-                        .map_err(|cause| TextSourceError::Json {
-                        index: self.index,
-                        column: None,
-                        cause,
-                    })?;
+                let value = json_record::decode_text_values(
+                    line,
+                    options.limits.max_depth,
+                    options.limits.max_nodes,
+                )
+                .map_err(|cause| TextSourceError::Json {
+                    index: self.index,
+                    column: None,
+                    cause,
+                })?;
                 if !compatible_numbers(&value) {
                     return Err(TextSourceError::Compatibility(self.index));
                 }

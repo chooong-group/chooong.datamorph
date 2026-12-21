@@ -47,7 +47,8 @@ impl fmt::Display for CheckpointReadError {
             Self::Invalid => formatter.write_str("invalid Parquet file layout"),
             Self::UnsupportedType(name, dtype) => write!(
                 formatter,
-                "column {name:?}: unsupported Parquet type {dtype:?}"
+                "column '{name}': unsupported Parquet type {}",
+                crate::dtypes::dtype_name(dtype)
             ),
             Self::Limit => {
                 formatter.write_str("Parquet source exceeds its row group, page or metadata budget")

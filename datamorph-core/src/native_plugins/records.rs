@@ -48,7 +48,7 @@ impl Keys {
                 .iter()
                 .enumerate()
                 .find(|(_, field)| field.name.as_str() == name)
-                .ok_or_else(|| NativePluginError::MissingColumn(name.clone()))?;
+                .ok_or(NativePluginError::MissingDuplicateKey)?;
             use ArrowDataType::*;
             let physical = match field.dtype() {
                 Date32 | Time32(_) => Int32,

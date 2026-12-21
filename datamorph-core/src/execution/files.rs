@@ -28,7 +28,7 @@ use crate::{
     run_budget::{RunBudget, RunBudgetError, RunCancellation, RunLimits},
     text::{
         ColumnType, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES, NdjsonOptions,
-        output::encode_batch,
+        output::{TextEncodingError, encode_batch},
         source::{CsvSourceOptions, SourceBatch, SourcePosition, TextSource, ValueErrors},
     },
 };
@@ -324,7 +324,11 @@ impl OutputFormat {
         match self {
             Self::Csv(options, nested) => {
                 let columns = Self::csv_columns(fields, *nested)?;
-                CsvWriter::new(io::sink(), &columns, options.clone(), limit).map_err(component)?;
+                match CsvWriter::new(io::sink(), &columns, options.clone(), limit) {
+                    // Report encoding errors when staging the output, where the header is written.
+                    Ok(_) | Err(CsvWriteError::Unencodable { .. }) => {}
+                    Err(error) => return Err(component(error)),
+                }
             }
             Self::Parquet | Self::ParquetWideStrings => {
                 let fields = self.parquet_projection(fields)?;
@@ -374,7 +378,7 @@ impl Sink {
     fn write(&mut self, batch: &StructArray) -> Result<(), ExecutionError> {
         match self {
             Self::Csv(writer) => writer
-                .write_batch(&encode_batch(batch, true).map_err(component)?)
+                .write_batch(&encode_text_output(batch, true)?)
                 .map_err(|error| {
                     if let CsvWriteError::NullCollision(index) = error
                         && let Some(field) = batch.fields().get(index)
@@ -387,7 +391,7 @@ impl Sink {
                     component(error)
                 }),
             Self::Ndjson(writer) => writer
-                .write_batch(&encode_batch(batch, false).map_err(component)?)
+                .write_batch(&encode_text_output(batch, false)?)
                 .map_err(component),
             Self::Parquet(writer, projection) => {
                 let projected;
@@ -432,6 +436,20 @@ impl Sink {
             Self::Parquet(writer, _) => writer.finish_interoperable().map(drop).map_err(component),
         }
     }
+}
+
+fn encode_text_output(batch: &StructArray, csv: bool) -> Result<StructArray, ExecutionError> {
+    encode_batch(batch, csv).map_err(|error| {
+        if let TextEncodingError::TimestampRange(index) = error
+            && let Some(field) = batch.fields().get(index)
+        {
+            return ExecutionError::Schema(format!(
+                "column '{}': timestamp is outside UTC years 0001–9999",
+                field.name
+            ));
+        }
+        component(error)
+    })
 }
 
 fn parquet_field(field: &Field) -> Field {

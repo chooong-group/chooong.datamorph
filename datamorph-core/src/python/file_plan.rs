@@ -6,7 +6,7 @@ use polars_arrow::{
 };
 use pyo3::{create_exception, exceptions::PyRuntimeError, prelude::*, types::PyCapsule};
 
-use super::{TextBatch, arrow_reader, arrow_struct};
+use super::{TextBatch, arrow_reader, arrow_struct, csv_encoding_error};
 use crate::{
     cli_failure::{Exit, Failure, Operation},
     csv::CsvError,
@@ -22,6 +22,11 @@ use crate::{
 create_exception!(rust, _NativePlanError, PyRuntimeError);
 
 fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exit) -> PyErr {
+    if let ExecutionError::Component(component) = &error
+        && let Some(CsvWriteError::Unencodable { encoding, value }) = component.downcast_ref()
+    {
+        return csv_encoding_error(py, *encoding, value);
+    }
     if let ExecutionError::Plugin {
         cause: NativePluginError::Host(cause),
         ..
@@ -41,6 +46,12 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
         _ => None,
     };
     let detail_message = match &error {
+        ExecutionError::Plugin {
+            cause:
+                cause @ (NativePluginError::InvalidParameter { .. }
+                | NativePluginError::MissingDuplicateKey),
+            ..
+        } => Some(cause.to_string()),
         ExecutionError::NullIssue { .. }
         | ExecutionError::InvalidSourceValue { .. }
         | ExecutionError::CsvNullCollision { .. } => Some(error.to_string()),
@@ -76,12 +87,23 @@ fn component_detail(error: &(dyn std::error::Error + 'static)) -> Option<String>
                 cause: NdjsonError::Io(_),
                 ..
             } => None,
-            TextSourceError::Csv { index, cause } => {
+            TextSourceError::Csv {
+                index,
+                cause,
+                encoding,
+            } => {
                 let position = index.map_or_else(
                     || "header".to_owned(),
                     |index| format!("record {}", u128::from(index) + 1),
                 );
-                Some(format!("CSV {position}: {cause}"))
+                if matches!(cause, CsvError::InvalidEncoding) {
+                    Some(format!(
+                        "CSV source {position}: invalid {}",
+                        encoding.as_str().to_ascii_uppercase()
+                    ))
+                } else {
+                    Some(format!("CSV {position}: {cause}"))
+                }
             }
             TextSourceError::Json {
                 index,

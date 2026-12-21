@@ -234,6 +234,12 @@ impl Failure {
                             path.push(ConfigLocation::Key("params".to_owned()));
                             path.extend(locations);
                         }
+                        NativePluginError::InvalidParameter { name, .. } => {
+                            path.push(ConfigLocation::Key("params".to_owned()));
+                            if let Some(name) = name {
+                                path.push(ConfigLocation::Key(name.to_owned()));
+                            }
+                        }
                         _ => {}
                     }
                     failure.config_path = Some(path);
@@ -390,6 +396,7 @@ fn source(error: &TextSourceError, exit: Exit) -> Box<Failure> {
         TextSourceError::Csv {
             index,
             cause: CsvError::RecordLimit(_),
+            ..
         } => (*index, "SOURCE_RESOURCE_LIMIT"),
         TextSourceError::Ndjson {
             index,

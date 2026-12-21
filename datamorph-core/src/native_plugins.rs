@@ -46,6 +46,11 @@ pub enum NativePluginError {
     ParametersNotEmpty,
     InvalidParameters,
     InvalidParameterPath(Vec<crate::config::ConfigLocation>),
+    InvalidParameter {
+        name: Option<&'static str>,
+        detail: String,
+    },
+    MissingDuplicateKey,
     Roles {
         missing: Vec<String>,
         extra: Vec<String>,
@@ -72,6 +77,12 @@ impl fmt::Display for NativePluginError {
             Self::InvalidParameters | Self::InvalidParameterPath(_) => {
                 formatter.write_str("invalid plugin parameters")
             }
+            Self::InvalidParameter {
+                name: Some(name),
+                detail,
+            } => write!(formatter, "params.{name}: {detail}"),
+            Self::InvalidParameter { name: None, detail } => write!(formatter, "params: {detail}"),
+            Self::MissingDuplicateKey => formatter.write_str("missing duplicate key columns"),
             Self::Roles { missing, extra } => write!(
                 formatter,
                 "missing input roles {missing:?}, unexpected roles {extra:?}"
@@ -746,6 +757,13 @@ fn bic(inputs: &[Input<'_>]) -> Result<NativeResult, NativePluginError> {
 
 fn execution(error: impl fmt::Display) -> NativePluginError {
     NativePluginError::Execution(error.to_string())
+}
+
+fn invalid_parameter(name: Option<&'static str>, reason: impl fmt::Display) -> NativePluginError {
+    NativePluginError::InvalidParameter {
+        name,
+        detail: reason.to_string(),
+    }
 }
 
 fn register<P, K>(

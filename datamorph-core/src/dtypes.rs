@@ -288,7 +288,8 @@ pub fn dtype_name(dtype: &ArrowDataType) -> String {
         Dtype::Duration(unit) => format!("Duration(time_unit='{}')", arrow_time_unit_name(*unit)),
         Dtype::Decimal(precision, scale)
         | Dtype::Decimal32(precision, scale)
-        | Dtype::Decimal64(precision, scale) => {
+        | Dtype::Decimal64(precision, scale)
+        | Dtype::Decimal256(precision, scale) => {
             format!("Decimal(precision={precision}, scale={scale})")
         }
         Dtype::List(item) | Dtype::LargeList(item) => format!("List({})", dtype_name(item.dtype())),

@@ -130,6 +130,7 @@ def make_config(
     cast: bool = False,
     error: Path | None = None,
     include_raw_value: bool = True,
+    max_record_bytes: int | None = None,
 ) -> PipelineConfig:
     raw: dict[str, object] = {
         "schema_version": 1,
@@ -143,6 +144,8 @@ def make_config(
             "include_raw_value": include_raw_value,
             "sink": {"format": "ndjson", "path": error, "overwrite": True},
         }
+    if max_record_bytes is not None:
+        raw["execution"] = {"budgets": {"max_record_bytes": max_record_bytes}}
     config = PipelineConfig.model_validate(raw)
     assert config == PipelineConfig.model_validate_json(config.model_dump_json())
     return config
@@ -353,7 +356,8 @@ def test_csv_null_marker_collision_aborts_publication(
     assert set(tmp_path.iterdir()) == {source, output, error}
 
 
-def test_legacy_csv_output_keeps_distinct_header_and_row_encoding_errors(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_csv_output_reports_header_and_row_encoding_errors(tmp_path: Path, native: bool) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "output.csv"
     output.write_bytes(b"previous result")
     sink = {"format": "csv", "path": output, "encoding": "windows-1252", "overwrite": True}
@@ -363,16 +367,23 @@ def test_legacy_csv_output_keeps_distinct_header_and_row_encoding_errors(tmp_pat
         "path": source,
         "schema": output_schema(("雪",), ("String",)),
     }
+    pipeline = Pipeline(make_config(source_config, sink))
+    plan = pipeline.compile_native() if native else pipeline.compile()
     with pytest.raises(UnicodeEncodeError) as header:
-        Pipeline(make_config(source_config, sink)).compile().run()
+        plan.run()
     assert (header.value.start, header.value.end) == (0, 1)
     assert output.read_bytes() == b"previous result"
 
     source.write_text('{"value":"a雪😀b"}\n', encoding="utf-8")
     source_config["schema"] = output_schema(("value",), ("String",))
-    with pytest.raises(TypeError, match="takes exactly 5 arguments"):
-        Pipeline(make_config(source_config, sink)).compile().run()
+    pipeline = Pipeline(make_config(source_config, sink))
+    plan = pipeline.compile_native() if native else pipeline.compile()
+    with pytest.raises(UnicodeEncodeError) as row:
+        plan.run()
+    assert (row.value.start, row.value.end) == (1, 3)
+    assert row.value.object == "???"
     assert output.read_bytes() == b"previous result"
+    assert set(tmp_path.iterdir()) == {source, output}
 
 
 @pytest.mark.parametrize(
@@ -767,15 +778,15 @@ def test_source_rejects_are_counted_separately_from_duplicate_removal(tmp_path: 
         ),
     ],
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_late_text_failure_keeps_both_targets(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     source_format: str,
     late: bytes,
     message: str,
     code: SourceErrorCode,
+    native: bool,
 ) -> None:
-    monkeypatch.setattr(text_io, "MAX_TEXT_RECORD_BYTES", 48)
     source, output, error = (tmp_path / name for name in ("input", "result", "errors.ndjson"))
     if source_format == "csv":
         source.write_bytes(b"value\n" + b"41\n" * 8_200 + late)
@@ -792,8 +803,10 @@ def test_late_text_failure_keeps_both_targets(
         {"format": "csv", "path": output, "overwrite": True},
         cast=True,
         error=error,
+        max_record_bytes=48,
     )
-    plan = Pipeline(config).compile()
+    pipeline = Pipeline(config)
+    plan = pipeline.compile_native() if native else pipeline.compile()
     with pytest.raises(SourceRecordError, match=message) as failure:
         plan.run()
     assert isinstance(failure.value, ComputeError)
@@ -806,9 +819,8 @@ def test_late_text_failure_keeps_both_targets(
 
 
 @pytest.mark.parametrize("extra_byte", [0, 1])
-def test_csv_multiline_record_byte_boundary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, extra_byte: int
-) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_csv_multiline_record_byte_boundary(tmp_path: Path, extra_byte: int, native: bool) -> None:
     source, output = tmp_path / "input.csv", tmp_path / "output.parquet"
     header = "\ufeffvalue\r\n".encode()
     prefix = "München"
@@ -818,13 +830,14 @@ def test_csv_multiline_record_byte_boundary(
     escaped = value.replace('"', '""')
     row = f'"{escaped}"\r\n'.encode()
     limit = len(row) - extra_byte
-    monkeypatch.setattr(text_io, "MAX_TEXT_RECORD_BYTES", limit)
     source.write_bytes(header + row + b"next\r")
     config = make_config(
         {"format": "csv", "path": source, "schema": output_schema(("value",), ("String",))},
         {"format": "parquet", "path": output},
+        max_record_bytes=limit,
     )
-    plan = Pipeline(config).compile()
+    pipeline = Pipeline(config)
+    plan = pipeline.compile_native() if native else pipeline.compile()
     if extra_byte:
         with pytest.raises(ComputeError, match=rf"CSV record 1:.*{limit} bytes"):
             plan.run()
@@ -834,15 +847,13 @@ def test_csv_multiline_record_byte_boundary(
 
 
 @pytest.mark.parametrize("expand", [False, True])
-def test_csv_output_record_byte_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expand: bool
-) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_csv_output_record_byte_limit(tmp_path: Path, expand: bool, native: bool) -> None:
     source, output, error = (tmp_path / name for name in ("in.csv", "out.csv", "errors.ndjson"))
     value = '雪"quoted"\r\n' + "x" * 24
     encoded = ('"' + value.replace('"', '""') + '"\r\n').encode()
     limit = len(encoded)
     data = b"x" * (limit - 1) + b"\n" if expand else encoded
-    monkeypatch.setattr(text_io, "MAX_TEXT_RECORD_BYTES", limit)
     source.write_bytes(b"value\nfirst\n" + data)
     output.write_bytes(b"old result")
     error.write_bytes(b"old diagnostics")
@@ -851,8 +862,14 @@ def test_csv_output_record_byte_limit(
         "path": source,
         "schema": output_schema(("value",), ("String",)),
     }
-    config = make_config(options, {"format": "csv", "path": output, "overwrite": True}, error=error)
-    plan = Pipeline(config).compile()
+    config = make_config(
+        options,
+        {"format": "csv", "path": output, "overwrite": True},
+        error=error,
+        max_record_bytes=limit,
+    )
+    pipeline = Pipeline(config)
+    plan = pipeline.compile_native() if native else pipeline.compile()
     if expand:
         with pytest.raises(ValueError, match=rf"CSV output record 2:.*{limit} bytes"):
             plan.run()
@@ -870,9 +887,8 @@ def test_csv_output_record_byte_limit(
 
 
 @pytest.mark.parametrize("expand", [False, True])
-def test_ndjson_output_record_byte_limit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, expand: bool
-) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_ndjson_output_record_byte_limit(tmp_path: Path, expand: bool, native: bool) -> None:
     source, output, error = (tmp_path / name for name in ("in.csv", "out.ndjson", "errors.ndjson"))
     value = '雪"quoted"\r\n' + "\t" * (16 + expand)
     encoded = (
@@ -881,7 +897,6 @@ def test_ndjson_output_record_byte_limit(
     limit = len(encoded) - 2 * expand
     data = ('"' + value.replace('"', '""') + '"\r\n').encode()
     assert len(data) <= limit
-    monkeypatch.setattr(text_io, "MAX_TEXT_RECORD_BYTES", limit)
     source.write_bytes(b"value\nfirst\n" + data)
     output.write_bytes(b"old result")
     error.write_bytes(b"old diagnostics")
@@ -891,9 +906,13 @@ def test_ndjson_output_record_byte_limit(
         "schema": output_schema(("value",), ("String",)),
     }
     config = make_config(
-        options, {"format": "ndjson", "path": output, "overwrite": True}, error=error
+        options,
+        {"format": "ndjson", "path": output, "overwrite": True},
+        error=error,
+        max_record_bytes=limit,
     )
-    plan = Pipeline(config).compile()
+    pipeline = Pipeline(config)
+    plan = pipeline.compile_native() if native else pipeline.compile()
     if expand:
         with pytest.raises(OSError, match=rf"NDJSON output record 2:.*{limit} bytes"):
             plan.run()
@@ -980,8 +999,9 @@ def test_text_abort_reports_plugin_issue(tmp_path: Path, sink_format: str) -> No
         ("ndjson", b'{"value":"\\ud800"}\n', "'value' \\(String\\): expected a string"),
     ],
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_text_reader_rejects_ambiguous_or_invalid_input(
-    tmp_path: Path, source_format: str, data: bytes, message: str
+    tmp_path: Path, source_format: str, data: bytes, message: str, native: bool
 ) -> None:
     source, output = tmp_path / "input", tmp_path / "out.parquet"
     source.write_bytes(data)
@@ -989,8 +1009,9 @@ def test_text_reader_rejects_ambiguous_or_invalid_input(
         {"format": source_format, "path": source, "schema": output_schema(("value",), ("String",))},
         {"format": "parquet", "path": output},
     )
+    pipeline = Pipeline(config)
     with pytest.raises(ComputeError, match=message):
-        Pipeline(config).compile().run()
+        (pipeline.compile_native() if native else pipeline.compile()).run()
     assert not output.exists()
 
 
@@ -1209,15 +1230,17 @@ def test_ndjson_preserves_nanosecond_timestamp_range(
     assert result["value"].cast(pl.Int64).to_list() == [-(2**63), 2**63 - 1]
 
 
-def test_text_timestamp_outside_iso_year_range(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_text_timestamp_outside_iso_year_range(tmp_path: Path, native: bool) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "output.ndjson"
     dtype = pl.Datetime("us", "UTC")
     pl.Series("when", [2**63 - 1], dtype=pl.Int64).cast(dtype).to_frame().write_parquet(source)
     config = make_config(
         {"format": "parquet", "path": source}, {"format": "ndjson", "path": output}
     )
+    pipeline = Pipeline(config)
     with pytest.raises(ValueError, match=r"'when'.*timestamp is outside UTC years"):
-        Pipeline(config).compile().run()
+        (pipeline.compile_native() if native else pipeline.compile()).run()
     assert not output.exists()
 
 

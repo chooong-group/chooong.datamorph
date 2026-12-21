@@ -11,9 +11,7 @@ use polars_arrow::datatypes::{ArrowDataType, Field};
 use polars_arrow::ffi::{ArrowArrayStream, ArrowArrayStreamReader, export_iterator};
 use pyo3::PyTraverseError;
 use pyo3::create_exception;
-use pyo3::exceptions::{
-    PyNotImplementedError, PyOSError, PyRuntimeError, PyTypeError, PyValueError,
-};
+use pyo3::exceptions::{PyNotImplementedError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyCapsule, PyDict, PyInt, PyIterator, PyList, PyString};
@@ -191,6 +189,7 @@ fn json_to_python<'py>(
         JsonValue::Null => Ok(py.None().into_bound(py)),
         JsonValue::Boolean(value) => Ok(value.into_pyobject(py)?.to_owned().into_any()),
         JsonValue::String(value) => Ok(PyString::new(py, &value).into_any()),
+        JsonValue::InvalidUnicode => Err(PyValueError::new_err("invalid Unicode in JSON record")),
         JsonValue::Number(number) if number.integer => {
             if let Ok(value) = number.text.parse::<i64>() {
                 return Ok(value.into_pyobject(py)?.into_any());
@@ -1310,15 +1309,7 @@ fn csv_write_error(py: Python<'_>, error: CsvWriteError) -> PyErr {
         CsvWriteError::RecordLimit { record_index, .. } => {
             output_limit_error(py, error.to_string(), record_index)
         }
-        CsvWriteError::Unencodable { encoding, value } => {
-            // The Python codec supplies the exact UnicodeEncodeError and its span.
-            match PyString::new(py, &value).call_method1("encode", (encoding.as_str(),)) {
-                Err(error) => error,
-                Ok(_) => {
-                    PyRuntimeError::new_err("native CSV encoding disagrees with the Python codec")
-                }
-            }
-        }
+        CsvWriteError::Unencodable { encoding, value } => csv_encoding_error(py, encoding, &value),
         CsvWriteError::DuplicateLabels => {
             let failure = PyModule::import(py, "chooong.datamorph.core.errors")
                 .and_then(|module| module.getattr("SchemaError"))
@@ -1329,6 +1320,31 @@ fn csv_write_error(py: Python<'_>, error: CsvWriteError) -> PyErr {
             }
         }
         _ => PyValueError::new_err(error.to_string()),
+    }
+}
+
+fn csv_encoding_error(py: Python<'_>, encoding: CsvEncoding, value: &str) -> PyErr {
+    use pyo3::exceptions::PyUnicodeEncodeError;
+
+    match PyString::new(py, value).call_method1("encode", (encoding.as_str(),)) {
+        Err(error) if error.is_instance_of::<PyUnicodeEncodeError>(py) => {
+            // Python determines the character span. Keep the input out of the public exception.
+            let detail = || -> PyResult<PyErr> {
+                let error = error.value(py);
+                let start = error.getattr("start")?.extract::<usize>()?;
+                let end = error.getattr("end")?.extract::<usize>()?;
+                Ok(PyUnicodeEncodeError::new_err((
+                    error.getattr("encoding")?.extract::<String>()?,
+                    "?".repeat(end),
+                    start,
+                    end,
+                    error.getattr("reason")?.extract::<String>()?,
+                )))
+            };
+            detail().unwrap_or_else(|error| error)
+        }
+        Err(error) => error,
+        Ok(_) => PyRuntimeError::new_err("native CSV encoding disagrees with the Python codec"),
     }
 }
 
@@ -1529,7 +1545,9 @@ fn encode_text_batch(
     use text::output::TextEncodingError;
     match py.detach(|| text::output::encode_batch(batch, csv)) {
         Ok(encoded) => Ok((Some(TextBatch(encoded)), None)),
-        Err(TextEncodingError::Value(column)) => Ok((None, Some(column))),
+        Err(TextEncodingError::Value(column) | TextEncodingError::TimestampRange(column)) => {
+            Ok((None, Some(column)))
+        }
         Err(TextEncodingError::Unsupported) => Ok((None, None)),
     }
 }
@@ -1654,14 +1672,6 @@ impl PyCsvOutputWriter {
             match py.detach(|| writer.write_batch(batch)) {
                 Ok(()) => (),
                 Err(CsvWriteError::NullCollision(column)) => return Ok(Some(column)),
-                Err(CsvWriteError::Unencodable { .. }) => {
-                    // Version 1 mapped each legacy row through Polars, which rebuilt
-                    // UnicodeEncodeError with a single argument. Header errors came
-                    // directly from the codec and keep their original type and span.
-                    return Err(PyTypeError::new_err(
-                        "function takes exactly 5 arguments (1 given)",
-                    ));
-                }
                 Err(error) => return Err(csv_write_error(py, error)),
             }
         }

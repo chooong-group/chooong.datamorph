@@ -5,6 +5,7 @@ use std::fmt;
 
 use indexmap::IndexMap;
 use memchr::memchr2;
+use serde::{Deserialize, Deserializer, de};
 
 use crate::json_structure::JsonStructureBudget;
 
@@ -15,6 +16,7 @@ pub enum JsonValue<'a> {
     Null,
     Boolean(bool),
     String(Cow<'a, str>),
+    InvalidUnicode,
     Number(JsonNumber<'a>),
     Array(Vec<JsonValue<'a>>),
     Object(IndexMap<Cow<'a, str>, JsonValue<'a>>),
@@ -29,6 +31,8 @@ pub struct JsonNumber<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum JsonErrorKind {
     Syntax,
+    ExpectedValue,
+    NonFinite(&'static str),
     InvalidString,
     DuplicateKey,
     StructureLimit,
@@ -45,6 +49,8 @@ impl fmt::Display for JsonDecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
             JsonErrorKind::Syntax => write!(formatter, "invalid JSON at byte {}", self.byte_offset),
+            JsonErrorKind::ExpectedValue => formatter.write_str("Expecting value"),
+            JsonErrorKind::NonFinite(token) => write!(formatter, "{token} is not valid JSON"),
             JsonErrorKind::InvalidString => write!(
                 formatter,
                 "invalid JSON string at byte {}",
@@ -68,10 +74,28 @@ pub fn decode(
     max_depth: usize,
     max_nodes: usize,
 ) -> Result<JsonValue<'_>, JsonDecodeError> {
+    decode_record(data, max_depth, max_nodes, false)
+}
+
+pub(crate) fn decode_text_values(
+    data: &str,
+    max_depth: usize,
+    max_nodes: usize,
+) -> Result<JsonValue<'_>, JsonDecodeError> {
+    decode_record(data, max_depth, max_nodes, true)
+}
+
+fn decode_record(
+    data: &str,
+    max_depth: usize,
+    max_nodes: usize,
+    invalid_unicode_values: bool,
+) -> Result<JsonValue<'_>, JsonDecodeError> {
     let mut parser = Parser {
         remaining: data,
         length: data.len(),
         budget: JsonStructureBudget::new(max_depth, max_nodes),
+        invalid_unicode_values,
     };
     let value = parser.value(0)?;
     if !json_space(parser.remaining).is_empty() {
@@ -101,6 +125,33 @@ struct Parser<'a> {
     remaining: &'a str,
     length: usize,
     budget: JsonStructureBudget,
+    invalid_unicode_values: bool,
+}
+
+struct InvalidUnicodeString;
+
+impl<'de> Deserialize<'de> for InvalidUnicodeString {
+    fn deserialize<D: Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl de::Visitor<'_> for Visitor {
+            type Value = InvalidUnicodeString;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON string with an unpaired surrogate")
+            }
+
+            fn visit_bytes<E: de::Error>(self, value: &[u8]) -> Result<Self::Value, E> {
+                if std::str::from_utf8(value).is_err() {
+                    Ok(InvalidUnicodeString)
+                } else {
+                    Err(E::custom("the JSON string is valid UTF-8"))
+                }
+            }
+        }
+
+        decoder.deserialize_bytes(Visitor)
+    }
 }
 
 impl<'a> Parser<'a> {
@@ -115,12 +166,28 @@ impl<'a> Parser<'a> {
         match self.remaining.as_bytes().first() {
             Some(b'[') => self.array(depth),
             Some(b'{') => self.object(depth),
-            Some(b'"') => self.string().map(JsonValue::String),
+            Some(b'"') => match self.string() {
+                Ok(text) => Ok(JsonValue::String(text)),
+                Err(error) if self.invalid_unicode_values => self
+                    .invalid_unicode_value()
+                    .map(|()| JsonValue::InvalidUnicode)
+                    .ok_or(error),
+                Err(error) => Err(error),
+            },
+            Some(b'N') if self.remaining.starts_with("NaN") => {
+                Err(self.error(JsonErrorKind::NonFinite("NaN")))
+            }
+            Some(b'I') if self.remaining.starts_with("Infinity") => {
+                Err(self.error(JsonErrorKind::NonFinite("Infinity")))
+            }
+            Some(b'-') if self.remaining.starts_with("-Infinity") => {
+                Err(self.error(JsonErrorKind::NonFinite("-Infinity")))
+            }
             Some(b'-' | b'0'..=b'9') => self.number().map(JsonValue::Number),
             Some(b'n') if self.consume("null") => Ok(JsonValue::Null),
             Some(b't') if self.consume("true") => Ok(JsonValue::Boolean(true)),
             Some(b'f') if self.consume("false") => Ok(JsonValue::Boolean(false)),
-            _ => Err(self.error(JsonErrorKind::Syntax)),
+            _ => Err(self.error(JsonErrorKind::ExpectedValue)),
         }
     }
 
@@ -168,6 +235,18 @@ impl<'a> Parser<'a> {
             }
             None => Err(self.error(JsonErrorKind::InvalidString)),
         }
+    }
+
+    fn invalid_unicode_value(&mut self) -> Option<()> {
+        let mut stream =
+            serde_json::Deserializer::from_str(self.remaining).into_iter::<InvalidUnicodeString>();
+        stream.next()?.ok()?;
+        let (encoded, rest) = self.remaining.split_at(stream.byte_offset());
+        if encoded.bytes().any(|byte| byte < b' ') {
+            return None;
+        }
+        self.remaining = rest;
+        Some(())
     }
 
     fn number(&mut self) -> Result<JsonNumber<'a>, JsonDecodeError> {

@@ -156,10 +156,15 @@ impl fmt::Display for ExecutionError {
                 dtype,
             } => write!(
                 formatter,
-                "record {}, column '{}' ({}): value does not match the declared type",
+                "record {}, column '{}' ({}): {}",
                 u128::from(*record_index) + 1,
                 field,
-                crate::dtypes::dtype_name(dtype)
+                crate::dtypes::dtype_name(dtype),
+                match dtype {
+                    ArrowDataType::Utf8 | ArrowDataType::LargeUtf8 | ArrowDataType::Utf8View =>
+                        "expected a string",
+                    _ => "value does not match the declared type",
+                }
             ),
             Self::CsvNullCollision { field, dtype } => write!(
                 formatter,

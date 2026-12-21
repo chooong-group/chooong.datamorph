@@ -24,6 +24,7 @@ use crate::temporal::{FIRST_SECOND, LAST_SECOND, SECONDS_PER_DAY};
 pub enum TextEncodingError {
     Unsupported,
     Value(usize),
+    TimestampRange(usize),
 }
 
 impl fmt::Display for TextEncodingError {
@@ -32,6 +33,12 @@ impl fmt::Display for TextEncodingError {
             Self::Unsupported => formatter.write_str("unsupported Arrow layout for text output"),
             Self::Value(column) => {
                 write!(formatter, "unrepresentable text value in column {column}")
+            }
+            Self::TimestampRange(column) => {
+                write!(
+                    formatter,
+                    "column {column}: timestamp is outside UTC years 0001–9999"
+                )
             }
         }
     }
@@ -43,6 +50,7 @@ impl std::error::Error for TextEncodingError {}
 enum Invalid {
     Layout,
     Value,
+    TimestampRange,
 }
 
 pub fn encode_batch(batch: &StructArray, csv: bool) -> Result<StructArray, TextEncodingError> {
@@ -82,6 +90,7 @@ pub fn encode_batch(batch: &StructArray, csv: bool) -> Result<StructArray, TextE
             };
             encode().map_err(|error| match error {
                 Invalid::Value => TextEncodingError::Value(index),
+                Invalid::TimestampRange => TextEncodingError::TimestampRange(index),
                 Invalid::Layout => TextEncodingError::Unsupported,
             })
         })
@@ -301,7 +310,12 @@ fn normalize(array: &dyn Array, ancestor: Option<&Bitmap>) -> Result<Box<dyn Arr
             )
         }
         Dtype::Timestamp(unit, zone) => {
-            primitive_text(array, ancestor, |v| timestamp(v, *unit, zone.is_some()))
+            primitive_text(array, ancestor, |v| timestamp(v, *unit, zone.is_some())).map_err(
+                |error| match error {
+                    Invalid::Value => Invalid::TimestampRange,
+                    other => other,
+                },
+            )
         }
         Dtype::Duration(_) => cast_default(array, &Dtype::Int64).map_err(|_| Invalid::Layout),
         Dtype::Time32(unit) => primitive_text(array, ancestor, |v: i32| time(v.into(), *unit)),
@@ -413,7 +427,7 @@ mod tests {
         );
         assert_eq!(
             encode_batch(&visible, false).err(),
-            Some(TextEncodingError::Value(0))
+            Some(TextEncodingError::TimestampRange(0))
         );
     }
 }
