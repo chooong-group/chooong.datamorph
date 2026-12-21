@@ -24,10 +24,9 @@ or replacing the input. [Complete run](quickstart.md) · [File formats and limit
 
 `compile()` keeps the Python compilation checks and returns an
 `ExecutionPlan`. Its `run()` and `explain()` use the Rust executor for
-Parquet inputs, text inputs in reject mode, and CSV and NDJSON conversions
-without plugin steps. These routes support bundled plugins and registered
-Python expressions and batches. Registry replacements run the registered
-implementation. Text inputs with plugin steps in abort mode use Polars.
+file pipelines with bundled plugins and supported registered Python
+expressions and batches. Registry replacements run the registered
+implementation.
 If the operating system does not provide libxml2, admitted UBL steps
 use the Python UBL adapter within the Rust file executor.
 

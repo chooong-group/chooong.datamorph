@@ -82,6 +82,15 @@ impl<R: BufRead> NdjsonLines<R> {
     }
 }
 
+impl<R: BufRead + io::Seek> NdjsonLines<R> {
+    pub(crate) fn seek_to(&mut self, offset: u64) -> io::Result<()> {
+        self.input.seek(io::SeekFrom::Start(offset))?;
+        self.buffer.clear();
+        self.first = offset == 0;
+        Ok(())
+    }
+}
+
 pub(crate) fn read_bounded_line(
     input: &mut impl BufRead,
     buffer: &mut Vec<u8>,

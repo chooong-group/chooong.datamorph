@@ -2,7 +2,7 @@
 
 use std::{
     fs::{self, File},
-    io::{self, BufReader, BufWriter},
+    io::{self, BufReader, BufWriter, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -27,7 +27,8 @@ use crate::{
     parquet::{CheckpointReader, ParquetBatchWriter, ParquetSourceLimits, ROW_GROUP_ROWS},
     run_budget::{RunBudget, RunBudgetError, RunCancellation, RunLimits},
     text::{
-        ColumnType, MAX_TEXT_BATCH_BYTES, MAX_TEXT_RECORD_BYTES, NdjsonOptions,
+        ColumnType, FlatTextReader, Format as FlatTextFormat, MAX_TEXT_BATCH_BYTES,
+        MAX_TEXT_RECORD_BYTES, NdjsonOptions, TEXT_BUFFER_BYTES,
         output::{TextEncodingError, encode_batch},
         source::{CsvSourceOptions, SourceBatch, SourcePosition, TextSource, ValueErrors},
     },
@@ -135,7 +136,16 @@ pub struct FilePlan {
 
 enum Reader {
     Parquet(CheckpointReader, Option<StructArray>),
-    Text(TextSource<BufReader<File>>, TextFormat),
+    Text(
+        TextSource<BufReader<File>>,
+        TextFormat,
+        Option<Box<FlatSource>>,
+    ),
+}
+
+struct FlatSource {
+    reader: FlatTextReader,
+    rows: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -166,43 +176,63 @@ impl Reader {
         format: FileSource,
         diagnostics: &Diagnostics,
         limit: usize,
+        action: ErrorAction,
     ) -> Result<Self, ExecutionError> {
-        let open = || {
-            regular_file(path)
-                .map(BufReader::new)
-                .map_err(|error| source_io(path, error))
-        };
-        let (mut text, id) = match format {
+        let open = || regular_file(path).map_err(|error| source_io(path, error));
+        let (mut text, id, fast_input) = match format {
             FileSource::Parquet(limits) => {
                 return Ok(Self::Parquet(
                     CheckpointReader::open_source(path, limits).map_err(component)?,
                     None,
                 ));
             }
-            FileSource::Csv { schema, options } => (
-                TextSource::csv(
-                    open()?,
+            FileSource::Csv { schema, options } => {
+                let file = open()?;
+                let fast = if action == ErrorAction::Abort
+                    && options.encoding == crate::csv::CsvEncoding::Utf8
+                    && options.json.is_none()
+                {
+                    Some((
+                        file.try_clone()?,
+                        schema.clone(),
+                        FlatTextFormat::Csv(options.dialect.clone()),
+                    ))
+                } else {
+                    None
+                };
+                let text = TextSource::csv(
+                    BufReader::new(file),
                     schema,
                     options,
                     limit,
                     ValueErrors::RejectRow,
                     SourcePosition::default(),
                 )
-                .map_err(component)?,
-                TextFormat::Csv,
-            ),
-            FileSource::Ndjson { schema, options } => (
-                TextSource::ndjson(
-                    open()?,
+                .map_err(component)?;
+                (text, TextFormat::Csv, fast)
+            }
+            FileSource::Ndjson { schema, options } => {
+                let file = open()?;
+                let fast = if action == ErrorAction::Abort {
+                    Some((
+                        file.try_clone()?,
+                        schema.clone(),
+                        FlatTextFormat::NdjsonRecords(options),
+                    ))
+                } else {
+                    None
+                };
+                let text = TextSource::ndjson(
+                    BufReader::new(file),
                     schema,
                     options,
                     limit,
                     ValueErrors::RejectRow,
                     SourcePosition::default(),
                 )
-                .map_err(component)?,
-                TextFormat::Ndjson,
-            ),
+                .map_err(component)?;
+                (text, TextFormat::Ndjson, fast)
+            }
         };
         let fields = text.empty_batch();
         let policy = fields
@@ -215,13 +245,25 @@ impl Reader {
             })
             .collect();
         text.set_raw_policy(policy).map_err(component)?;
-        Ok(Self::Text(text, id))
+        let flat = fast_input
+            .map(|(mut file, schema, format)| {
+                // Both readers use the same open file identity. The cursor is
+                // shared, so reset it after the general reader checks the header.
+                file.seek(SeekFrom::Start(0))?;
+                Ok::<_, ExecutionError>(Box::new(FlatSource {
+                    reader: FlatTextReader::from_file(file, schema, limit, format)
+                        .map_err(component)?,
+                    rows: 0,
+                }))
+            })
+            .transpose()?;
+        Ok(Self::Text(text, id, flat))
     }
 
     fn schema(&self) -> StructArray {
         match self {
             Self::Parquet(reader, _) => reader.empty_batch(),
-            Self::Text(reader, _) => reader.empty_batch(),
+            Self::Text(reader, ..) => reader.empty_batch(),
         }
     }
 
@@ -277,7 +319,35 @@ impl Reader {
                     raw_values: Vec::new(),
                 }))
             }
-            Self::Text(reader, _) => reader.read_batch(max_rows, max_bytes).map_err(component),
+            Self::Text(reader, _, fast) => {
+                if let Some(flat) = fast {
+                    if let Some(rows) = flat
+                        .reader
+                        .read_batch(max_rows, max_bytes)
+                        .map_err(component)?
+                    {
+                        flat.rows += rows.len() as u64;
+                        return Ok(Some(SourceBatch {
+                            rows,
+                            issues: Vec::new(),
+                            raw_values: Vec::new(),
+                        }));
+                    }
+                    let Some(offset) = flat.reader.resume_offset() else {
+                        return Ok(None);
+                    };
+                    reader.resume_after_flat_batch(SourcePosition {
+                        offset: if offset == 0 {
+                            reader.position().offset
+                        } else {
+                            offset
+                        },
+                        index: flat.rows,
+                    })?;
+                    *fast = None;
+                }
+                reader.read_batch(max_rows, max_bytes).map_err(component)
+            }
         }
     }
 }
@@ -355,7 +425,10 @@ impl Sink {
         format: OutputFormat,
         limit: usize,
     ) -> Result<Self, ExecutionError> {
-        let file = BufWriter::new(File::options().create_new(true).write(true).open(path)?);
+        let file = BufWriter::with_capacity(
+            TEXT_BUFFER_BYTES,
+            File::options().create_new(true).write(true).open(path)?,
+        );
         match format {
             OutputFormat::Csv(options, nested) => {
                 let columns = OutputFormat::csv_columns(fields, nested)?;
@@ -553,7 +626,7 @@ impl ExecutionPorts for Ports {
     fn source_id(&self) -> &'static str {
         match self.reader {
             Reader::Parquet(..) => "source.parquet",
-            Reader::Text(_, format) => format.source_id(),
+            Reader::Text(_, format, _) => format.source_id(),
         }
     }
 
@@ -878,6 +951,7 @@ impl FilePipeline {
             self.format.clone(),
             &self.diagnostics,
             maximum,
+            self.action,
         )?;
         if let Reader::Parquet(source, _) = &reader {
             let count = source.num_rows() as u64;
@@ -1121,6 +1195,7 @@ impl FilePlan {
                     self.format.clone(),
                     &self.diagnostics,
                     maximum,
+                    self.action,
                 )?;
                 self.check_source_version()?;
                 reader

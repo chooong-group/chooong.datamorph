@@ -482,6 +482,21 @@ impl<R: BufRead> TextSource<R> {
 
 type ParsedCell<'a> = (Option<Value<'a>>, Option<String>);
 
+impl<R: BufRead + std::io::Seek> TextSource<R> {
+    pub(crate) fn resume_after_flat_batch(
+        &mut self,
+        position: SourcePosition,
+    ) -> std::io::Result<()> {
+        match &mut self.input {
+            Input::Csv(reader, _) => reader.seek_to(position.offset)?,
+            Input::Ndjson(reader, _) => reader.seek_to(position.offset)?,
+        }
+        self.offset = position.offset;
+        self.index = position.index;
+        Ok(())
+    }
+}
+
 enum RawJson<'a> {
     Text(Cow<'a, str>),
     Decimal(&'a str),

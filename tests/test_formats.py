@@ -800,6 +800,7 @@ def test_source_rejects_are_counted_separately_from_duplicate_removal(tmp_path: 
     ],
 )
 @pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("reject", [False, True])
 def test_late_text_failure_keeps_both_targets(
     tmp_path: Path,
     source_format: str,
@@ -807,6 +808,7 @@ def test_late_text_failure_keeps_both_targets(
     message: str,
     code: SourceErrorCode,
     native: bool,
+    reject: bool,
 ) -> None:
     source, output, error = (tmp_path / name for name in ("input", "result", "errors.ndjson"))
     if source_format == "csv":
@@ -823,7 +825,7 @@ def test_late_text_failure_keeps_both_targets(
         },
         {"format": "csv", "path": output, "overwrite": True},
         cast=True,
-        error=error,
+        error=error if reject else None,
         max_record_bytes=48,
     )
     pipeline = Pipeline(config)

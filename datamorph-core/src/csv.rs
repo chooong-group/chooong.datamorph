@@ -312,6 +312,12 @@ impl<R: BufRead> CsvReader<R> {
     }
 }
 
+impl<R: BufRead + io::Seek> CsvReader<R> {
+    pub(crate) fn seek_to(&mut self, offset: u64) -> io::Result<()> {
+        self.input.seek(io::SeekFrom::Start(offset)).map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::BufReader;

@@ -602,21 +602,11 @@ class Pipeline:
         """Resolve the steps and validate the source and result schemas."""
         with file_errors(ErrorOperation.COMPILE):
             plan = self.build_plan()
-            if not self._uses_native_execution():
+            if not self._supports_native_plugins():
                 return plan
             native = self.compile_native()
             plan.check_source()
             return replace(plan, _native=native)
-
-    def _uses_native_execution(self) -> bool:
-        if not self._supports_native_plugins():
-            return False
-        if isinstance(self.config.source, ParquetSource):
-            return True
-        if self.config.error_handling.action is Action.REJECT_ROW:
-            return True
-        # Text abort pipelines with steps still use the faster Polars path.
-        return not self.config.steps and not isinstance(self.config.sink, ParquetSink)
 
     def compile_native(self) -> NativeExecutionPlan:
         """Compile a local file pipeline with native and registered Python plugins."""

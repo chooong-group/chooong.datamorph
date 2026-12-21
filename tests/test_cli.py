@@ -383,7 +383,7 @@ def test_cli_runs_only_an_explicitly_approved_external_distribution(
     assert explained.returncode == 0, explained.stderr
     plan = json.loads(explained.stdout)["plan"]
     assert f"increment: {plugin} -> quantity" in plan
-    assert ("Mode: native Rust" in plan) == native
+    assert "Mode: native Rust" in plan
     assert not (tmp_path / "result.ndjson").exists()
 
     approved = cli(tmp_path, *args, *pin)

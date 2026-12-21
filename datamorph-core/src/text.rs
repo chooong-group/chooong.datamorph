@@ -620,6 +620,15 @@ impl FlatTextReader {
         limit: usize,
         format: Format,
     ) -> Result<Self, FlatTextError> {
+        Self::from_file(File::open(path)?, schema, limit, format)
+    }
+
+    pub(crate) fn from_file(
+        file: File,
+        schema: TextSchema<ColumnType>,
+        limit: usize,
+        format: Format,
+    ) -> Result<Self, FlatTextError> {
         validate_record_limit(limit)?;
         let schema = schema.into_columns();
         let nested = schema.iter().any(|(_, kind)| kind.is_nested());
@@ -647,7 +656,7 @@ impl FlatTextReader {
         } else {
             HashMap::new()
         };
-        let file = BufReader::with_capacity(TEXT_BUFFER_BYTES, File::open(path)?);
+        let file = BufReader::with_capacity(TEXT_BUFFER_BYTES, file);
         let mut reader = Self {
             file,
             columns,
