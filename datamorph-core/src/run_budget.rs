@@ -112,6 +112,10 @@ pub struct RunBudget {
 }
 
 impl RunBudget {
+    pub(crate) fn limits_scratch(&self) -> bool {
+        self.limits.scratch_bytes.is_some()
+    }
+
     pub fn start(limits: RunLimits) -> Self {
         Self {
             limits,

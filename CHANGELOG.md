@@ -39,6 +39,8 @@
 
 ### Changed
 
+- Stream Rust-only abort pipelines that preserve rows without intermediate
+  Parquet files when no scratch limit is configured.
 - Serialize CSV and NDJSON results in Rust with the existing file formats and
   record limits. Decode more flat text records directly into Arrow batches,
   including fixed-point and nanosecond values.

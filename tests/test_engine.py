@@ -71,14 +71,18 @@ def config(
 
 
 @pytest.mark.parametrize("output", ["menge", "parsed"])
-def test_json_pipeline_preserves_order_values_and_names(tmp_path: Path, output: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_json_pipeline_preserves_order_values_and_names(
+    tmp_path: Path, output: str, native: bool
+) -> None:
     source, sink = tmp_path / "input[1].parquet", tmp_path / "output.parquet"
     original = pl.DataFrame(
         {"^id$": [3, 1, 2], "menge": [" 42 ", " -7 ", None], "__datamorph_issue_0": [8, 9, 0]}
     )
     original.write_parquet(source)
     raw = config(source, sink, output=output).model_dump_json()
-    plan = Pipeline(PipelineConfig.model_validate_json(raw)).compile()
+    pipeline = Pipeline(PipelineConfig.model_validate_json(raw))
+    plan = pipeline.compile_native() if native else pipeline.compile()
     explanation = plan.explain()
     assert all(text in explanation for text in ("scan", "trim", "parse", "streaming", "sink"))
     assert "abort on issue" in explanation
@@ -93,7 +97,8 @@ def test_json_pipeline_preserves_order_values_and_names(tmp_path: Path, output: 
     actual = pl.read_parquet(sink)
     assert actual.schema == expected.schema
     assert actual.equals(expected)
-    assert report == ExecutionReport(3, 3, 0, 0, {}, sink, None)
+    assert report.output_file.samefile(sink)
+    assert report == ExecutionReport(3, 3, 0, 0, {}, report.output_file, None)
     assert set(tmp_path.iterdir()) == {source, sink}
 
 
@@ -116,8 +121,7 @@ def test_native_python_plan_is_reusable_and_keeps_its_source_snapshot(tmp_path: 
     assert plan.output_schema == pipeline.compile().output_schema == pl.Schema({"menge": pl.Int64})
     explanation = plan.explain()
     assert "Mode: native Rust, streaming bounded batches" in explanation
-    assert "After step 'trim', write Parquet checkpoint native-step-0.parquet" in explanation
-    assert "Read native-step-0.parquet for the next step" in explanation
+    assert "checkpoint" not in explanation.replace(str(tmp_path), "")
     sink_line = next(line for line in explanation.splitlines() if line.startswith("Parquet sink: "))
     described_sink = Path(
         sink_line.removeprefix("Parquet sink: ").removesuffix(" (overwrite=true)")
@@ -558,3 +562,36 @@ def test_nullable_external_issue_mask(tmp_path: Path, also_true: bool, resolve_n
             plan.run()
         assert sink.read_bytes() == before
     assert set(tmp_path.iterdir()) == {source, sink}
+
+
+@pytest.mark.parametrize(("missing_row", "first_step"), [(1, "required"), (2, "parse")])
+def test_abort_checks_row_order_before_step_order(
+    tmp_path: Path, missing_row: int, first_step: str
+) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.ndjson"
+    pl.DataFrame(
+        {
+            "menge": ["7", "invalid", "9"],
+            "other": [None if row == missing_row else row for row in range(3)],
+        }
+    ).write_parquet(source)
+    sink.write_bytes(b"existing output")
+    original = config(source, sink, overwrite=True)
+    settings = original.model_dump()
+    settings["sink"] = {"format": "ndjson", "path": sink, "overwrite": True}
+    settings["steps"] = (
+        Step(
+            id="required",
+            plugin="core.validate.required",
+            inputs={"value": "other"},
+            output="other",
+        ),
+        *original.steps,
+    )
+    pipeline = Pipeline(PipelineConfig.model_validate(settings))
+    for plan in (pipeline.compile(), pipeline.compile_native()):
+        with pytest.raises(PipelineAbort) as error:
+            plan.run()
+        assert error.value.step_id == first_step
+        assert sink.read_bytes() == b"existing output"
+        assert set(tmp_path.iterdir()) == {source, sink}

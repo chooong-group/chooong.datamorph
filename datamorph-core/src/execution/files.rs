@@ -1003,12 +1003,17 @@ impl FilePlan {
             OutputFormat::Ndjson => "NDJSON",
         };
         lines.push("Planned logical I/O:".to_owned());
-        for (position, step) in self.execution.checkpoint_steps() {
-            let checkpoint = super::stage_checkpoint_name(position);
-            lines.push(format!(
-                "  After step '{step}', write Parquet checkpoint {checkpoint}"
-            ));
-            lines.push(format!("  Read {checkpoint} for the next step"));
+        if !self
+            .execution
+            .streams_abort(self.action, self.limits.scratch_bytes.is_some())
+        {
+            for (position, step) in self.execution.checkpoint_steps() {
+                let checkpoint = super::stage_checkpoint_name(position);
+                lines.push(format!(
+                    "  After step '{step}', write Parquet checkpoint {checkpoint}"
+                ));
+                lines.push(format!("  Read {checkpoint} for the next step"));
+            }
         }
         lines.push(format!(
             "{} sink: {} (overwrite={})",

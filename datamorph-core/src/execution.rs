@@ -310,6 +310,15 @@ fn plugin_error(
 }
 
 impl ExecutionPlan {
+    pub(crate) fn streams_abort(&self, action: ErrorAction, limits_scratch: bool) -> bool {
+        action == ErrorAction::Abort
+            && !limits_scratch
+            && self.steps.iter().all(|step| {
+                matches!(&step.plugin, PlanPlugin::Native(plugin)
+                    if !plugin.requires_complete_table() && !plugin.removes_rows())
+            })
+    }
+
     fn writes_checkpoint(&self, position: usize) -> bool {
         position + 1 < self.steps.len()
     }
@@ -446,8 +455,18 @@ impl ExecutionPlan {
             ..
         } = options;
         let mut report = Report::default();
-        if self.steps.is_empty() {
-            while let Some((batch, _)) = self.read_source(ports, &options, &mut report)? {
+        if self.steps.is_empty() || self.streams_abort(options.action, budget.limits_scratch()) {
+            while let Some((mut batch, index)) = self.read_source(ports, &options, &mut report)? {
+                let mut first_issue = None;
+                for step in &self.steps {
+                    budget.deadline().map_err(component)?;
+                    let (output, issues) = step.evaluate(&batch)?;
+                    step.first_abort(&batch, &index, &options, &issues, &mut first_issue)?;
+                    batch = output;
+                }
+                if let Some(issue) = first_issue {
+                    return Err(issue.error);
+                }
                 ports.result(&batch)?;
             }
         } else {
@@ -663,7 +682,84 @@ pub trait ExecutionPorts {
 
 type Indexed = (StructArray, PrimitiveArray<u64>);
 
+struct AbortIssue {
+    // On the same row, a null mask takes priority over a matched rule.
+    order: (usize, bool),
+    error: ExecutionError,
+}
+
 impl CompiledStep {
+    fn evaluate(
+        &self,
+        batch: &StructArray,
+    ) -> Result<(StructArray, Vec<NativeIssue>), ExecutionError> {
+        let (output, issues) = self
+            .plugin
+            .apply_step(batch, self.output.as_deref())
+            .map_err(|error| plugin_error(&self.id, &self.plugin_id, self.index, error))?;
+        if batch.len() != output.len() || output.fields() != self.output_schema.fields() {
+            return Err(ExecutionError::Configuration(
+                "native step changed its declared shape",
+            ));
+        }
+        Ok((output, issues))
+    }
+
+    fn first_abort(
+        &self,
+        batch: &StructArray,
+        index: &PrimitiveArray<u64>,
+        options: &ExecuteOptions<'_>,
+        issues: &[NativeIssue],
+        first: &mut Option<AbortIssue>,
+    ) -> Result<(), ExecutionError> {
+        for issue in issues {
+            let mask = &issue.mask;
+            if mask.len() != batch.len() {
+                return Err(ExecutionError::Configuration(
+                    "native step returned an issue mask with an invalid length",
+                ));
+            }
+            if mask.null_count() == 0 && mask.values().set_bits() == 0 {
+                continue;
+            }
+            let Some((row, matched)) = mask
+                .iter()
+                .enumerate()
+                .find(|(_, value)| *value != Some(false))
+            else {
+                continue;
+            };
+            let order = (row, matched.is_some());
+            if first
+                .as_ref()
+                .is_none_or(|candidate| order < candidate.order)
+            {
+                let error = if matched.is_some() {
+                    ExecutionError::Aborted(Box::new(self.event(
+                        batch,
+                        issue,
+                        row,
+                        index.value(row),
+                        options,
+                    )?))
+                } else {
+                    self.null_issue(issue)
+                };
+                *first = Some(AbortIssue { order, error });
+            }
+        }
+        Ok(())
+    }
+
+    fn null_issue(&self, issue: &NativeIssue) -> ExecutionError {
+        ExecutionError::NullIssue {
+            step: self.id.clone(),
+            plugin: self.plugin_id.clone(),
+            code: issue.code.to_string(),
+        }
+    }
+
     fn execute(
         &self,
         batch: StructArray,
@@ -682,25 +778,13 @@ impl CompiledStep {
             report.duplicate_rows_removed += count as u64;
             return detach_index(output);
         }
-        let (output, issues) = self
-            .plugin
-            .apply_step(&batch, self.output.as_deref())
-            .map_err(|error| plugin_error(&self.id, &self.plugin_id, self.index, error))?;
-        if batch.len() != output.len() || output.fields() != self.output_schema.fields() {
-            return Err(ExecutionError::Configuration(
-                "native step changed its declared shape",
-            ));
-        }
+        let (output, issues) = self.evaluate(&batch)?;
         if issues.is_empty() {
             return Ok((output, index));
         }
         for issue in &issues {
             if issue.mask.len() != batch.len() || issue.mask.null_count() != 0 {
-                return Err(ExecutionError::NullIssue {
-                    step: self.id.clone(),
-                    plugin: self.plugin_id.clone(),
-                    code: issue.code.to_string(),
-                });
+                return Err(self.null_issue(issue));
             }
         }
         let mut valid = BitmapBuilder::new();
