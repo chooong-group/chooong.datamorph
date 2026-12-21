@@ -82,6 +82,7 @@ pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
                 message: Cow::Borrowed(message),
                 field: None,
                 raw_value_field: None,
+                raw_values: None,
             })
             .into();
             Ok(NativeResult {

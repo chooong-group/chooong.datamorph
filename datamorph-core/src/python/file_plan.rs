@@ -31,32 +31,37 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
     {
         return error.clone_ref(py);
     }
-    let rule_message = match &error {
+    let detail_message = match &error {
         ExecutionError::Aborted(event) => Some(event.message.clone()),
+        ExecutionError::NullIssue { .. } => Some(error.to_string()),
         _ => None,
     };
+    let include_detail = matches!(&error, ExecutionError::NullIssue { .. });
     let failure = Failure::execution(error, phase, exit);
     match serde_json::to_string(&failure) {
         Ok(detail) => {
-            let rule_message = rule_message.filter(|_| failure.exit == Exit::Rejected);
-            _NativePlanError::new_err((detail, rule_message))
+            let detail_message =
+                detail_message.filter(|_| include_detail || failure.exit == Exit::Rejected);
+            _NativePlanError::new_err((detail, detail_message, failure.exit == Exit::Rejected))
         }
         Err(_) => PyRuntimeError::new_err("could not encode the native pipeline error"),
     }
 }
 
 #[derive(FromPyObject)]
-struct BatchIssue {
+struct HostIssue {
     code: String,
     message: String,
     field: Option<String>,
+    raw: bool,
+    raw_from_field: bool,
 }
 
 fn host_error(error: PyErr) -> NativePluginError {
     NativePluginError::Host(Box::new(error))
 }
 
-fn bind_batch(
+fn bind_host(
     py: Python<'_>,
     binder: &Py<PyAny>,
     schema: &StructArray,
@@ -64,7 +69,7 @@ fn bind_batch(
     let adapter = binder
         .call1(py, (TextBatch(schema.clone()),))
         .map_err(host_error)?;
-    let issues: Vec<BatchIssue> = adapter
+    let issues: Vec<HostIssue> = adapter
         .bind(py)
         .getattr("issues")
         .and_then(|items| items.extract())
@@ -96,9 +101,11 @@ fn bind_batch(
                 .values()
                 .split_first()
                 .ok_or(NativePluginError::ChangedSchema)?;
-            if masks.len() != issues.len() {
+            if masks.len() != issues.len() + issues.iter().filter(|issue| issue.raw).count() {
                 return Err(NativePluginError::UnexpectedIssues);
             }
+            let (masks, raw) = masks.split_at(issues.len());
+            let mut raw = raw.iter();
             let issues = issues
                 .iter()
                 .zip(masks)
@@ -112,7 +119,12 @@ fn bind_batch(
                         code: issue.code.clone().into(),
                         message: issue.message.clone().into(),
                         field: issue.field.clone(),
-                        raw_value_field: issue.field.clone(),
+                        raw_value_field: if issue.raw || issue.raw_from_field {
+                            issue.field.clone()
+                        } else {
+                            None
+                        },
+                        raw_values: if issue.raw { raw.next().cloned() } else { None },
                     })
                 })
                 .collect::<Result<_, _>>()?;
@@ -134,13 +146,13 @@ struct PyNativeFilePlan(FilePlan);
 #[pymethods]
 impl PyNativeFilePlan {
     #[new]
-    #[pyo3(signature = (config, base, diagnostic_key, batch_steps))]
+    #[pyo3(signature = (config, base, diagnostic_key, host_steps))]
     fn new(
         py: Python<'_>,
         config: &[u8],
         base: PathBuf,
         diagnostic_key: Option<&[u8]>,
-        batch_steps: BTreeMap<usize, Py<PyAny>>,
+        host_steps: BTreeMap<usize, Py<PyAny>>,
     ) -> PyResult<Self> {
         let pipeline = FilePipeline::from_json(config, &base, diagnostic_key)
             .map_err(|error| plan_error(py, error, Operation::Configure, Exit::Configuration))?;
@@ -148,9 +160,9 @@ impl PyNativeFilePlan {
             .detach(|| {
                 let plugins = NativePlugins::default();
                 pipeline.compile_with(&plugins, |index, schema| {
-                    batch_steps
+                    host_steps
                         .get(&index)
-                        .map(|binder| Python::attach(|py| bind_batch(py, binder, schema)))
+                        .map(|binder| Python::attach(|py| bind_host(py, binder, schema)))
                         .transpose()
                 })
             })

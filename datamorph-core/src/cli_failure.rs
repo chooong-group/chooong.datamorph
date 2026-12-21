@@ -228,9 +228,10 @@ impl Failure {
                 }
                 failure
             }
-            ExecutionError::NullIssue { step, .. } => {
+            ExecutionError::NullIssue { step, plugin, .. } => {
                 let mut failure = Self::new(exit, "PLUGIN_EXECUTION_ERROR", Some(phase));
                 failure.step_id = Some(step);
+                failure.plugin_id = Some(plugin);
                 failure
             }
             ExecutionError::Io(error) => Self::io(&error, exit, Some(phase), None),

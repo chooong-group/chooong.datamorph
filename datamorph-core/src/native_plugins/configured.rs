@@ -350,6 +350,7 @@ pub(super) fn register_configured(registry: &mut PluginRegistry<&'static str, Pl
                     message: Cow::Borrowed(message),
                     field: None,
                     raw_value_field: None,
+                    raw_values: None,
                 };
                 Ok(NativeResult {
                     value: Box::new(out.values),

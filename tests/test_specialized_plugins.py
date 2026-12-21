@@ -280,7 +280,10 @@ def test_edifact_struct_escapes_una_and_batch_invariance(
     assert outputs[0].dtype == expected
 
 
-def test_edifact_pipeline_transforms_then_extracts_validated_orders(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_edifact_pipeline_transforms_then_extracts_validated_orders(
+    tmp_path: Path, native: bool
+) -> None:
     from chooong.datamorph_specialized.edifact_directory import load_d96a
 
     if (path := environ.get("DATAMORPH_EDIFACT_TEST_D96A")) is None:
@@ -316,9 +319,9 @@ def test_edifact_pipeline_transforms_then_extracts_validated_orders(tmp_path: Pa
             params={"field": selector},
         ),
     ]
-    report = (
-        Pipeline(make_config(tmp_path, steps, batch=True, batch_size=1), registry).compile().run()
-    )
+    pipeline = Pipeline(make_config(tmp_path, steps, batch=True, batch_size=1), registry)
+    plan = pipeline.compile_native() if native else pipeline.compile()
+    report = plan.run()
     result = pl.read_parquet(report.output_file)
     assert result.select("mapped", "items").rows() == [
         (wire.replace("GASKET-EPDM", "SEAL?+EPDM"), ["SEAL+EPDM"]),

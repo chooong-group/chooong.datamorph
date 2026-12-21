@@ -38,7 +38,11 @@ from chooong.datamorph.adapters.generation import (
     write_artifact,
     write_manifest,
 )
-from chooong.datamorph.adapters.native_plan import NativeBatchStep, NativeExecutionPlan
+from chooong.datamorph.adapters.native_plan import (
+    NativeBatchStep,
+    NativeExecutionPlan,
+    NativeExpressionStep,
+)
 from chooong.datamorph.adapters.parquet import (
     ROW_GROUP_SIZE,
     parquet_projection,
@@ -89,6 +93,7 @@ from chooong.datamorph.core.planning import (
     reserve_names,
 )
 from chooong.datamorph.core.plugin_api import (
+    ExpressionPluginBase,
     PluginBackend,
     PythonBatchPlugin,
     ResolvedExpression,
@@ -585,23 +590,36 @@ class Pipeline:
             return self.build_plan()
 
     def compile_native(self) -> NativeExecutionPlan:
-        """Compile a local file pipeline with native and explicitly enabled batch plugins."""
+        """Compile a local file pipeline with native and registered Python plugins."""
         execution = self.config.execution
-        batch_steps: dict[int, NativeBatchStep] = {}
+        settings = self.config.error_handling
+        diagnostics = DiagnosticPolicy(
+            settings.action is Action.REJECT_ROW
+            and settings.sink is not None
+            and settings.include_raw_value,
+            settings.raw_value_rules if settings.action is Action.REJECT_ROW else (),
+            self.diagnostic_key,
+        )
+        host_steps: dict[int, NativeBatchStep | NativeExpressionStep] = {}
         for index, step in enumerate(self.config.steps):
             with step_error_location(index, step.id, step.plugin):
                 plugin = self.registry.registered_plugins.get(step.plugin)
                 if self._uses_bundled_plugin(step.plugin):
                     continue
-                if isinstance(plugin, PythonBatchPlugin):
+                if isinstance(plugin, (ExpressionPluginBase, PythonBatchPlugin)) and (
+                    step.plugin not in _default_registry().registered_plugins
+                ):
                     resolved = self.resolve_plugin(step)
                     if isinstance(resolved, ResolvedPythonBatch):
-                        batch_steps[index] = NativeBatchStep(
+                        host_steps[index] = NativeBatchStep(
                             index, resolved, execution.python_batch_size, execution.budgets
                         )
                         continue
+                    if isinstance(resolved, ResolvedExpression):
+                        host_steps[index] = NativeExpressionStep(index, resolved, diagnostics)
+                        continue
                 raise StepValidationError(
-                    "the native plan requires a bundled plugin or a Python batch plugin",
+                    "the native plan requires a bundled plugin or a registered Python expression",
                     context=ErrorContext(
                         ErrorOperation.COMPILE,
                         step_id=step.id,
@@ -618,7 +636,7 @@ class Pipeline:
             self.diagnostic_key,
             self.scope(),
             manifest,
-            batch_steps,
+            host_steps,
         )
 
     def _uses_bundled_plugin(self, plugin_id: str) -> bool:
@@ -630,7 +648,13 @@ class Pipeline:
     def _supports_native_plugins(self) -> bool:
         return all(
             self._uses_bundled_plugin(step.plugin)
-            or isinstance(self.registry.registered_plugins.get(step.plugin), PythonBatchPlugin)
+            or (
+                step.plugin not in _default_registry().registered_plugins
+                and isinstance(
+                    self.registry.registered_plugins.get(step.plugin),
+                    (ExpressionPluginBase, PythonBatchPlugin),
+                )
+            )
             for step in self.config.steps
         )
 

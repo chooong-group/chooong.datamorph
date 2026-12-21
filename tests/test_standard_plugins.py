@@ -275,18 +275,20 @@ def test_privacy_transformations(tmp_path: Path) -> None:
         key, b"chooong.datamorph/privacy.pseudonymize/v1\0orders\0" + "A\n📞Z".encode(), "sha256"
     ).hexdigest()
     results = []
-    for size in (1, 64):
+    for size, native in ((1, False), (64, False), (1, True)):
         config = make_config(
             tmp_path, [mask, anonymize, other, pseudonym], batch=True, batch_size=size
         )
-        result = pl.read_parquet(Pipeline(config, registry).compile().run().output_file)
+        pipeline = Pipeline(config, registry)
+        plan = pipeline.compile_native() if native else pipeline.compile()
+        result = pl.read_parquet(plan.run().output_file)
         assert result["masked"].to_list() == ["**📞Z", "**", None, "**📞Z", ""]
         assert result["suppressed"].to_list() == [None] * 5
         assert result["value"][0] == result["value"][3] == expected
         assert result["value"][0] != result["other"][0]
         assert result["value"][2] is None
         results.append(result)
-    assert results[0].equals(results[1])
+    assert all(results[0].equals(result) for result in results[1:])
 
 
 def test_iban_pipeline_checks_snapshot_and_redacts_values(

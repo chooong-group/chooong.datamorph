@@ -43,9 +43,9 @@ On Windows, use the path to `python.exe`. Invoke `datamorph-native` with both
 `--allow-plugin ID` and `--trust-distribution NAME==VERSION`. These options work
 with `run`, `validate`, `explain`, `plugins list` and `plugins inspect`.
 The installed Python package checks entry-point IDs, exact distribution
-versions and `execution.allow_python_batch`. A pipeline using only bundled
-plugins and approved Python batch plugins runs through the Rust file plan.
-Other supported Python plugin types use the Python compatibility path.
+versions and `execution.allow_python_batch` for batch plugins. Pipelines
+using bundled plugins and approved row-preserving, streamable Python
+expressions or batch plugins run through the Rust file plan.
 Commands without `--allow-plugin` start no Python process.
 
 `datamorph-native schema` exports the v1 configuration JSON Schema.

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from chooong.datamorph.adapters.filesystem import PathScope
 from chooong.datamorph.adapters.generation import PublicationDurabilityError
 from chooong.datamorph.core.batch import BatchAdapter
+from chooong.datamorph.core.diagnostics import DiagnosticPolicy
 from chooong.datamorph.core.errors import (
     ConfigPath,
     ConfigurationError,
@@ -36,8 +37,10 @@ from chooong.datamorph.core.errors import (
     SourceLimitError,
     SourceRecordError,
 )
+from chooong.datamorph.core.planning import reserve_names
 from chooong.datamorph.core.plugin_api import (
     PluginExecutionError,
+    ResolvedExpression,
     ResolvedPythonBatch,
     StepValidationError,
     step_error_location,
@@ -86,6 +89,8 @@ class _NativeIssue:
     code: str
     message: str
     field: str | None
+    raw: bool = False
+    raw_from_field: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,26 +132,100 @@ class NativeBatchStep:
                 issue.code,
                 issue.message,
                 step.inputs[issue.input_role] if issue.input_role is not None else None,
+                raw_from_field=True,
             )
             for issue in step.issues
         )
         return _BoundNativeBatch(adapter, inputs, issues)
 
 
+@dataclass(frozen=True, slots=True)
+class _BoundNativeExpression:
+    step: ResolvedExpression
+    masks: tuple[pl.Expr, ...]
+    expressions: tuple[pl.Expr, ...]
+    output: pl.Schema
+    issues: tuple[_NativeIssue, ...]
+
+    def __call__(self, batch: TextBatch) -> object:
+        frame = pl.DataFrame(batch)
+        if frame.is_empty():
+            return pl.DataFrame(schema=self.output).__arrow_c_stream__()
+        try:
+            result = (
+                frame.with_columns(self.masks)
+                .with_columns(self.expressions)
+                .select(self.output.names())
+            )
+        except PolarsError as exc:
+            step = self.step
+            raise PluginExecutionError(
+                f"step {step.id!r}, plugin {step.plugin!r}: expression evaluation failed",
+                context=ErrorContext(ErrorOperation.RUN, step_id=step.id, plugin_id=step.plugin),
+            ) from exc
+        return result.rechunk().__arrow_c_stream__()
+
+
+@dataclass(frozen=True, slots=True)
+class NativeExpressionStep:
+    index: int
+    step: ResolvedExpression
+    diagnostics: DiagnosticPolicy
+
+    def __call__(self, empty: TextBatch) -> _BoundNativeExpression:
+        step = self.step
+        frame = pl.DataFrame(empty)
+        schema = frame.schema
+        names = reserve_names(schema, (step,))
+        with step_error_location(self.index, step.id, step.plugin):
+            result = step.build(schema)
+            value = result.value.alias(next(names))
+            masks = tuple(rule.invalid.alias(next(names)) for rule in result.issues)
+            raw: list[pl.Expr] = []
+            issues: list[_NativeIssue] = []
+            for rule, mask in zip(result.issues, masks, strict=True):
+                include = (
+                    rule.raw_value is not None and self.diagnostics.value(rule.field) is not None
+                )
+                if include and rule.raw_value is not None:
+                    raw.append(
+                        pl.when(pl.col(mask.meta.output_name()))
+                        .then(rule.raw_value)
+                        .cast(pl.String)
+                        .alias(next(names))
+                    )
+                issues.append(_NativeIssue(rule.code, rule.message, rule.field, include))
+            outputs = (value, *masks, *raw)
+            try:
+                output = (
+                    frame.lazy()
+                    .with_columns(masks)
+                    .with_columns(value, *raw)
+                    .select([expr.meta.output_name() for expr in outputs])
+                    .collect_schema()
+                )
+            except PolarsError as exc:
+                raise StepValidationError("invalid expression schema") from exc
+            if any(output[mask.meta.output_name()] != pl.Boolean for mask in masks):
+                raise StepValidationError("issue masks must have Boolean dtype")
+        return _BoundNativeExpression(step, masks, (value, *raw), output, tuple(issues))
+
+
 def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
     from chooong.datamorph.pipeline import PartialPublicationError, PipelineAbort
 
-    payload, rule_message = exc.args
+    payload, detail_message, rejected = exc.args
     if not isinstance(payload, str):
         return ExecutionError("invalid native pipeline response")
     detail = _Failure.model_validate_json(payload)
     if (
-        isinstance(rule_message, str)
+        rejected is True
+        and isinstance(detail_message, str)
         and detail.step_id is not None
         and detail.plugin_id is not None
     ):
         failure: DataMorphError = PipelineAbort(
-            detail.code, detail.step_id, detail.plugin_id, detail.field, rule_message
+            detail.code, detail.step_id, detail.plugin_id, detail.field, detail_message
         )
     elif detail.code == PartialPublicationError.code and (
         detail.published_output is not None and detail.path is not None
@@ -166,7 +245,8 @@ def _failure(exc: _NativePlanError, manifest: Path | None) -> DataMorphError:
     elif detail.code == ResourceLimitError.code and detail.operation is ErrorOperation.WRITE_OUTPUT:
         failure = OutputLimitError(detail.message, detail.record_index)
     else:
-        failure = _ERROR_TYPES.get(detail.code, ExecutionError)(detail.message)
+        message = detail_message if isinstance(detail_message, str) else detail.message
+        failure = _ERROR_TYPES.get(detail.code, ExecutionError)(message)
     failure.record_index = detail.record_index
     failure.field = detail.field
     if detail.operation is not None:
@@ -192,10 +272,10 @@ class NativeExecutionPlan:
         diagnostic_key: bytes | None,
         scope: PathScope | None,
         manifest: Path | None,
-        batch_steps: Mapping[int, NativeBatchStep],
+        host_steps: Mapping[int, NativeBatchStep | NativeExpressionStep],
     ) -> NativeExecutionPlan:
         try:
-            plan = _NativeFilePlan(config, base, diagnostic_key, dict(batch_steps))
+            plan = _NativeFilePlan(config, base, diagnostic_key, dict(host_steps))
         except _NativePlanError as exc:
             raise _failure(exc, manifest) from None
         return cls(plan, scope, manifest)

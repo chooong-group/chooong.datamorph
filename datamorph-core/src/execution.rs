@@ -102,6 +102,7 @@ pub enum ExecutionError {
     Aborted(Box<DiagnosticEvent>),
     NullIssue {
         step: String,
+        plugin: String,
         code: String,
     },
     Plugin {
@@ -139,9 +140,9 @@ impl fmt::Display for ExecutionError {
             | Self::SourceChanged(message) => formatter.write_str(message),
             Self::InvalidConfig(_) => formatter.write_str("invalid pipeline configuration"),
             Self::Aborted(event) => write!(formatter, "{}: {}", event.code, event.message),
-            Self::NullIssue { step, code } => write!(
+            Self::NullIssue { step, plugin, code } => write!(
                 formatter,
-                "step {step:?}: issue {code:?} produced a null mask value"
+                "step {step:?}, plugin {plugin:?}: issue {code:?} produced a null mask value"
             ),
             Self::Plugin { step, cause, .. } => write!(formatter, "step {step:?}: {cause}"),
             Self::Publication { cause, .. } => fmt::Display::fmt(cause, formatter),
@@ -608,6 +609,7 @@ impl CompiledStep {
             if issue.mask.len() != batch.len() || issue.mask.null_count() != 0 {
                 return Err(ExecutionError::NullIssue {
                     step: self.id.clone(),
+                    plugin: self.plugin_id.clone(),
                     code: issue.code.to_string(),
                 });
             }
@@ -641,28 +643,35 @@ impl CompiledStep {
         record_index: u64,
         options: &ExecuteOptions<'_>,
     ) -> Result<DiagnosticEvent, ExecutionError> {
-        let raw_value = if let Some(field) = &issue.raw_value_field
+        let field = issue.raw_value_field.as_deref();
+        let raw_requested = match field.and_then(|field| options.diagnostics.fields.get(field)) {
+            Some(rule) => rule.is_some(),
+            None => options.diagnostics.include_raw_value,
+        };
+        let raw_value = if (field.is_some() || issue.raw_values.is_some())
             && options.action == ErrorAction::RejectRow
-            && (options
-                .diagnostics
-                .fields
-                .get(field)
-                .is_some_and(Option::is_some)
-                || options.diagnostics.include_raw_value
-                    && !options.diagnostics.fields.contains_key(field))
+            && raw_requested
         {
-            let source = batch
-                .fields()
-                .iter()
-                .position(|f| f.name.as_str() == field)
-                .ok_or(ExecutionError::Configuration(
-                    "diagnostic input field is absent",
-                ))?;
-            let source = &batch.values()[source];
+            let source = match &issue.raw_values {
+                Some(values) => values,
+                None => {
+                    let index = batch
+                        .fields()
+                        .iter()
+                        .position(|f| Some(f.name.as_str()) == field)
+                        .ok_or(ExecutionError::Configuration(
+                            "diagnostic input field is absent",
+                        ))?;
+                    &batch.values()[index]
+                }
+            };
             if source.is_valid(row) {
                 let value = crate::text::output::diagnostic_scalar(source.as_ref(), row)
                     .map_err(component)?;
-                value.and_then(|value| options.diagnostics.render(field, &value))
+                value.and_then(|value| match field {
+                    Some(field) => options.diagnostics.render(field, &value),
+                    None => Some(DiagnosticValue::Include.render(&value)),
+                })
             } else {
                 None
             }

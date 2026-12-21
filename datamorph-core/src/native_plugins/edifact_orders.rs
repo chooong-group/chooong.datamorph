@@ -546,6 +546,7 @@ fn apply(inputs: &[Input<'_>], params: &Params) -> Result<NativeResult, NativePl
                 message: Cow::Borrowed(message),
                 field: None,
                 raw_value_field: None,
+                raw_values: None,
             }
         })
         .collect();

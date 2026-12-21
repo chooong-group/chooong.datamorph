@@ -112,6 +112,7 @@ impl Masks {
                     message: Cow::Borrowed(message),
                     field: None,
                     raw_value_field: None,
+                    raw_values: None,
                 }
             })
             .collect()

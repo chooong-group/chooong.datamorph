@@ -59,7 +59,7 @@ generation and `datamorph-native cleanup DIRECTORY` to remove expired scratch wo
 [CLI guide](docs/cli.md#host-options). This runner is built from the checkout.
 The wheel provides the Python API and the `datamorph` CLI.
 In Python, `Pipeline(config).compile_native()` selects the same Rust file
-executor for bundled plugins and explicitly enabled Python batch plugins.
+executor for bundled plugins and registered Python expressions and batch plugins.
 See the [Python API](docs/python-api.md#native-file-execution).
 For explicitly approved Python plugins, set `DATAMORPH_PYTHON` to an interpreter
 with the wheel and plugin installed. See the [CLI guide](docs/cli.md#native-cli)

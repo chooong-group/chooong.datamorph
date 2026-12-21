@@ -336,6 +336,7 @@ fn lookup(inputs: &[Input<'_>], histories: &Histories) -> Result<NativeResult, N
         message: Cow::Borrowed(message),
         field: None,
         raw_value_field: None,
+        raw_values: None,
     };
     Ok(NativeResult {
         value: Box::new(StructArray::new(

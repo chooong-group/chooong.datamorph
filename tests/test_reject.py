@@ -267,12 +267,17 @@ def test_reject_parallel_and_repeated_codes(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("sink", ["ndjson", "parquet"])
-def test_reject_opt_in_read_before_overwrite_and_cap_raw(tmp_path: Path, sink: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_reject_opt_in_read_before_overwrite_and_cap_raw(
+    tmp_path: Path, sink: str, native: bool
+) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "output.parquet"
     error = tmp_path / f"errors.{sink}"
     raw = "first" + "🧪" * 512
     input(source, [0, 1, 2, 3, 4], raw=raw)
-    build_pipeline(source, output, error, raw=True).compile().run()
+    pipeline = build_pipeline(source, output, error, raw=True)
+    plan = pipeline.compile_native() if native else pipeline.compile()
+    assert plan.run().output_rows == 3
     actual = read_events(error).sort("record_index", "code")
     assert actual["raw_value"].to_list() == [raw[:256], None, None]
     assert actual["field"].to_list() == ["value", None, "value"]
@@ -280,13 +285,17 @@ def test_reject_opt_in_read_before_overwrite_and_cap_raw(tmp_path: Path, sink: s
     assert actual["plugin"].to_list() == ["test.first", "test.first", "test.second"]
 
 
-def test_counts_only_does_not_evaluate_opted_in_raw_expression(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_counts_only_does_not_evaluate_opted_in_raw_expression(
+    tmp_path: Path, native: bool
+) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "output.parquet"
     input(source, [0, 1, 2, 3, 4])
-    counts = (
-        build_pipeline(source, output, raw=True, params=Params(broken_raw=True)).compile().run()
-    )
-    assert counts == ExecutionReport(5, 3, 2, 3, {"X": 2, "Y": 1}, output, None)
+    pipeline = build_pipeline(source, output, raw=True, params=Params(broken_raw=True))
+    plan = pipeline.compile_native() if native else pipeline.compile()
+    counts = plan.run()
+    assert counts.output_file.samefile(output)
+    assert counts == ExecutionReport(5, 3, 2, 3, {"X": 2, "Y": 1}, counts.output_file, None)
 
 
 @pytest.mark.parametrize("sink", ["ndjson", "parquet"])
@@ -301,18 +310,24 @@ def test_empty_diagnostics_when_no_rules_are_configured(tmp_path: Path, sink: st
     assert read_events(error).is_empty()
 
 
-def test_mask_null_wins_over_true_and_leaves_existing_targets(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_mask_null_wins_over_true_and_leaves_existing_targets(tmp_path: Path, native: bool) -> None:
     source, output, error = (
         tmp_path / name for name in ("in.parquet", "out.parquet", "err.ndjson")
     )
     input(source, [0, 1])
     output.write_bytes(b"existing output")
     error.write_bytes(b"existing error")
-    plan = build_pipeline(
-        source, output, error, params=Params(null_mask=True), overwrite=True
-    ).compile()
-    with pytest.raises(PluginExecutionError, match=r"'A'.*'test.first'.*'Y'.*null mask"):
+    pipeline = build_pipeline(source, output, error, params=Params(null_mask=True), overwrite=True)
+    plan = pipeline.compile_native() if native else pipeline.compile()
+    with pytest.raises(PluginExecutionError) as failure:
         plan.run()
+    context = failure.value.context
+    assert context is not None
+    assert (context.step_id, context.plugin_id) == ("A", "test.first")
+    assert str(failure.value).replace('"', "'") == (
+        "step 'A', plugin 'test.first': issue 'Y' produced a null mask value"
+    )
     assert output.read_bytes() == b"existing output"
     assert error.read_bytes() == b"existing error"
     assert set(tmp_path.iterdir()) == {source, output, error}

@@ -114,6 +114,7 @@ pub struct NativeIssue {
     pub field: Option<String>,
     /// The original input column, when the plugin allows raw-value diagnostics.
     pub raw_value_field: Option<String>,
+    pub raw_values: Option<Box<dyn Array>>,
 }
 
 impl NativeIssue {
@@ -167,6 +168,7 @@ impl Input<'_> {
             message: Cow::Borrowed(message),
             field: Some(self.field.name.to_string()),
             raw_value_field: None,
+            raw_values: None,
         }
     }
 }

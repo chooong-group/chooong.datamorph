@@ -24,6 +24,8 @@
   `Pipeline.compile_native()` and `datamorph-native`. The bridge checks row
   order, output types and masks before Rust processes diagnostics or
   publishes results.
+- Run registered Python expression plugins in the Rust file plan, including
+  their issue masks and configured raw-value diagnostics.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL
