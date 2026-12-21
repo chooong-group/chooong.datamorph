@@ -118,7 +118,12 @@ def test_native_python_plan_is_reusable_and_keeps_its_source_snapshot(tmp_path: 
     assert "Mode: native Rust, streaming bounded batches" in explanation
     assert "After step 'trim', write Parquet checkpoint native-step-0.parquet" in explanation
     assert "Read native-step-0.parquet for the next step" in explanation
-    assert f"Parquet sink: {sink}" in explanation
+    sink_line = next(line for line in explanation.splitlines() if line.startswith("Parquet sink: "))
+    described_sink = Path(
+        sink_line.removeprefix("Parquet sink: ").removesuffix(" (overwrite=true)")
+    )
+    assert described_sink.parent.samefile(sink.parent)
+    assert described_sink.name == sink.name
     assert set(tmp_path.iterdir()) == {source}
 
     for _ in range(2):
