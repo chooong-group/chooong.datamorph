@@ -190,9 +190,12 @@ class ExecutionPlan:
     wide_projection: tuple[pl.Expr, ...] = field(repr=False)
     source_checks: SourceChecks = field(repr=False)
     budgets: ResourceBudget = field(repr=False)
+    _native: NativeExecutionPlan | None = field(default=None, repr=False, kw_only=True)
 
     def explain(self) -> str:
         """Describe the planned execution without running a sink."""
+        if self._native is not None:
+            return self._native.explain()
         steps = "\n".join(
             f"  {step.id}: {step.plugin}"
             + (
@@ -229,6 +232,8 @@ class ExecutionPlan:
 
     def run(self) -> ExecutionReport:
         """Stream to a private file and publish only after validation succeeds."""
+        if self._native is not None:
+            return replace(self._native.run(), output_file=self.output_file)
         with file_errors(ErrorOperation.RUN):
             try:
                 return self.run_with_source_errors(RunBudget.start(self.budgets))
@@ -587,7 +592,29 @@ class Pipeline:
     def compile(self) -> ExecutionPlan:
         """Resolve the steps and validate the source and result schemas."""
         with file_errors(ErrorOperation.COMPILE):
-            return self.build_plan()
+            plan = self.build_plan()
+            if not self._uses_native_text_plan():
+                return plan
+            native = self.compile_native()
+            plan.check_source()
+            return replace(plan, _native=native)
+
+    def _uses_native_text_plan(self) -> bool:
+        source = self.config.source
+        execution = self.config.execution
+        return (
+            self.filesystem is None
+            and not self.config.steps
+            and not isinstance(source, ParquetSource)
+            and not isinstance(self.config.sink, ParquetSink)
+            and execution.budgets == ResourceBudget()
+            and execution.scratch_directory is None
+            and self.config.error_handling.action is Action.ABORT
+            and self.config.publication is None
+            and source.sha256 is None
+            and source.min_rows == 0
+            and source.max_rows is None
+        )
 
     def compile_native(self) -> NativeExecutionPlan:
         """Compile a local file pipeline with native and registered Python plugins."""

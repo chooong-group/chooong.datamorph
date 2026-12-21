@@ -39,6 +39,8 @@
 
 ### Changed
 
+- Use the Rust executor from `Pipeline.compile()` for plain CSV and NDJSON
+  conversions with default resource and error settings.
 - Avoid intermediate Parquet checkpoints between row-preserving native steps
   without issue rules in Parquet reject pipelines that have no scratch limit.
 - Stream Rust-only abort pipelines that preserve rows without intermediate

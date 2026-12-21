@@ -22,6 +22,10 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 A plan is reusable while its source is unchanged. Recompile after modifying
 or replacing the input. [Complete run](quickstart.md) · [File formats and limits](pipelines.md)
 
+`compile()` uses the Rust executor for CSV and NDJSON conversions without
+plugin steps, with default abort and resource settings, no source checks,
+and ordinary file publication. These plans retain the `ExecutionPlan` API.
+
 ## Native file execution
 
 Use `Pipeline(config).compile_native()` to explicitly select the Rust file

@@ -18,6 +18,7 @@ from polars.exceptions import ComputeError
 from pydantic import ValidationError
 
 from chooong.datamorph import (
+    ExecutionPlan,
     ExecutionReport,
     Pipeline,
     PipelineAbort,
@@ -209,6 +210,26 @@ def read_csv(path: Path, delimiter: str = ",") -> list[list[str]]:
 
 def read_json(path: Path) -> list[dict[str, object]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("format", TEXT)
+def test_compile_preserves_public_plan_for_native_text_copy(tmp_path: Path, format: str) -> None:
+    source, output = tmp_path / "source", tmp_path / "result"
+    source.write_bytes(b"value\r\n123\r\n" if format == "csv" else b'{"value":123}\n')
+    config = make_config(
+        {"format": format, "path": source, "schema": output_schema(("value",), ("Int64",))},
+        {"format": format, "path": output},
+    )
+    plan = Pipeline(config).compile()
+    assert isinstance(plan, ExecutionPlan)
+    assert plan.output_schema == pl.Schema({"value": pl.Int64})
+    assert "Mode: native Rust" in plan.explain()
+    assert set(tmp_path.iterdir()) == {source}
+    assert plan.run() == ExecutionReport(1, 1, 0, 0, {}, output.resolve(), None)
+    if format == "csv":
+        assert read_csv(output) == [["value"], ["123"]]
+    else:
+        assert read_json(output) == [{"value": 123}]
 
 
 @pytest.mark.parametrize("source_format", FORMATS)

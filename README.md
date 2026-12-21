@@ -79,7 +79,8 @@ an `ExecutionReport` with row counts and output paths. The
 To use generic EDIFACT pipeline steps offline, supply a local UNECE directory
 to the registry. See the [EDIFACT setup](integrations/tax-geo-industry/README.md#edifact-pipeline-steps).
 
-The Python API compiles and runs the pipeline with Polars. The Rust module
+The Python API uses Rust for plain CSV and NDJSON conversions and Polars
+for other pipelines compiled with `compile()`. The Rust module also
 handles CSV and NDJSON result encoding, typed text batches including nested
 records, Parquet checkpoints, diagnostic events, resource checks and POSIX
 publication.
