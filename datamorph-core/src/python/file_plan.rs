@@ -31,17 +31,34 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
     {
         return error.clone_ref(py);
     }
-    let detail_message = match &error {
+    let rule_message = match &error {
         ExecutionError::Aborted(event) => Some(event.message.clone()),
-        ExecutionError::NullIssue { .. } => Some(error.to_string()),
         _ => None,
     };
-    let include_detail = matches!(&error, ExecutionError::NullIssue { .. });
+    let detail_message = match &error {
+        ExecutionError::NullIssue { .. } => Some(error.to_string()),
+        ExecutionError::Resource(message) | ExecutionError::Source(message) => {
+            Some((*message).to_owned())
+        }
+        ExecutionError::Component(component) => component
+            .downcast_ref::<RunBudgetError>()
+            .filter(|error| {
+                matches!(
+                    error,
+                    RunBudgetError::Deadline(_) | RunBudgetError::Limit { .. }
+                )
+            })
+            .map(ToString::to_string),
+        _ => None,
+    };
     let failure = Failure::execution(error, phase, exit);
     match serde_json::to_string(&failure) {
         Ok(detail) => {
-            let detail_message =
-                detail_message.filter(|_| include_detail || failure.exit == Exit::Rejected);
+            let detail_message = if failure.exit == Exit::Rejected {
+                rule_message
+            } else {
+                detail_message
+            };
             _NativePlanError::new_err((detail, detail_message, failure.exit == Exit::Rejected))
         }
         Err(_) => PyRuntimeError::new_err("could not encode the native pipeline error"),
@@ -74,7 +91,12 @@ fn bind_host(
         .getattr("issues")
         .and_then(|items| items.extract())
         .map_err(host_error)?;
-    Ok(PlanPlugin::Host(Box::new(move |batch| {
+    let batch_independent = adapter
+        .bind(py)
+        .getattr("batch_independent")
+        .and_then(|value| value.extract())
+        .map_err(host_error)?;
+    let kernel = Box::new(move |batch: &StructArray| {
         Python::attach(|py| {
             let capsule = adapter
                 .call1(py, (TextBatch(batch.clone()),))
@@ -133,7 +155,11 @@ fn bind_host(
                 issues,
             })
         })
-    })))
+    });
+    Ok(PlanPlugin::Host {
+        kernel,
+        batch_independent,
+    })
 }
 
 fn check_signals() -> Result<(), RunBudgetError> {

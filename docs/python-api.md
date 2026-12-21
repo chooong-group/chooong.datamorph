@@ -52,11 +52,14 @@ to `Pipeline`. For `PythonBatchPlugin` steps, set `execution.allow_python_batch`
 to `true`. The bridge
 enforces batch limits and checks the returned row IDs, values and masks
 before handing them back to Rust for diagnostics and publication. Expression
-plugins must preserve rows and produce the same results and masks across
-batch boundaries.
-
-Use the standard `Pipeline.compile()` path for custom replacements of
-bundled plugin IDs.
+plugins must preserve rows. Rust evaluates existing expression plugins over
+the whole step input, subject to the configured complete-table limit or a
+256 MiB default. This preserves operations such as `shift` across source
+batch boundaries. Set `batch_independent=True` when constructing
+`ExpressionPlugin` or `SchemaExpressionPlugin` if its values and issue
+masks are independent of batch boundaries. Rust can then process it in
+bounded batches. A registry replacement of a bundled ID uses the registered
+Python implementation.
 
 ## Package boundaries and upgrades
 

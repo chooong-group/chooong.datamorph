@@ -99,6 +99,7 @@ pub enum ExecutionError {
     Configuration(&'static str),
     InvalidConfig(Box<ConfigFailure>),
     SourceChanged(&'static str),
+    Source(&'static str),
     Aborted(Box<DiagnosticEvent>),
     NullIssue {
         step: String,
@@ -137,6 +138,7 @@ impl fmt::Display for ExecutionError {
             Self::Configuration(message)
             | Self::Resource(message)
             | Self::Schema(message)
+            | Self::Source(message)
             | Self::SourceChanged(message) => formatter.write_str(message),
             Self::InvalidConfig(_) => formatter.write_str("invalid pipeline configuration"),
             Self::Aborted(event) => write!(formatter, "{}: {}", event.code, event.message),
@@ -185,7 +187,10 @@ struct CompiledStep {
 pub(crate) enum PlanPlugin {
     Native(BoundPlugin),
     #[cfg(feature = "python")]
-    Host(Box<HostKernel>),
+    Host {
+        kernel: Box<HostKernel>,
+        batch_independent: bool,
+    },
 }
 
 #[cfg(feature = "python")]
@@ -195,7 +200,25 @@ type HostKernel = dyn Fn(&StructArray) -> Result<crate::native_plugins::NativeRe
 
 impl PlanPlugin {
     fn requires_complete_table(&self) -> bool {
-        matches!(self, Self::Native(plugin) if plugin.requires_complete_table())
+        match self {
+            Self::Native(plugin) => plugin.requires_complete_table(),
+            #[cfg(feature = "python")]
+            Self::Host {
+                batch_independent, ..
+            } => !batch_independent,
+        }
+    }
+
+    fn complete_table_limit(&self, configured: Option<usize>) -> Option<usize> {
+        match self {
+            Self::Native(_) => configured,
+            #[cfg(feature = "python")]
+            Self::Host { .. } => {
+                Some(configured.unwrap_or_else(|| {
+                    crate::parquet::ParquetSourceLimits::default().max_group_bytes
+                }))
+            }
+        }
     }
 
     fn removes_rows(&self) -> bool {
@@ -210,7 +233,7 @@ impl PlanPlugin {
         match self {
             Self::Native(plugin) => plugin.apply_step(batch, output),
             #[cfg(feature = "python")]
-            Self::Host(kernel) => {
+            Self::Host { kernel, .. } => {
                 let name = output
                     .filter(|name| !name.trim().is_empty())
                     .ok_or(NativePluginError::InvalidOutput)?;
@@ -358,6 +381,13 @@ impl ExecutionPlan {
             .any(|step| step.plugin.requires_complete_table())
     }
 
+    pub(crate) fn requires_complete_table_budget(&self) -> bool {
+        self.steps.iter().any(|step| {
+            step.plugin.requires_complete_table()
+                && step.plugin.complete_table_limit(None).is_none()
+        })
+    }
+
     /// Drive source, result and diagnostic ports in source order within each step.
     pub fn execute(
         &self,
@@ -394,9 +424,12 @@ impl ExecutionPlan {
                     .transpose()
                     .map_err(component)?;
                 if step.plugin.requires_complete_table() {
-                    let maximum = max_complete_table_bytes.ok_or(ExecutionError::Configuration(
-                        "stateful duplicate processing requires a complete-table byte budget",
-                    ))?;
+                    let maximum = step
+                        .plugin
+                        .complete_table_limit(max_complete_table_bytes)
+                        .ok_or(ExecutionError::Configuration(
+                            "stateful duplicate processing requires a complete-table byte budget",
+                        ))?;
                     let mut data = Vec::new();
                     let mut indices = Vec::new();
                     let mut size = 0_usize;
@@ -434,6 +467,11 @@ impl ExecutionPlan {
                     };
                     let (batch, index) =
                         step.execute(batch, index, ports, &options, &mut report)?;
+                    if estimated_bytes_size(&batch) > maximum {
+                        return Err(ExecutionError::Resource(
+                            "complete-table output exceeds the byte budget",
+                        ));
+                    }
                     write_step(ports, checkpoint.as_mut(), batch, index)?;
                     account_scratch(budget, previous.as_ref(), checkpoint.as_ref())?;
                 } else {

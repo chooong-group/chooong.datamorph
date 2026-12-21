@@ -1235,7 +1235,8 @@ def test_datasift_decimal256_envelope_fails_at_compile(tmp_path: Path) -> None:
     assert not output.exists()
 
 
-def test_ndjson_bom_missing_field_and_source_expectations(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_ndjson_bom_missing_field_and_source_expectations(tmp_path: Path, native: bool) -> None:
     source = tmp_path / "input.ndjson"
     source.write_bytes(b'\xef\xbb\xbf{"value":null}\n{}\n{"value":"2024-02-29","extra":true}\n')
     output, errors = tmp_path / "output.parquet", tmp_path / "errors.ndjson"
@@ -1252,14 +1253,16 @@ def test_ndjson_bom_missing_field_and_source_expectations(tmp_path: Path) -> Non
     }
     sink: dict[str, object] = {"format": "parquet", "path": output, "overwrite": True}
     config = make_config(options, sink, error=errors)
-    report = Pipeline(config).compile().run()
+    pipeline = Pipeline(config)
+    report = (pipeline.compile_native() if native else pipeline.compile()).run()
     assert (report.input_rows, report.output_rows, report.rejected_rows) == (3, 2, 1)
     assert pl.read_parquet(output)["value"].to_list() == [None, date(2024, 2, 29)]
     assert read_json(errors)[0]["record_index"] == 1
     old = output.read_bytes()
     options["sha256"] = "0" * 64
+    pipeline = Pipeline(make_config(options, sink))
     with pytest.raises(SourceError, match="sha256"):
-        Pipeline(make_config(options, sink)).compile().run()
+        (pipeline.compile_native() if native else pipeline.compile()).run()
     assert output.read_bytes() == old
 
 

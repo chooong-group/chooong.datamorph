@@ -137,6 +137,22 @@ def test_units(tmp_path: Path, source: str, target: str, number: float, expected
     assert values == [pytest.approx(expected), None]
 
 
+def test_native_units_preserves_non_finite_diagnostics(tmp_path: Path) -> None:
+    pl.DataFrame({"value": [1.0, float("inf"), float("-inf"), float("nan")]}).write_parquet(
+        tmp_path / "source.parquet"
+    )
+    step = make_step("units.convert", {"from_unit": "km", "to_unit": "m"})
+    pipeline = Pipeline(make_config(tmp_path, [step]))
+    expected = pipeline.compile().run()
+    assert expected.error_file is not None
+    expected_issues = pl.read_parquet(expected.error_file)
+    native = pipeline.compile_native().run()
+    assert native.error_file is not None
+    assert native.error_counts_by_code == {"UNIT_NON_FINITE": 3}
+    assert pl.read_parquet(native.error_file).equals(expected_issues)
+    assert pl.read_parquet(native.output_file)["value"].to_list() == [1000.0]
+
+
 def test_units_reject_cross_dimension_parameters_at_compile(tmp_path: Path) -> None:
     pl.DataFrame({"value": [1.0]}).write_parquet(tmp_path / "source.parquet")
     with pytest.raises(StepValidationError, match="same dimension"):

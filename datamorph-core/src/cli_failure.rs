@@ -160,6 +160,9 @@ impl Failure {
             }
             ExecutionError::Resource(_) => Self::new(exit, "RESOURCE_LIMIT", Some(phase)),
             ExecutionError::Schema(_) => Self::new(exit, "SCHEMA_ERROR", None),
+            ExecutionError::Source(_) => {
+                Self::new(exit, "SOURCE_ERROR", Some(Operation::ReadSource))
+            }
             ExecutionError::SourceIo { path, error } => {
                 Self::io(&error, exit, Some(Operation::ReadSource), Some(path))
             }

@@ -101,7 +101,10 @@ def make_registry(*, row_preserving: bool = True) -> PluginRegistry:
         emits_issues=True,
     )
     return PluginRegistry(
-        [ExpressionPlugin(first, first_check), ExpressionPlugin(second, second_check)]
+        [
+            ExpressionPlugin(first, first_check, batch_independent=True),
+            ExpressionPlugin(second, second_check, batch_independent=True),
+        ]
     )
 
 

@@ -26,6 +26,9 @@
   publishes results.
 - Run registered Python expression plugins in the Rust file plan, including
   their issue masks and configured raw-value diagnostics.
+- Preserve cross-batch Python expressions and explicitly registered
+  replacements of bundled plugin IDs in the Rust file plan. Row-local
+  expressions can opt into bounded batch execution.
 
 - Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
   optional EDIFACT transformations and keyed pseudonymization. Native UBL

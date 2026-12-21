@@ -6,7 +6,7 @@ import errno
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import polars as pl
 import polars.selectors as cs
@@ -33,6 +33,7 @@ from chooong.datamorph.core.errors import (
     ResourceLimitError,
     SchemaError,
     SourceChangedError,
+    SourceError,
     SourceErrorCode,
     SourceLimitError,
     SourceRecordError,
@@ -71,6 +72,7 @@ _ERROR_TYPES: dict[str, type[DataMorphError]] = {
     StepValidationError.code: StepValidationError,
     PluginExecutionError.code: PluginExecutionError,
     SourceChangedError.code: SourceChangedError,
+    SourceError.code: SourceError,
     ResourceLimitError.code: ResourceLimitError,
     SchemaError.code: SchemaError,
 }
@@ -98,6 +100,7 @@ class _BoundNativeBatch:
     adapter: BatchAdapter
     inputs: tuple[pl.Expr, ...]
     issues: tuple[_NativeIssue, ...]
+    batch_independent: ClassVar[bool] = True
 
     def __call__(self, batch: TextBatch) -> object:
         frame = pl.DataFrame(batch).select(self.inputs)
@@ -146,6 +149,10 @@ class _BoundNativeExpression:
     expressions: tuple[pl.Expr, ...]
     output: pl.Schema
     issues: tuple[_NativeIssue, ...]
+
+    @property
+    def batch_independent(self) -> bool:
+        return self.step.batch_independent
 
     def __call__(self, batch: TextBatch) -> object:
         frame = pl.DataFrame(batch)

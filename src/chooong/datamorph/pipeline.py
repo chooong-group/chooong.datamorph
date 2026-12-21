@@ -606,9 +606,7 @@ class Pipeline:
                 plugin = self.registry.registered_plugins.get(step.plugin)
                 if self._uses_bundled_plugin(step.plugin):
                     continue
-                if isinstance(plugin, (ExpressionPluginBase, PythonBatchPlugin)) and (
-                    step.plugin not in _default_registry().registered_plugins
-                ):
+                if isinstance(plugin, (ExpressionPluginBase, PythonBatchPlugin)):
                     resolved = self.resolve_plugin(step)
                     if isinstance(resolved, ResolvedPythonBatch):
                         host_steps[index] = NativeBatchStep(
@@ -648,12 +646,9 @@ class Pipeline:
     def _supports_native_plugins(self) -> bool:
         return all(
             self._uses_bundled_plugin(step.plugin)
-            or (
-                step.plugin not in _default_registry().registered_plugins
-                and isinstance(
-                    self.registry.registered_plugins.get(step.plugin),
-                    (ExpressionPluginBase, PythonBatchPlugin),
-                )
+            or isinstance(
+                self.registry.registered_plugins.get(step.plugin),
+                (ExpressionPluginBase, PythonBatchPlugin),
             )
             for step in self.config.steps
         )

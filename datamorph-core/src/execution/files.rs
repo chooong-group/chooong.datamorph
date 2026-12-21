@@ -825,7 +825,7 @@ impl FilePipeline {
         if let Some(expected) = &self.checks.sha256
             && crate::file_digest::sha256_hex(regular_file(&self.source)?)? != *expected
         {
-            return Err(ExecutionError::Configuration(
+            return Err(ExecutionError::Source(
                 "source sha256 does not match the configured digest",
             ));
         }
@@ -852,7 +852,7 @@ impl FilePipeline {
         if let Reader::Parquet(source, _) = &reader {
             let count = source.num_rows() as u64;
             if count < self.checks.min_rows {
-                return Err(ExecutionError::Configuration(
+                return Err(ExecutionError::Source(
                     "source has fewer rows than min_rows",
                 ));
             }
@@ -875,7 +875,7 @@ impl FilePipeline {
             .transpose()?;
         let execution =
             ExecutionPlan::compile_with(plugins, reader.schema().fields(), &self.steps, bind_host)?;
-        if execution.requires_complete_table() && self.max_complete_table_bytes.is_none() {
+        if execution.requires_complete_table_budget() && self.max_complete_table_bytes.is_none() {
             return Err(ExecutionError::Configuration(
                 "stateful duplicate processing requires a complete-table byte budget",
             ));
@@ -955,8 +955,10 @@ impl FilePlan {
                 target.manifest.display()
             ));
         }
-        let mode = if self.execution.requires_complete_table() {
+        let mode = if self.execution.requires_complete_table_budget() {
             "global duplicate processing"
+        } else if self.execution.requires_complete_table() {
+            "complete-table processing"
         } else {
             "bounded batches"
         };
@@ -1136,7 +1138,7 @@ impl FilePlan {
             },
         )?;
         if report.input_rows < self.checks.min_rows {
-            return Err(ExecutionError::Configuration(
+            return Err(ExecutionError::Source(
                 "source has fewer rows than min_rows",
             ));
         }

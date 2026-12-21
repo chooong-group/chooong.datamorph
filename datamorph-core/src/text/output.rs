@@ -110,7 +110,12 @@ pub(crate) fn diagnostic_scalar(
         return Ok(None);
     }
     let scalar = array.sliced(row, 1);
-    let scalar = normalize(scalar.as_ref(), None).map_err(|_| TextEncodingError::Value(0))?;
+    // Diagnostics are strings, so rejected non-finite floats can be represented.
+    // Typed text sinks still reject these values in normalize().
+    let scalar = match scalar.dtype() {
+        Dtype::Float32 | Dtype::Float64 => scalar,
+        _ => normalize(scalar.as_ref(), None).map_err(|_| TextEncodingError::Value(0))?,
+    };
     let text = cast_default(scalar.as_ref(), &Dtype::Utf8View)
         .map_err(|_| TextEncodingError::Unsupported)?;
     Ok(typed::<Utf8ViewArray>(text.as_ref())

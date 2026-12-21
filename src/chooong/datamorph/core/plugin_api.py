@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import partial
 from types import MappingProxyType
@@ -244,6 +245,7 @@ class ResolvedExpression:
     manifest: PluginManifest[BaseModel]
     build_unbound: Callable[[], ExpressionResult]
     build_with_schema: Callable[[pl.Schema], ExpressionResult] | None = None
+    batch_independent: bool = False
 
     def build(self, schema: pl.Schema | None = None) -> ExpressionResult:
         """Build the value and masks once when adding this step to a plan."""
@@ -454,12 +456,15 @@ class Plugin(ABC):
 @dataclass(frozen=True, slots=True)
 class ExpressionPluginBase[Model: BaseModel](Plugin):
     manifest: PluginManifest[Model]
+    batch_independent: bool = dataclass_field(default=False, kw_only=True)
 
     def describe(self) -> PluginManifest[BaseModel]:
         return self.manifest
 
     def validate_contract(self) -> None:
         check_manifest(self.manifest, PluginKind.EXPRESSION)
+        if not isinstance(self.batch_independent, bool):
+            raise TypeError("batch_independent must be a boolean")
 
     @abstractmethod
     def expression(
@@ -497,7 +502,13 @@ class ExpressionPluginBase[Model: BaseModel](Plugin):
                 ) from exc
 
         return ResolvedExpression(
-            step.id, step.plugin, output, self.manifest, partial(build, None), build
+            step.id,
+            step.plugin,
+            output,
+            self.manifest,
+            partial(build, None),
+            build,
+            self.batch_independent,
         )
 
 

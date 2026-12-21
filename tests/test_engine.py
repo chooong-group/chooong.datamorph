@@ -147,15 +147,17 @@ def test_native_python_plan_reports_rule_failure_without_publishing(tmp_path: Pa
     assert set(tmp_path.iterdir()) == {source}
 
 
-def test_native_python_plan_rejects_replacement_for_bundled_id(tmp_path: Path) -> None:
+def test_native_python_plan_preserves_replacement_and_cross_batch_expression(
+    tmp_path: Path,
+) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    pl.DataFrame({"menge": [" 2 "]}).write_parquet(source)
+    pl.DataFrame({"menge": ["2", "7", "9", "11"]}).write_parquet(source, row_group_size=1)
 
     class Params(BaseModel):
         pass
 
     def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
-        return ExpressionResult(pl.lit("custom"))
+        return ExpressionResult(inputs["value"].shift(1))
 
     replacement = ExpressionPlugin(
         PluginManifest(
@@ -172,17 +174,17 @@ def test_native_python_plan_rejects_replacement_for_bundled_id(tmp_path: Path) -
         ),
         build,
     )
-    pipeline = Pipeline(config(source, sink), PluginRegistry([replacement]))
-    with pytest.raises(StepValidationError) as error:
-        pipeline.compile_native()
-    context = error.value.context
-    assert context is not None
-    assert (context.step_id, context.plugin_id, context.config_path) == (
-        "trim",
-        "core.text.strip",
-        ("steps", 0, "plugin"),
+    core = PluginRegistry.with_core().registered_plugins
+    registry = PluginRegistry(
+        replacement if name == "core.text.strip" else plugin for name, plugin in core.items()
     )
-    assert not sink.exists()
+    cfg = config(source, sink, overwrite=True)
+    pipeline = Pipeline(cfg, registry)
+    plan = pipeline.compile_native()
+    assert "complete-table processing" in plan.explain()
+    legacy = pipeline.compile().run()
+    assert pl.read_parquet(legacy.output_file)["menge"].to_list() == [None, 2, 7, 9]
+    assert pl.read_parquet(plan.run().output_file)["menge"].to_list() == [None, 2, 7, 9]
 
 
 @pytest.mark.parametrize(
