@@ -13,12 +13,23 @@ use datamorph_ai_contract::{
 use futures_timer::Delay;
 use serde_json::value::RawValue;
 
+mod batches;
+pub use batches::{BatchCompletion, BatchInput, OutputOrder};
+
 /// A record's field updates. Raw JSON preserves exact numbers and distinguishes null and absence.
 pub type FieldUpdates = BTreeMap<String, Box<RawValue>>;
 
 pub enum GateOutcome {
     Accepted { id: u32, updates: FieldUpdates },
     Rejected { id: u32, error: ErrorCode },
+}
+
+impl GateOutcome {
+    pub fn id(&self) -> u32 {
+        match self {
+            Self::Accepted { id, .. } | Self::Rejected { id, .. } => *id,
+        }
+    }
 }
 
 pub struct BatchResult {
@@ -60,7 +71,28 @@ impl Gate<'_> {
         cancellation: impl Future<Output = ()> + Send,
         business_rules: impl Fn(u32, &FieldUpdates) -> bool + Send,
     ) -> Result<BatchResult, ErrorCode> {
-        let mut batch = pin!(self.run_batch(batch_id, records, deadline, business_rules));
+        self.run_with_order(
+            BatchInput {
+                batch_id,
+                records,
+                deadline,
+            },
+            OutputOrder::Completion,
+            cancellation,
+            business_rules,
+        )
+        .await
+    }
+
+    async fn run_with_order(
+        &self,
+        input: BatchInput,
+        order: OutputOrder,
+        cancellation: impl Future<Output = ()> + Send,
+        business_rules: impl Fn(u32, &FieldUpdates) -> bool + Send,
+    ) -> Result<BatchResult, ErrorCode> {
+        let deadline = input.deadline;
+        let mut batch = pin!(self.run_batch(input, order, business_rules));
         let mut cancellation = pin!(cancellation);
         let mut timer = None;
         poll_fn(|context| {
@@ -93,11 +125,15 @@ impl Gate<'_> {
 
     async fn run_batch(
         &self,
-        batch_id: u32,
-        records: Vec<Record>,
-        deadline: Instant,
+        input: BatchInput,
+        order: OutputOrder,
         business_rules: impl Fn(u32, &FieldUpdates) -> bool + Send,
     ) -> Result<BatchResult, ErrorCode> {
+        let BatchInput {
+            batch_id,
+            records,
+            deadline,
+        } = input;
         let request = Request {
             version: ProtocolVersion::V1,
             operation: self.operation,
@@ -127,6 +163,15 @@ impl Gate<'_> {
                 },
                 Outcome::Failure { id, error } => GateOutcome::Rejected { id, error },
             });
+        }
+        if order == OutputOrder::Input {
+            let positions: BTreeMap<_, _> = request
+                .records
+                .iter()
+                .enumerate()
+                .map(|(index, record)| (record.id, index))
+                .collect();
+            outcomes.sort_unstable_by_key(|outcome| positions[&outcome.id()]);
         }
         Ok(BatchResult {
             batch_id: response.batch_id,

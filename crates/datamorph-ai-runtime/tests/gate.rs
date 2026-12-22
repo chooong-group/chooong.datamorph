@@ -1,6 +1,7 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::future::{Future, pending, poll_fn};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -12,7 +13,8 @@ use datamorph_ai_contract::{
     Provider, ProviderFuture, Record, RecordedExchange, RecordingProvider, Registry,
     ReplayProvider, Request,
 };
-use datamorph_ai_runtime::{Gate, GateOutcome};
+use datamorph_ai_runtime::{BatchCompletion, BatchInput, Gate, GateOutcome, OutputOrder};
+use futures_util::stream::{self, Stream, StreamExt};
 use serde_json::value::RawValue;
 
 const EXACT: &str = "99999999999999999999999999999.123456789";
@@ -72,6 +74,193 @@ fn run_ready<T>(future: impl Future<Output = T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("the offline provider should complete without waiting"),
     }
+}
+
+#[derive(Default)]
+struct BatchCalls {
+    started: Vec<u32>,
+    first_released: bool,
+    first_waker: Option<Waker>,
+    first_dropped: bool,
+}
+
+struct ControlledProvider {
+    fixture: MockProvider,
+    calls: Arc<Mutex<BatchCalls>>,
+}
+
+impl Provider for ControlledProvider {
+    fn capabilities(&self) -> &Capabilities {
+        self.fixture.capabilities()
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        request: &'a Request,
+        limits: Limits,
+        deadline: Instant,
+    ) -> ProviderFuture<'a> {
+        struct FirstCall<'a>(&'a Mutex<BatchCalls>);
+
+        impl Drop for FirstCall<'_> {
+            fn drop(&mut self) {
+                let mut calls = self.0.lock().unwrap();
+                calls.first_dropped = true;
+                calls.first_waker = None;
+            }
+        }
+
+        Box::pin(async move {
+            self.calls.lock().unwrap().started.push(request.batch_id);
+            if request.batch_id == 10 {
+                let _guard = FirstCall(&self.calls);
+                poll_fn(|context| {
+                    let mut calls = self.calls.lock().unwrap();
+                    if calls.first_released {
+                        Poll::Ready(())
+                    } else {
+                        calls.first_waker = Some(context.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await;
+            }
+            let mut response = self.fixture.invoke(request, limits, deadline).await?;
+            response.outcomes.reverse();
+            Ok(response)
+        })
+    }
+}
+
+fn controlled_registry(calls: Arc<Mutex<BatchCalls>>) -> Registry {
+    let provider = ControlledProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        calls,
+    };
+    let mut registry = Registry::default();
+    registry
+        .register("controlled".to_owned(), Box::new(provider))
+        .unwrap();
+    registry
+}
+
+fn assert_completed(completion: &BatchCompletion, order: OutputOrder) {
+    if completion.batch_id == 30 {
+        assert_eq!(completion.result.as_ref().err(), Some(&ErrorCode::Timeout));
+        return;
+    }
+    let result = completion.result.as_ref().unwrap();
+    assert_eq!(result.batch_id, completion.batch_id);
+    let record_ids: Vec<_> = result.outcomes.iter().map(GateOutcome::id).collect();
+    let expected = match order {
+        OutputOrder::Input => [20, 10],
+        OutputOrder::Completion => [10, 20],
+    };
+    assert_eq!(record_ids, expected);
+    assert!(result.outcomes.iter().all(|outcome| matches!(
+        outcome,
+        GateOutcome::Accepted { id: 20, .. }
+            | GateOutcome::Rejected {
+                id: 10,
+                error: ErrorCode::BusinessRuleViolation
+            }
+    )));
+}
+
+#[test]
+fn streams_bound_batch_admission_and_emit_results_in_the_selected_order() {
+    for order in [OutputOrder::Input, OutputOrder::Completion] {
+        let calls = Arc::new(Mutex::new(BatchCalls::default()));
+        let gate = Gate {
+            registry: &controlled_registry(calls.clone()),
+            provider_id: "controlled",
+            operation: Operation::Extract,
+            output_schema: &schema(),
+            write_fields: &["total".to_owned()].into(),
+            limits: limits(),
+        };
+        let now = Instant::now();
+        let pulled = Cell::new(0);
+        let input = stream::iter([10, 20, 30, 40]).map(|batch_id| {
+            pulled.set(pulled.get() + 1);
+            BatchInput {
+                batch_id,
+                records: records(),
+                deadline: if batch_id == 30 {
+                    now
+                } else {
+                    now + Duration::from_secs(5)
+                },
+            }
+        });
+        let mut output =
+            pin!(
+                gate.run_batches(input, NonZeroUsize::new(2).unwrap(), order, &|id, _| id
+                    == 20)
+            );
+        let mut context = Context::from_waker(Waker::noop());
+        let mut batch_ids = Vec::new();
+        let first = output.as_mut().poll_next(&mut context);
+        match order {
+            OutputOrder::Input => {
+                assert!(first.is_pending());
+                assert!(output.as_mut().poll_next(&mut context).is_pending());
+            }
+            OutputOrder::Completion => {
+                let Poll::Ready(Some(completion)) = first else {
+                    panic!("the second batch must complete ahead of the blocked first batch");
+                };
+                assert_eq!(completion.batch_id, 20);
+                assert_completed(&completion, order);
+                batch_ids.push(completion.batch_id);
+            }
+        }
+        assert_eq!(pulled.get(), 2);
+        let waker = {
+            let mut state = calls.lock().unwrap();
+            assert_eq!(state.started, [10, 20]);
+            assert!(!state.first_dropped);
+            state.first_released = true;
+            state.first_waker.take().unwrap()
+        };
+        waker.wake();
+        while let Some(completion) = run_ready(output.next()) {
+            assert_completed(&completion, order);
+            batch_ids.push(completion.batch_id);
+        }
+        if order == OutputOrder::Completion {
+            batch_ids.sort_unstable();
+        }
+        assert_eq!(batch_ids, [10, 20, 30, 40]);
+        assert!(calls.lock().unwrap().first_dropped);
+    }
+}
+
+#[test]
+fn dropping_a_backpressured_stream_releases_its_provider_call() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let gate = Gate {
+        registry: &controlled_registry(calls.clone()),
+        provider_id: "controlled",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let input = stream::iter([10, 20]).map(|batch_id| BatchInput {
+        batch_id,
+        records: records(),
+        deadline,
+    });
+    let mut output =
+        Box::pin(gate.run_batches(input, NonZeroUsize::MIN, OutputOrder::Input, &|_, _| true));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(output.as_mut().poll_next(&mut context).is_pending());
+    drop(output);
+    let state = calls.lock().unwrap();
+    assert_eq!(state.started, [10]);
+    assert!(state.first_dropped);
 }
 
 #[derive(Default)]

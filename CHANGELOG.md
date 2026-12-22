@@ -12,6 +12,8 @@
   schemas, writable fields and business rules before returning field updates.
 - Enforce batch deadlines while waiting for provider I/O and let Rust hosts
   cancel an in-flight batch without exposing partial updates.
+- Stream AI Gate batches with bounded concurrency, upstream backpressure
+  and a choice of input or completion order.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

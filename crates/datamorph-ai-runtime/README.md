@@ -38,3 +38,19 @@ the deadline and cancellation before returning any updates.
 The caller applies accepted updates and decides how to handle rejected rows. See
 [the gate tests](tests/gate.rs) for mock and replay calls and
 [the provider contract](../datamorph-ai-contract/README.md) for registry setup.
+
+## Concurrent batches
+
+Pass a stream of prepared `BatchInput` values to `Gate::run_batches`. The host
+assigns distinct batch IDs and supplies each batch's absolute deadline and
+bounded record list. The positive concurrency limit applies to one output
+stream. The gate only pulls upstream as capacity becomes available. It keeps
+a slot occupied while a provider call is pending or an ordered result is
+waiting for an earlier batch. Dropping the output stream drops its active
+provider calls.
+
+`OutputOrder::Input` emits batches and records in input order.
+`OutputOrder::Completion` emits ready batches first and keeps the provider's
+record order within them. Each completion includes its batch ID, including
+failures, so unrelated batches can still finish. The single-batch methods
+retain provider record order.
