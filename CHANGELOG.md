@@ -14,6 +14,8 @@
   cancel an in-flight batch without exposing partial updates.
 - Stream AI Gate batches with bounded concurrency, upstream backpressure
   and a choice of input or completion order.
+- Form AI Gate batches from streaming records and flush by record count,
+  maximum wait or end of input.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

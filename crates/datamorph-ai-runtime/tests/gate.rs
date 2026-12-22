@@ -13,7 +13,9 @@ use datamorph_ai_contract::{
     Provider, ProviderFuture, Record, RecordedExchange, RecordingProvider, Registry,
     ReplayProvider, Request,
 };
-use datamorph_ai_runtime::{BatchCompletion, BatchInput, Gate, GateOutcome, OutputOrder};
+use datamorph_ai_runtime::{
+    BatchCompletion, BatchInput, BatchSettings, Gate, GateOutcome, OutputOrder,
+};
 use futures_util::stream::{self, Stream, StreamExt};
 use serde_json::value::RawValue;
 
@@ -261,6 +263,100 @@ fn dropping_a_backpressured_stream_releases_its_provider_call() {
     let state = calls.lock().unwrap();
     assert_eq!(state.started, [10]);
     assert!(state.first_dropped);
+}
+
+#[test]
+fn record_stream_uses_provider_capacity_and_flushes_the_final_batch() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let gate = Gate {
+        registry: &controlled_registry(calls.clone()),
+        provider_id: "controlled",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: Limits {
+            max_records: limit(4),
+            ..limits()
+        },
+    };
+    let settings = BatchSettings {
+        max_records: limit(3),
+        max_wait_ms: 5_000,
+        timeout_ms: limit(5_000),
+        max_in_flight: NonZeroUsize::new(2).unwrap(),
+        order: OutputOrder::Input,
+    };
+    let records = stream::iter(101..=105).map(|id| Record {
+        id,
+        input: raw("{}"),
+    });
+    let mut output = pin!(gate.run_records(records, settings, &|_, _| true).unwrap());
+    for (batch_id, record_ids) in [
+        (101, &[101, 102][..]),
+        (103, &[103, 104][..]),
+        (105, &[105][..]),
+    ] {
+        let completed = run_ready(output.next()).expect("formed batch");
+        assert_eq!(completed.batch_id, batch_id);
+        let batch = completed.result.unwrap();
+        assert_eq!(
+            batch
+                .outcomes
+                .iter()
+                .map(GateOutcome::id)
+                .collect::<Vec<_>>(),
+            record_ids
+        );
+        assert!(
+            batch
+                .outcomes
+                .iter()
+                .all(|outcome| matches!(outcome, GateOutcome::Accepted { .. }))
+        );
+    }
+    assert!(run_ready(output.next()).is_none());
+    assert_eq!(calls.lock().unwrap().started, [101, 103, 105]);
+}
+
+#[test]
+fn record_stream_flushes_a_partial_batch_while_the_source_is_pending() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let gate = Gate {
+        registry: &controlled_registry(calls.clone()),
+        provider_id: "controlled",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let input = stream::iter([Record {
+        id: 101,
+        input: raw("{}"),
+    }])
+    .chain(stream::pending());
+    let settings = BatchSettings {
+        max_records: limit(2),
+        max_wait_ms: 150,
+        timeout_ms: limit(100),
+        max_in_flight: NonZeroUsize::MIN,
+        order: OutputOrder::Input,
+    };
+    let (wake, ready) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Notify(wake)));
+    let mut context = Context::from_waker(&waker);
+    let mut output = pin!(gate.run_records(input, settings, &|_, _| true).unwrap());
+    assert!(output.as_mut().poll_next(&mut context).is_pending());
+    assert!(calls.lock().unwrap().started.is_empty());
+    ready
+        .recv_timeout(Duration::from_secs(2))
+        .expect("flush must wake the gate while the source is pending");
+    let completed = run_ready(output.next()).expect("timed partial batch");
+    assert_eq!(completed.batch_id, 101);
+    assert!(matches!(
+        completed.result.unwrap().outcomes.as_slice(),
+        [GateOutcome::Accepted { id: 101, .. }]
+    ));
+    assert_eq!(calls.lock().unwrap().started, [101]);
 }
 
 #[derive(Default)]

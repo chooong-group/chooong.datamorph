@@ -54,3 +54,17 @@ provider calls.
 record order within them. Each completion includes its batch ID, including
 failures, so unrelated batches can still finish. The single-batch methods
 retain provider record order.
+
+## Form batches from records
+
+`Gate::run_records` forms batches from an asynchronous stream of records.
+Use opaque record IDs that are unique within the stream. The first record
+ID is also the batch ID. Each batch closes when it reaches the smallest
+record limit set by the host, gate or provider, when `max_wait_ms` has elapsed
+since the first record, or when the input ends. A wait of zero sends each
+record separately. A sparse source can remain pending while the gate flushes
+the records it already holds.
+
+`timeout_ms` starts when the batch closes. The standard request byte limit
+still applies before invocation. Completed batches use the same concurrency
+limit, upstream backpressure and output order as `run_batches`.

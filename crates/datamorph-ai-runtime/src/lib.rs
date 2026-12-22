@@ -14,7 +14,7 @@ use futures_timer::Delay;
 use serde_json::value::RawValue;
 
 mod batches;
-pub use batches::{BatchCompletion, BatchInput, OutputOrder};
+pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
 
 /// A record's field updates. Raw JSON preserves exact numbers and distinguishes null and absence.
 pub type FieldUpdates = BTreeMap<String, Box<RawValue>>;
