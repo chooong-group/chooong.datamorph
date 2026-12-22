@@ -17,7 +17,8 @@ use datamorph_ai_runtime::{
     BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider, CachePolicy,
     CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, DeduplicatingProvider,
     FieldDisclosureProvider, Gate, GateOutcome, OutputOrder, ProviderBudget, RateLimitPolicy,
-    RateLimitedProvider, RetryPolicy, RetryProvider, TokenPrices,
+    RateLimitedProvider, RetryPolicy, RetryProvider, Route, RouteOutcome, RoutingSettings,
+    TokenPrices, route_records,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use futures_util::task::AtomicWaker;
@@ -1085,6 +1086,123 @@ fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
         Some(ErrorCode::ProviderUnavailable)
     );
     assert_eq!(steps.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn routing_skips_local_rows_and_only_invokes_the_selected_gate() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = controlled_registry(calls.clone());
+    registry
+        .register(
+            "secondary".to_owned(),
+            Box::new(ScriptedProvider {
+                fixture: mock(r#"{"label":"secondary"}"#),
+                script: ProviderScript::BatchFailures(Vec::new()),
+                attempts: attempts.clone(),
+            }),
+        )
+        .unwrap();
+    let primary = Gate {
+        registry: &registry,
+        provider_id: "controlled",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let secondary_schema = OutputSchema::compile(
+        raw(r#"{"type":"object","required":["label"]}"#),
+        limit(1024),
+    )
+    .unwrap();
+    let secondary = Gate {
+        provider_id: "secondary",
+        output_schema: &secondary_schema,
+        write_fields: &["label".to_owned()].into(),
+        ..primary
+    };
+    let records = stream::iter([
+        Record {
+            id: 10,
+            input: raw(r#"{"route":"primary"}"#),
+        },
+        Record {
+            id: 20,
+            input: raw(r#"{"route":"secondary"}"#),
+        },
+        Record {
+            id: 30,
+            input: raw(r#"{"route":"local"}"#),
+        },
+        Record {
+            id: 40,
+            input: raw(r#"{"route":"unapproved"}"#),
+        },
+    ]);
+    let select = |record: &Record| match record.input.get() {
+        r#"{"route":"primary"}"# => Ok(Route::Invoke(&primary)),
+        r#"{"route":"secondary"}"# => Ok(Route::Invoke(&secondary)),
+        r#"{"route":"local"}"# => Ok(Route::Skip),
+        _ => Err(ErrorCode::SecurityViolation),
+    };
+    let rules = |gate: &Gate<'_>, _: u32, updates: &datamorph_ai_runtime::FieldUpdates| match gate
+        .provider_id
+    {
+        "controlled" => updates.contains_key("total"),
+        "secondary" => updates.contains_key("label"),
+        _ => false,
+    };
+    let mut output = pin!(route_records(
+        records,
+        RoutingSettings {
+            timeout_ms: limit(5_000),
+            max_in_flight: NonZeroUsize::new(2).unwrap(),
+            order: OutputOrder::Completion,
+        },
+        &select,
+        &rules
+    ));
+    let result = run_ready(output.next()).unwrap();
+    assert_eq!(result.record_id, 20);
+    let Ok(RouteOutcome::Invoked(batch)) = result.result else {
+        panic!("secondary gate must finish first")
+    };
+    let [GateOutcome::Accepted { id: 20, updates }] = batch.outcomes.as_slice() else {
+        panic!("secondary update")
+    };
+    assert_eq!(updates["label"].get(), r#""secondary""#);
+    let result = run_ready(output.next()).unwrap();
+    assert_eq!(result.record_id, 30);
+    assert!(matches!(result.result, Ok(RouteOutcome::Skipped)));
+    let result = run_ready(output.next()).unwrap();
+    assert_eq!(result.record_id, 40);
+    assert_eq!(result.result.err(), Some(ErrorCode::SecurityViolation));
+    let waker = {
+        let mut state = calls.lock().unwrap();
+        assert_eq!(state.started, [10]);
+        state.first_released = true;
+        state.first_waker.take().unwrap()
+    };
+    waker.wake();
+    let result = run_ready(output.next()).unwrap();
+    assert_eq!(result.record_id, 10);
+    let Ok(RouteOutcome::Invoked(batch)) = result.result else {
+        panic!("primary gate must finish")
+    };
+    let [GateOutcome::Accepted { id: 10, updates }] = batch.outcomes.as_slice() else {
+        panic!("primary update")
+    };
+    assert_eq!(updates["total"].get(), EXACT);
+    assert!(run_ready(output.next()).is_none());
+    let attempts = attempts.lock().unwrap();
+    let [attempt] = attempts.as_slice() else {
+        panic!("only the secondary row may reach the second provider")
+    };
+    assert_eq!(
+        Request::from_json(&attempt.body, limits()).unwrap().records[0].id,
+        20
+    );
 }
 
 #[test]

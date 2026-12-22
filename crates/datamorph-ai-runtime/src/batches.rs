@@ -196,9 +196,17 @@ impl Gate<'_> {
                 .await;
             BatchCompletion { batch_id, result }
         });
-        match order {
-            OutputOrder::Input => calls.buffered(max_in_flight.get()).left_stream(),
-            OutputOrder::Completion => calls.buffer_unordered(max_in_flight.get()).right_stream(),
-        }
+        buffer_calls(calls, max_in_flight, order)
+    }
+}
+
+pub(super) fn buffer_calls<F: Future>(
+    calls: impl Stream<Item = F>,
+    max_in_flight: NonZeroUsize,
+    order: OutputOrder,
+) -> impl Stream<Item = F::Output> {
+    match order {
+        OutputOrder::Input => calls.buffered(max_in_flight.get()).left_stream(),
+        OutputOrder::Completion => calls.buffer_unordered(max_in_flight.get()).right_stream(),
     }
 }

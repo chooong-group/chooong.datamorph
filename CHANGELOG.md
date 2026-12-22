@@ -34,6 +34,8 @@
   caching, recording or dispatch.
 - Split streamed AI batches at the request byte limit and report oversized
   records without interrupting subsequent records.
+- Route or skip AI records through host-selected gates with shared concurrency
+  and record-level results.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

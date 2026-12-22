@@ -74,6 +74,20 @@ The assembler holds at most one lookahead record within the request byte limit.
 Completed batches use the same concurrency limit, upstream backpressure and
 output order as `run_batches`.
 
+## Conditional routing
+
+Pass a stream of records and a deterministic host selector to
+`route_records`. The selector can return `Route::Skip`, select one of the
+host's prebound gates with `Route::Invoke`, or return a stable error.
+Only selected records reach a provider. The caller retains the original
+record for skipped rows. Each completion includes the original record ID.
+
+The selected gate controls the provider, operation, schema, write policy and
+limits. The routing stream executes one record per selected call. It shares
+one concurrency limit across all selected gates and supports input or
+completion order. Supply a bounded local selector, host-authorized inputs
+and per-provider field disclosure as needed.
+
 ## Graceful shutdown
 
 Use `StreamExt::take_until` from `futures-util` on the **input** passed to

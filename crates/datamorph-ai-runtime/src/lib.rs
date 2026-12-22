@@ -22,6 +22,7 @@ mod disclosure;
 mod rate_limit;
 mod response_reuse;
 mod retry;
+mod routing;
 pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
 pub use budget::{BudgetAllowance, BudgetedProvider, ProviderBudget, TokenPrices};
 pub use cache::{CachePolicy, CachedProvider};
@@ -30,6 +31,7 @@ pub use deduplicate::DeduplicatingProvider;
 pub use disclosure::FieldDisclosureProvider;
 pub use rate_limit::{RateLimitPolicy, RateLimitedProvider};
 pub use retry::{RetryPolicy, RetryProvider};
+pub use routing::{Route, RouteCompletion, RouteOutcome, RoutingSettings, route_records};
 
 /// A record's field updates. Raw JSON preserves exact numbers and distinguishes null and absence.
 pub type FieldUpdates = BTreeMap<String, Box<RawValue>>;
