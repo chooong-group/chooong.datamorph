@@ -1,0 +1,13 @@
+[package]
+name = "datamorph-ai-runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Deterministic AI provider result validation for DataMorph"
+license = "Apache-2.0"
+repository = "https://github.com/chooong-group/chooong.datamorph"
+publish = false
+
+[dependencies]
+datamorph-ai-contract = { path = "../datamorph-ai-contract" }
+serde_json = { version = "1.0", features = ["raw_value"] }

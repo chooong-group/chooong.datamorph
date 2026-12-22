@@ -8,6 +8,8 @@
   using host-supplied Draft 2020-12 JSON Schemas.
 - Configure mock and host-approved replay providers from versioned JSON
   in the standalone Rust AI contract.
+- Run provider batches through the standalone Rust AI Gate to validate result
+  schemas, writable fields and business rules before returning field updates.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

@@ -44,9 +44,9 @@ The core test with `--no-default-features` exercises the shared calendar,
 Parquet and flat text code using Cargo alone. The installed-wheel tests
 exercise the same code through the Python bindings.
 
-The [provider contract crate](crates/datamorph-ai-contract/README.md) has its
-own Cargo manifest and lockfile. Run its checks independently of the Python
-build.
+The [provider contract](crates/datamorph-ai-contract/README.md) and
+[AI Gate runtime](crates/datamorph-ai-runtime/README.md) have separate Cargo
+manifests and lockfiles. Run their checks independently of the Python build.
 
 ## Build and validate distributions
 
