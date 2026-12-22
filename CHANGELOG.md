@@ -60,6 +60,8 @@
 
 ### Fixed
 
+- Check a configured source digest once per Rust-backed run before staging
+  output. Compilation does not read the entire source to check the digest.
 - Preserve conventional Windows paths in Python file errors and use the
   approved Python UBL adapter when the system libxml2 is unavailable.
 - Preserve the operating-system error as the cause of a partial publication

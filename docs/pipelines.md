@@ -661,7 +661,8 @@ the schema raises `SourceRecordError` in abort mode. In reject mode it emits
 
 Each source accepts optional `min_rows`, `max_rows` and lowercase hex `sha256`.
 Set `min_rows: 1` to require data. Row counts cover the source before rejects and
-deduplication. The digest covers the original file bytes.
+deduplication. Each run checks the digest of the original file bytes before
+staging results or diagnostics.
 
 ### Parquet compatibility
 

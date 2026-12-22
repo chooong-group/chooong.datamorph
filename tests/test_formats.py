@@ -1322,8 +1322,9 @@ def test_ndjson_bom_missing_field_and_source_expectations(tmp_path: Path, native
     old = output.read_bytes()
     options["sha256"] = "0" * 64
     pipeline = Pipeline(make_config(options, sink))
+    plan = pipeline.compile_native() if native else pipeline.compile()
     with pytest.raises(SourceError, match="sha256"):
-        (pipeline.compile_native() if native else pipeline.compile()).run()
+        plan.run()
     assert output.read_bytes() == old
 
 

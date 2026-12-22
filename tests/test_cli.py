@@ -261,6 +261,23 @@ def test_cli_validates_the_schema_before_output_directories_exist(orders: Path) 
     assert not (orders.parent / "missing").exists()
 
 
+def test_source_digest_is_checked_by_run_before_publishing(orders: Path) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["source"]["sha256"] = "0" * 64
+    config["sink"]["overwrite"] = True
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    output = orders.parent / "output.ndjson"
+    output.write_bytes(b'{"amount":42}\n')
+
+    validated = cli(orders.parent, "validate", orders.name)
+    assert validated.returncode == 0, validated.stderr
+    failed = cli(orders.parent, "run", orders.name)
+    assert failed.returncode == 1, failed.stderr
+    error = json.loads(failed.stderr)["error"]
+    assert (error["code"], error["operation"]) == ("SOURCE_ERROR", "read_source")
+    assert output.read_bytes() == b'{"amount":42}\n'
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux filesystem policy")
 def test_cli_applies_host_roots_to_plan_and_run(orders: Path) -> None:
     root = orders.parent

@@ -235,7 +235,6 @@ class ExecutionPlan:
         """Stream to a private file and publish only after validation succeeds."""
         with file_errors(ErrorOperation.RUN):
             if self._native is not None:
-                self.check_source_digest()
                 report = self._native.run()
                 if report.manifest_file is None:
                     return replace(

@@ -925,13 +925,6 @@ impl FilePipeline {
         if let Some(target) = self.errors.as_mut() {
             target.path = error_key.clone().expect("resolved diagnostics path");
         }
-        if let Some(expected) = &self.checks.sha256
-            && crate::file_digest::sha256_hex(regular_file(&self.source)?)? != *expected
-        {
-            return Err(ExecutionError::Source(
-                "source sha256 does not match the configured digest",
-            ));
-        }
         if self
             .errors
             .as_ref()
@@ -1153,6 +1146,18 @@ impl FilePlan {
 
     fn run_with_budget(&self, budget: RunBudget) -> Result<FileReport, ExecutionError> {
         self.check_source_version()?;
+        if let Some(expected) = &self.checks.sha256 {
+            let source = &self.source;
+            let digest = regular_file(source)
+                .and_then(crate::file_digest::sha256_hex)
+                .map_err(|error| source_io(source, error))?;
+            self.check_source_version()?;
+            if digest != *expected {
+                return Err(ExecutionError::Source(
+                    "source sha256 does not match the configured digest",
+                ));
+            }
+        }
         let mut sink = self.sink.clone();
         let mut errors = self.errors.clone();
         // Resolve the actual parents before checking aliases or staging files.
