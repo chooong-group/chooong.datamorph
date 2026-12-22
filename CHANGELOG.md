@@ -10,6 +10,8 @@
   in the standalone Rust AI contract.
 - Run provider batches through the standalone Rust AI Gate to validate result
   schemas, writable fields and business rules before returning field updates.
+- Enforce batch deadlines while waiting for provider I/O and let Rust hosts
+  cancel an in-flight batch without exposing partial updates.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

@@ -26,7 +26,15 @@ batch can still return updates. A provider call, correlation, deadline or
 whole-response contract failure fails the batch. Usage remains optional.
 Replay results pass the same checks as live results.
 
-The caller applies accepted updates and decides how to handle rejected rows.
-It must also enforce the deadline on pending provider I/O. See
+The gate enforces the monotonic deadline even while provider I/O is pending
+and returns `AI_TIMEOUT` for the whole batch. Use `run_cancellable` with a
+host signal that wakes the task on completion to receive `AI_CANCELLED`.
+The gate forwards the same deadline to the provider and drops its future on
+timeout or cancellation. This stops local waiting. Remote providers are
+responsible for cancelling upstream work where their transport supports it.
+Business rule callbacks must be synchronous and bounded. The gate checks
+the deadline and cancellation before returning any updates.
+
+The caller applies accepted updates and decides how to handle rejected rows. See
 [the gate tests](tests/gate.rs) for mock and replay calls and
 [the provider contract](../datamorph-ai-contract/README.md) for registry setup.

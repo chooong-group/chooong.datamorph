@@ -1,12 +1,16 @@
 //! Validate results from explicitly registered providers before exposing field updates.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::{Future, pending, poll_fn};
+use std::pin::{Pin, pin};
+use std::task::Poll;
 use std::time::Instant;
 
 use datamorph_ai_contract::{
     ErrorCode, Limits, Operation, Outcome, OutputSchema, ProtocolVersion, Record, Registry,
     Request, Usage,
 };
+use futures_timer::Delay;
 use serde_json::value::RawValue;
 
 /// A record's field updates. Raw JSON preserves exact numbers and distinguishes null and absence.
@@ -34,9 +38,60 @@ pub struct Gate<'a> {
 }
 
 impl Gate<'_> {
-    /// Validate one batch of host-approved inputs. The host supplies a deterministic business
-    /// check and remains responsible for timing out pending provider I/O and applying updates.
+    /// Validate one batch of host-approved inputs before the deadline.
     pub async fn run(
+        &self,
+        batch_id: u32,
+        records: Vec<Record>,
+        deadline: Instant,
+        business_rules: impl Fn(u32, &FieldUpdates) -> bool + Send,
+    ) -> Result<BatchResult, ErrorCode> {
+        self.run_cancellable(batch_id, records, deadline, pending(), business_rules)
+            .await
+    }
+
+    /// As in `run`, with a caller-provided signal whose completion cancels the batch.
+    /// A timeout or cancellation drops the in-flight provider future.
+    pub async fn run_cancellable(
+        &self,
+        batch_id: u32,
+        records: Vec<Record>,
+        deadline: Instant,
+        cancellation: impl Future<Output = ()> + Send,
+        business_rules: impl Fn(u32, &FieldUpdates) -> bool + Send,
+    ) -> Result<BatchResult, ErrorCode> {
+        let mut batch = pin!(self.run_batch(batch_id, records, deadline, business_rules));
+        let mut cancellation = pin!(cancellation);
+        let mut timer = None;
+        poll_fn(|context| {
+            if cancellation.as_mut().poll(context).is_ready() {
+                return Poll::Ready(Err(ErrorCode::Cancelled));
+            }
+            if Instant::now() >= deadline {
+                return Poll::Ready(Err(ErrorCode::Timeout));
+            }
+            if let Poll::Ready(result) = batch.as_mut().poll(context) {
+                if cancellation.as_mut().poll(context).is_ready() {
+                    return Poll::Ready(Err(ErrorCode::Cancelled));
+                }
+                if Instant::now() >= deadline {
+                    return Poll::Ready(Err(ErrorCode::Timeout));
+                }
+                return Poll::Ready(result);
+            }
+
+            // Providers that finish on the first poll need no timer.
+            let timer = timer.get_or_insert_with(|| {
+                Delay::new(deadline.saturating_duration_since(Instant::now()))
+            });
+            Pin::new(timer)
+                .poll(context)
+                .map(|()| Err(ErrorCode::Timeout))
+        })
+        .await
+    }
+
+    async fn run_batch(
         &self,
         batch_id: u32,
         records: Vec<Record>,
@@ -72,9 +127,6 @@ impl Gate<'_> {
                 },
                 Outcome::Failure { id, error } => GateOutcome::Rejected { id, error },
             });
-        }
-        if Instant::now() >= deadline {
-            return Err(ErrorCode::Timeout);
         }
         Ok(BatchResult {
             batch_id: response.batch_id,

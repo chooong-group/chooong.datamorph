@@ -1,14 +1,16 @@
 use std::collections::BTreeSet;
-use std::future::Future;
+use std::future::{Future, pending, poll_fn};
 use std::num::NonZeroU32;
 use std::pin::pin;
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use datamorph_ai_contract::{
     Capabilities, ErrorCode, Limits, MockProvider, Operation, OutputSchema, ProtocolVersion,
-    Provider, Record, RecordedExchange, RecordingProvider, Registry, ReplayProvider,
+    Provider, ProviderFuture, Record, RecordedExchange, RecordingProvider, Registry,
+    ReplayProvider, Request,
 };
 use datamorph_ai_runtime::{Gate, GateOutcome};
 use serde_json::value::RawValue;
@@ -70,6 +72,128 @@ fn run_ready<T>(future: impl Future<Output = T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("the offline provider should complete without waiting"),
     }
+}
+
+#[derive(Default)]
+struct PendingCall {
+    deadline: Mutex<Option<Instant>>,
+    dropped: Mutex<bool>,
+}
+
+struct PendingProvider {
+    capabilities: Capabilities,
+    call: Arc<PendingCall>,
+}
+
+impl Provider for PendingProvider {
+    fn capabilities(&self) -> &Capabilities {
+        &self.capabilities
+    }
+
+    fn invoke<'a>(&'a self, _: &'a Request, _: Limits, deadline: Instant) -> ProviderFuture<'a> {
+        struct CallGuard<'a>(&'a PendingCall);
+
+        impl Drop for CallGuard<'_> {
+            fn drop(&mut self) {
+                *self.0.dropped.lock().unwrap() = true;
+            }
+        }
+
+        Box::pin(async move {
+            let _guard = CallGuard(&self.call);
+            *self.call.deadline.lock().unwrap() = Some(deadline);
+            pending().await
+        })
+    }
+}
+
+fn pending_registry(call: Arc<PendingCall>) -> Registry {
+    let provider = PendingProvider {
+        capabilities: mock("{}").capabilities().clone(),
+        call,
+    };
+    let mut registry = Registry::default();
+    registry
+        .register("pending".to_owned(), Box::new(provider))
+        .unwrap();
+    registry
+}
+
+struct Notify(mpsc::Sender<()>);
+
+impl Wake for Notify {
+    fn wake(self: Arc<Self>) {
+        let _ = self.0.send(());
+    }
+}
+
+#[test]
+fn deadline_wakes_gate_and_drops_a_pending_provider_call() {
+    let call = Arc::new(PendingCall::default());
+    let gate = Gate {
+        registry: &pending_registry(call.clone()),
+        provider_id: "pending",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &BTreeSet::new(),
+        limits: limits(),
+    };
+    assert!(matches!(
+        run_ready(gate.run(9, records(), Instant::now(), |_, _| panic!("no result"))),
+        Err(ErrorCode::Timeout)
+    ));
+    assert!(call.deadline.lock().unwrap().is_none());
+    let (wake, ready) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Notify(wake)));
+    let mut context = Context::from_waker(&waker);
+    let deadline = Instant::now() + Duration::from_millis(150);
+    let mut run = pin!(gate.run(9, records(), deadline, |_, _| panic!("no result")));
+    assert!(run.as_mut().poll(&mut context).is_pending());
+    assert_eq!(*call.deadline.lock().unwrap(), Some(deadline));
+    ready
+        .recv_timeout(Duration::from_secs(2))
+        .expect("deadline must wake the gate");
+    assert!(matches!(
+        run.as_mut().poll(&mut context),
+        Poll::Ready(Err(ErrorCode::Timeout))
+    ));
+    assert!(*call.dropped.lock().unwrap());
+}
+
+#[test]
+fn host_cancellation_drops_the_active_provider_call_before_the_deadline() {
+    let call = Arc::new(PendingCall::default());
+    let gate = Gate {
+        registry: &pending_registry(call.clone()),
+        provider_id: "pending",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &BTreeSet::new(),
+        limits: limits(),
+    };
+    let mut context = Context::from_waker(Waker::noop());
+    let cancelled = AtomicBool::new(false);
+    let cancellation = poll_fn(|_| {
+        if cancelled.load(Ordering::Relaxed) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut run = pin!(
+        gate.run_cancellable(9, records(), deadline, cancellation, |_, _| {
+            panic!("no result")
+        })
+    );
+    assert!(run.as_mut().poll(&mut context).is_pending());
+    assert_eq!(*call.deadline.lock().unwrap(), Some(deadline));
+    cancelled.store(true, Ordering::Relaxed);
+    assert!(matches!(
+        run.as_mut().poll(&mut context),
+        Poll::Ready(Err(ErrorCode::Cancelled))
+    ));
+    assert!(*call.dropped.lock().unwrap());
 }
 
 #[test]
