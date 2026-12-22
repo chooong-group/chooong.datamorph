@@ -9,12 +9,13 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use datamorph_ai_contract::{
-    Capabilities, ErrorCode, Limits, MockProvider, Operation, OutputSchema, ProtocolVersion,
-    Provider, ProviderFuture, Record, RecordedExchange, RecordingProvider, Registry,
-    ReplayProvider, Request,
+    Capabilities, ErrorCode, Limits, MockProvider, Operation, Outcome, OutputSchema,
+    ProtocolVersion, Provider, ProviderFuture, Record, RecordedExchange, RecordingProvider,
+    Registry, ReplayProvider, Request,
 };
 use datamorph_ai_runtime::{
-    BatchCompletion, BatchInput, BatchSettings, Gate, GateOutcome, OutputOrder,
+    BatchCompletion, BatchInput, BatchSettings, Gate, GateOutcome, OutputOrder, RetryPolicy,
+    RetryProvider,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use serde_json::value::RawValue;
@@ -552,6 +553,213 @@ impl Wake for Notify {
     fn wake(self: Arc<Self>) {
         let _ = self.0.send(());
     }
+}
+
+struct Attempt {
+    body: Vec<u8>,
+    deadline: Instant,
+    started: Instant,
+}
+
+enum ProviderScript {
+    BatchFailures(Vec<ErrorCode>),
+    RateLimitedRecord,
+}
+
+struct ScriptedProvider {
+    fixture: MockProvider,
+    script: ProviderScript,
+    attempts: Arc<Mutex<Vec<Attempt>>>,
+}
+
+impl Provider for ScriptedProvider {
+    fn capabilities(&self) -> &Capabilities {
+        self.fixture.capabilities()
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        request: &'a Request,
+        limits: Limits,
+        deadline: Instant,
+    ) -> ProviderFuture<'a> {
+        Box::pin(async move {
+            let failure = {
+                let mut attempts = self.attempts.lock().unwrap();
+                let failure = match &self.script {
+                    ProviderScript::BatchFailures(failures) => {
+                        failures.get(attempts.len()).copied()
+                    }
+                    ProviderScript::RateLimitedRecord => None,
+                };
+                attempts.push(Attempt {
+                    body: serde_json::to_vec(request).unwrap(),
+                    deadline,
+                    started: Instant::now(),
+                });
+                failure
+            };
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            let mut response = self.fixture.invoke(request, limits, deadline).await?;
+            if matches!(self.script, ProviderScript::RateLimitedRecord) {
+                let first = &mut response.outcomes[0];
+                *first = Outcome::Failure {
+                    id: first.id(),
+                    error: ErrorCode::RateLimit,
+                };
+            }
+            Ok(response)
+        })
+    }
+}
+
+fn retry_registry(
+    attempts: Arc<Mutex<Vec<Attempt>>>,
+    script: ProviderScript,
+    policy: RetryPolicy,
+) -> Registry {
+    let provider = ScriptedProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        script,
+        attempts,
+    };
+    let mut registry = Registry::default();
+    registry
+        .register(
+            "retry".to_owned(),
+            Box::new(RetryProvider::new(provider, policy)),
+        )
+        .unwrap();
+    registry
+}
+
+fn wait_for_gate<T>(future: impl Future<Output = T>) -> T {
+    let (wake, ready) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Notify(wake)));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+        ready
+            .recv_timeout(Duration::from_secs(2))
+            .expect("gate must wake after backoff");
+    }
+}
+
+#[test]
+fn retry_reuses_the_request_and_deadline_until_the_provider_accepts_it() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let policy = RetryPolicy {
+        max_attempts: limit(3),
+        initial_backoff_ms: limit(8),
+        max_backoff_ms: limit(12),
+    };
+    let gate = Gate {
+        registry: &retry_registry(
+            attempts.clone(),
+            ProviderScript::BatchFailures(vec![ErrorCode::RateLimit; 2]),
+            policy,
+        ),
+        provider_id: "retry",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let result = wait_for_gate(gate.run(9, records(), deadline, |_, _| true)).unwrap();
+    assert_eq!(result.batch_id, 9);
+    assert!(matches!(
+        result.outcomes.as_slice(),
+        [
+            GateOutcome::Accepted { id: 20, .. },
+            GateOutcome::Accepted { id: 10, .. }
+        ]
+    ));
+    let calls = attempts.lock().unwrap();
+    let [first, second, third] = calls.as_slice() else {
+        panic!("three attempts expected")
+    };
+    assert_eq!(first.body, second.body);
+    assert_eq!(first.body, third.body);
+    assert!(calls.iter().all(|attempt| attempt.deadline == deadline));
+    assert!(second.started.duration_since(first.started) >= Duration::from_millis(4));
+    assert!(third.started.duration_since(second.started) >= Duration::from_millis(6));
+}
+
+#[test]
+fn retry_stops_on_ambiguous_failures_attempt_exhaustion_and_insufficient_time() {
+    for (failure, max_attempts, backoff_ms, expected_error, expected_attempts) in [
+        (ErrorCode::Timeout, 3, 8, ErrorCode::Timeout, 1),
+        (ErrorCode::RateLimit, 2, 8, ErrorCode::RetryExhausted, 2),
+        (
+            ErrorCode::RateLimit,
+            3,
+            20_000,
+            ErrorCode::RetryExhausted,
+            1,
+        ),
+    ] {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let policy = RetryPolicy {
+            max_attempts: limit(max_attempts),
+            initial_backoff_ms: limit(backoff_ms),
+            max_backoff_ms: limit(backoff_ms),
+        };
+        let gate = Gate {
+            registry: &retry_registry(
+                attempts.clone(),
+                ProviderScript::BatchFailures(vec![failure; 3]),
+                policy,
+            ),
+            provider_id: "retry",
+            operation: Operation::Extract,
+            output_schema: &schema(),
+            write_fields: &BTreeSet::new(),
+            limits: limits(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            wait_for_gate(gate.run(9, records(), deadline, |_, _| panic!("no result"))).err(),
+            Some(expected_error)
+        );
+        assert_eq!(attempts.lock().unwrap().len(), expected_attempts);
+    }
+}
+
+#[test]
+fn retry_preserves_partial_provider_results_without_replaying_successful_records() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let policy = RetryPolicy {
+        max_attempts: limit(3),
+        initial_backoff_ms: limit(8),
+        max_backoff_ms: limit(12),
+    };
+    let gate = Gate {
+        registry: &retry_registry(attempts.clone(), ProviderScript::RateLimitedRecord, policy),
+        provider_id: "retry",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let result = run_ready(gate.run(9, records(), deadline, |_, _| true)).unwrap();
+    assert!(matches!(
+        result.outcomes.as_slice(),
+        [
+            GateOutcome::Rejected {
+                id: 20,
+                error: ErrorCode::RateLimit
+            },
+            GateOutcome::Accepted { id: 10, .. }
+        ]
+    ));
+    assert_eq!(attempts.lock().unwrap().len(), 1);
 }
 
 #[test]

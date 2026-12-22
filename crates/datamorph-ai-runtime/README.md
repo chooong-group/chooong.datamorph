@@ -90,3 +90,18 @@ let completions = gate.run_batches(
 
 Use the same input wrapper for `run_records`. Dropping the output stream
 immediately releases pending local provider calls.
+
+## Retry before provider execution
+
+Register a provider wrapped in `RetryProvider` to opt in to retries. Use
+the wrapper only for adapters whose batch-level `AI_RATE_LIMIT` guarantees
+that the request was rejected before execution. The wrapper retries that
+error with the same request, limits and deadline. It passes through other
+failures and responses, including responses with per-record errors.
+
+`RetryPolicy::max_attempts` includes the first call. Backoff ceilings double
+from `initial_backoff_ms` up to `max_backoff_ms`, and the delay is randomly
+selected from the upper half of the current ceiling. Exhausted attempts or
+an interval that would use the remaining deadline return
+`AI_RETRY_EXHAUSTED`. An elapsed deadline returns `AI_TIMEOUT`.
+Cancellation drops pending backoff along with the provider future.

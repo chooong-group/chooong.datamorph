@@ -18,6 +18,8 @@
   maximum wait or end of input.
 - Document and verify graceful shutdown of the standalone Rust AI Gate.
   Input admission stops while accepted batches and buffered records drain.
+- Offer opt-in provider retries for pre-execution rate-limit rejections,
+  with exponential backoff, jitter and a shared batch deadline.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,
