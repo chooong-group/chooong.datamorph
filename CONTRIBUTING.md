@@ -47,6 +47,12 @@ exercise the same code through the Python bindings.
 The [provider contract](crates/datamorph-ai-contract/README.md) and
 [AI Gate runtime](crates/datamorph-ai-runtime/README.md) have separate Cargo
 manifests and lockfiles. Run their checks independently of the Python build.
+The Core integration test enables `ai-gate` without enabling Python.
+
+```sh
+cargo test --locked --manifest-path datamorph-core/Cargo.toml \
+  --no-default-features --features ai-gate --test ai_gate
+```
 
 ## Build and validate distributions
 

@@ -36,6 +36,7 @@
   records without interrupting subsequent records.
 - Route or skip AI records through host-selected gates with shared concurrency
   and record-level results.
+- Expose the Rust AI Gate to Core hosts through the optional `ai-gate` feature.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

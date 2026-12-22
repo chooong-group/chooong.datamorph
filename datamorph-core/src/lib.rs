@@ -1,5 +1,9 @@
 //! Native DataMorph components and optional CPython bindings.
 
+/// Optional AI runtime for Rust hosts.
+#[cfg(feature = "ai-gate")]
+pub use datamorph_ai_runtime as ai_gate;
+
 pub mod business_days;
 pub mod calendar;
 pub mod cgroup;

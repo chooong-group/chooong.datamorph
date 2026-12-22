@@ -13,6 +13,9 @@ use datamorph_ai_contract::{
 use futures_timer::Delay;
 use serde_json::value::RawValue;
 
+/// Provider contract used by this runtime.
+pub use datamorph_ai_contract as contract;
+
 mod batches;
 mod budget;
 mod cache;

@@ -161,6 +161,9 @@ jobs:
       - run: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
       - run: cargo test --manifest-path datamorph-core/Cargo.toml --locked --no-default-features
       - run: >-
+          cargo test --manifest-path datamorph-core/Cargo.toml --locked --no-default-features
+          --features ai-gate --test ai_gate
+      - run: >-
           cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets --
           -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
       - name: Run Rust tests with the configured Python runtime

@@ -13,12 +13,14 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["python"]
+ai-gate = ["dep:datamorph-ai-runtime"]
 python = ["dep:pyo3", "dep:polars-core", "dep:polars-ffi"]
 
 [dependencies]
 base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
 chrono = { version = "=0.4.45", default-features = false }
 chrono-tz = { version = "=0.10.4", default-features = false }
+datamorph-ai-runtime = { path = "../crates/datamorph-ai-runtime", optional = true }
 eu-vat = "=0.1.11"
 icu_calendar = { version = "=2.4.0", default-features = false }
 indexmap = "=2.14.2"
