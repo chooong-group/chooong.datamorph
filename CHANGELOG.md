@@ -10,6 +10,8 @@
   in the standalone Rust AI contract.
 - Resume completed provider batches using host-managed checkpoints and
   suppress redispatch while the prior outcome is unknown.
+- Provide durable POSIX checkpoint storage for Rust hosts using the optional
+  AI Gate feature.
 - Run provider batches through the standalone Rust AI Gate to validate result
   schemas, writable fields and business rules before returning field updates.
 - Enforce batch deadlines while waiting for provider I/O and let Rust hosts

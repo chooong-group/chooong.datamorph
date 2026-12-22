@@ -39,6 +39,24 @@ The caller applies accepted updates and decides how to handle rejected rows. See
 [the gate tests](tests/gate.rs) for mock and replay calls and
 [the provider contract](../datamorph-ai-contract/README.md) for registry setup.
 
+## Checkpoint storage on POSIX
+
+With Core's `ai-gate` feature, Rust hosts can pass
+`rust::ai_gate::FileCheckpointStore::open(directory, limits, maximum_exchange_bytes)`
+to `contract::CheckpointProvider::new` with their provider. Open a private
+directory (mode 0700, owned by the service) on a local filesystem that
+supports atomic rename and directory syncing. Provision a separate directory
+per tenant, run, gate and provider configuration. Keep it stable and retain
+it for as long as the run can be resumed. Reuse the same batch IDs and request
+payloads after a restart.
+
+The store syncs an exclusive pending marker before dispatch and atomically
+replaces it with a synced response. Pending entries require reconciliation
+before another provider call can be considered. Checkpoints may contain
+disclosed inputs and raw provider output. Budget disk space and manage access,
+encryption and retention for the directory at the host. This adapter stores
+provider exchanges. The caller still applies updates and publishes outputs.
+
 ## Concurrent batches
 
 Pass a stream of prepared `BatchInput` values to `Gate::run_batches`. The host
