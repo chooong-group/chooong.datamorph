@@ -39,6 +39,9 @@
 
 ### Changed
 
+- Use one Rust file engine for all supported Python and standalone CLI
+  pipelines. Existing version 1 configurations, public Python entry points
+  and approved Python plugins keep their configuration and admission rules.
 - Compile CSV and NDJSON conversions without steps directly for Rust in
   abort mode, without constructing a Polars plan.
 - Use the Rust executor from `Pipeline.compile()` for file pipelines with

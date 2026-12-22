@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -23,12 +22,6 @@ if os.name == "posix":
     from chooong.datamorph.rust import (
         InvalidPublicationFile,
         RecoveryDirectory,
-        stage_generation_artifact,
-        sync_publication_directory,
-        write_publication_manifest,
-    )
-    from chooong.datamorph.rust import (
-        commit_publication_generation as _commit_publication_generation,
     )
 
 Count = Annotated[int, Field(ge=0)]
@@ -88,30 +81,6 @@ class PublicationManifest(BaseModel):
         if self.errors is not None and self.errors.name.casefold() == self.output.name.casefold():
             raise ValueError("publication output and diagnostics filenames must be distinct")
         return self
-
-
-def commit_publication_generation(
-    paths: tuple[Path, Path, Path, Path],
-    before_publish: Callable[[], None],
-    prepare_manifest: Callable[[], bool],
-    sync: Callable[[Path], None],
-) -> BaseException | None:
-    if os.name != "posix":
-        raise ValueError("generation publication requires POSIX file descriptors")
-    return _commit_publication_generation(paths, before_publish, prepare_manifest, sync)
-
-
-def sync_directory(path: Path) -> None:
-    sync_publication_directory(path)
-
-
-def write_artifact(staged: Path, folder: Path, name: str) -> PublicationArtifact:
-    size, sha256 = stage_generation_artifact(staged, folder, name)
-    return PublicationArtifact(name=name, size=size, sha256=sha256)
-
-
-def write_manifest(path: Path, manifest: PublicationManifest) -> None:
-    write_publication_manifest(path, manifest.model_dump_json().encode("utf-8"))
 
 
 def recover_publication(manifest: Path) -> PublicationManifest:

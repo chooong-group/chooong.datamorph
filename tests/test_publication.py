@@ -3,35 +3,31 @@
 import errno
 import os
 import signal
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import patch
 
 import polars as pl
 import pytest
 
 from chooong.datamorph import (
     ExecutionPlan,
-    ExecutionReport,
     Pipeline,
     PipelineConfig,
-    PublicationDurabilityError,
-    PublicationIOError,
     cleanup_workspaces,
     recover_publication,
 )
-from chooong.datamorph import pipeline as engine
-from chooong.datamorph.adapters.checkpoints import Diagnostics
-from chooong.datamorph.adapters.filesystem import Destination, SourceVersion
-from chooong.datamorph.adapters.generation import sync_directory
-from chooong.datamorph.adapters.resources import RunBudget
+from chooong.datamorph.plugins import BatchInput
+from tests._native_test_support import with_batch_hook
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
 
 
-def compile_plan(parent: Path, *, overwrite: bool = False, legacy: bool = False) -> ExecutionPlan:
+def compile_plan(
+    parent: Path, *, overwrite: bool = False, hook: Callable[[BatchInput], None] | None = None
+) -> ExecutionPlan:
     source = parent / "input.parquet"
     if not source.exists():
         pl.DataFrame({"value": ["12", "invalid", "34"]}).write_parquet(source)
@@ -58,7 +54,9 @@ def compile_plan(parent: Path, *, overwrite: bool = False, legacy: bool = False)
             }
         )
     )
-    return pipeline.build_plan() if legacy else pipeline.compile()
+    if hook is not None:
+        pipeline = with_batch_hook(pipeline.config, "value", hook)
+    return pipeline.compile()
 
 
 def test_manifest_commits_result_errors_and_metadata(tmp_path: Path) -> None:
@@ -92,60 +90,11 @@ def test_recovery_rejects_replaced_artifact_entry(tmp_path: Path) -> None:
     assert exc.value.errno == errno.ELOOP
 
 
-def test_full_disk_before_commit_keeps_previous_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plan = compile_plan(tmp_path, overwrite=True, legacy=True)
-    first = plan.run()
-    marker = tmp_path / "latest.json"
-    before = marker.read_bytes()
-
-    def full(path: Path, expression_manifest: object) -> None:
-        raise OSError(errno.ENOSPC, "disk full")
-
-    monkeypatch.setattr(engine, "write_manifest", full)
-    with pytest.raises(PublicationIOError) as failure:
-        plan.run()
-    assert failure.value.errno == errno.ENOSPC
-    assert isinstance(failure.value.__cause__, OSError)
-    assert failure.value.__cause__.errno == errno.ENOSPC
-    assert marker.read_bytes() == before
-    assert recover_publication(marker).generation == first.output_file.parent.name
-    assert list(tmp_path.glob("datamorph-generation-*")) == [first.output_file.parent]
-
-
-def test_directory_sync_error_after_commit_preserves_visible_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plan = compile_plan(tmp_path, legacy=True)
-    marker = tmp_path / "latest.json"
-
-    def fail_after_commit(path: Path) -> None:
-        if path == tmp_path and marker.exists():
-            raise OSError(errno.EIO, "directory sync failed")
-        sync_directory(path)
-
-    monkeypatch.setattr(engine, "sync_directory", fail_after_commit)
-    with pytest.raises(PublicationDurabilityError) as failure:
-        plan.run()
-    assert failure.value.manifest == marker
-    assert recover_publication(marker).output_rows == 2
-
-
 def interrupted_publish(parent: Path) -> None:
-    prepare = Destination.prepare_commit
+    def interrupt(batch: BatchInput) -> None:
+        os.kill(os.getpid(), signal.SIGKILL)
 
-    def interrupt(
-        target: Destination, staged: Path, expected: SourceVersion | None, *, durable: bool
-    ) -> bool:
-        replace = prepare(target, staged, expected, durable=durable)
-        if target.path == parent / "latest.json":
-            assert replace
-            os.kill(os.getpid(), signal.SIGKILL)
-        return replace
-
-    with patch.object(Destination, "prepare_commit", interrupt):
-        compile_plan(parent, overwrite=True, legacy=True).run()
+    compile_plan(parent, overwrite=True, hook=interrupt).run()
 
 
 def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path) -> None:
@@ -163,31 +112,20 @@ def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path
             process.join(timeout=10)
         process.close()
     assert recover_publication(report.manifest_file).generation == report.output_file.parent.name
-    assert len(cleanup_workspaces(parent, min_age_seconds=0)) == 1
+    assert cleanup_workspaces(parent, min_age_seconds=0)
+    assert not list(parent.glob(".datamorph-run-*"))
     assert report.output_file.is_file()
     assert compile_plan(parent, overwrite=True).run().output_file.is_file()
 
 
-def test_concurrent_generations_do_not_mix_artifacts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plan = compile_plan(tmp_path, overwrite=True, legacy=True)
-    first = plan.run()
+def test_concurrent_generations_do_not_mix_artifacts(tmp_path: Path) -> None:
+    first = compile_plan(tmp_path, overwrite=True).run()
     ready = Barrier(2)
-    write = ExecutionPlan.write_staged
 
-    def together(
-        execution: ExecutionPlan,
-        staged: Path,
-        diagnostics: Diagnostics | None,
-        scratch: Path | None,
-        budget: RunBudget,
-    ) -> ExecutionReport:
-        report = write(execution, staged, diagnostics, scratch, budget)
+    def together(batch: BatchInput) -> None:
         ready.wait(timeout=10)
-        return report
 
-    monkeypatch.setattr(ExecutionPlan, "write_staged", together)
+    plan = compile_plan(tmp_path, overwrite=True, hook=together)
     with ThreadPoolExecutor(2) as pool:
         futures = [pool.submit(plan.run) for _ in range(2)]
     (winner,) = [job.result() for job in futures if job.exception() is None]

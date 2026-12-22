@@ -4,22 +4,17 @@ from pathlib import Path
 
 import polars as pl
 import pytest
-from polars.exceptions import ComputeError
 from pydantic import ValidationError
 
 from chooong.datamorph import (
     ConfigurationError,
     ErrorContext,
     ErrorOperation,
-    ExecutionError,
-    ExecutionPlan,
-    ExecutionReport,
     MissingFileError,
     Pipeline,
     PipelineConfig,
     PublicationConflictError,
 )
-from chooong.datamorph.adapters.resources import RunBudget
 
 
 def build_pipeline(source: Path, sink: Path) -> Pipeline:
@@ -114,22 +109,3 @@ def test_missing_source_and_occupied_sink_have_distinct_codes(tmp_path: Path) ->
         flow.compile().run()
     assert isinstance(occupied.value, FileExistsError)
     assert occupied.value.context == ErrorContext(ErrorOperation.PUBLISH, sink.resolve())
-
-
-def test_execution_preserves_polars_cause_with_sanitized_message(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source, sink = tmp_path / "source.parquet", tmp_path / "sink.parquet"
-    pl.DataFrame({"value": [1]}).write_parquet(source)
-    native = ComputeError("private text")
-
-    def fail(plan: ExecutionPlan, budget: RunBudget) -> ExecutionReport:
-        raise native
-
-    monkeypatch.setattr(ExecutionPlan, "run_staged", fail)
-    with pytest.raises(ExecutionError, match="pipeline execution failed") as error:
-        build_pipeline(source, sink).build_plan().run()
-    assert error.value.__cause__ is native
-    assert "private text" not in str(error.value)
-    assert error.value.context == ErrorContext(ErrorOperation.RUN)

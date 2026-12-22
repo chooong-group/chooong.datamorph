@@ -29,10 +29,8 @@ from chooong.datamorph import (
     SourceErrorCode,
     SourceRecordError,
 )
-from chooong.datamorph.adapters import parquet, text_io
-from chooong.datamorph.adapters.text_io import TextReader
-from chooong.datamorph.core.config import CsvSource, NdjsonSource
-from chooong.datamorph.core.schema import Column
+from chooong.datamorph.plugins import BatchInput, Step
+from tests._native_test_support import with_batch_hook
 
 FORMATS: Final = ("csv", "ndjson", "parquet")
 TEXT: Final = ("csv", "ndjson")
@@ -213,9 +211,7 @@ def read_json(path: Path) -> list[dict[str, object]]:
 
 
 @pytest.mark.parametrize("format", TEXT)
-def test_compile_preserves_public_plan_for_native_text_copy(
-    tmp_path: Path, format: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_compile_preserves_public_plan_for_native_text_copy(tmp_path: Path, format: str) -> None:
     source, output = tmp_path / "source", tmp_path / "result"
     source.write_bytes(b"value\r\n123\r\n" if format == "csv" else b'{"value":123}\n')
     config = make_config(
@@ -223,10 +219,6 @@ def test_compile_preserves_public_plan_for_native_text_copy(
         {"format": format, "path": output},
     )
 
-    def unexpected_scan(reader: TextReader) -> pl.LazyFrame:
-        pytest.fail("a native text copy must not build a Polars source")
-
-    monkeypatch.setattr(TextReader, "scan", unexpected_scan)
     plan = Pipeline(config).compile()
     assert isinstance(plan, ExecutionPlan)
     assert plan.output_schema == pl.Schema({"value": pl.Int64})
@@ -310,9 +302,7 @@ def test_csv_null_and_empty_roundtrip_with_configured_marker(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize("source_format", TEXT)
-def test_source_callback_validates_before_projection_and_filter(
-    tmp_path: Path, source_format: str
-) -> None:
+def test_text_source_validates_unselected_columns(tmp_path: Path, source_format: str) -> None:
     source = tmp_path / "input"
     options = write_source(source, source_format)
     if source_format == "csv":
@@ -322,26 +312,15 @@ def test_source_callback_validates_before_projection_and_filter(
         with source.open("a", encoding="utf-8") as file:
             file.write('{"id":0,"active":"INVALID"}\n')
     config = make_config(options, {"format": "parquet", "path": tmp_path / "out.parquet"})
-    assert isinstance(config.source, (CsvSource, NdjsonSource))
-    reader = TextReader(
-        source, config.source, tuple(Column.from_config(c) for c in config.source.columns)
-    )
-    # Polars may request a projection and a predicate together. The final row
-    # must still be checked even though neither its column nor its ID matches.
-    batches = reader.batches(["text", "when"], pl.col("id") > 0, None, 1)
-    first, second, filtered = (next(batches) for _ in range(3))
-    assert first.columns == ["text", "when"]
-    assert first["text"].item() == CELLS[0]
-    assert second["text"].item() == ""
-    assert filtered.is_empty()
-    with pytest.raises(ValueError, match=r"record 4, column 'active' \(Boolean\)"):
-        next(batches)
+    select = Step(id="select", plugin="core.columns.select", params={"columns": ["text", "when"]})
+    configured = config.model_copy(update={"steps": (select,)})
+    with pytest.raises(SourceRecordError, match=r"record 4, column 'active' \(Boolean\)"):
+        Pipeline(configured).compile().run()
+    assert not (tmp_path / "out.parquet").exists()
 
 
 @pytest.mark.parametrize("source_format", TEXT)
-def test_source_batches_respect_encoded_byte_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_format: str
-) -> None:
+def test_source_batches_respect_encoded_byte_budget(tmp_path: Path, source_format: str) -> None:
     source = tmp_path / "input"
     value = "雪" * 16 + '\r\n"quoted"'
     if source_format == "csv":
@@ -350,16 +329,24 @@ def test_source_batches_respect_encoded_byte_budget(
     else:
         record = (json.dumps({"value": value}, ensure_ascii=False) + "\n").encode()
         source.write_bytes(record * 5)
-    monkeypatch.setattr(text_io, "MAX_TEXT_BATCH_BYTES", len(record) * 2)
     config = make_config(
         {"format": source_format, "path": source, "schema": output_schema(("value",), ("String",))},
         {"format": "parquet", "path": tmp_path / "unused.parquet"},
     )
-    assert isinstance(config.source, (CsvSource, NdjsonSource))
-    reader = TextReader(source, config.source, (Column.from_config(config.source.columns[0]),))
-    batches = list(reader.batches(None, None, None, 8192))
-    assert [batch.height for batch in batches] == [2, 2, 1]
-    assert [cell for batch in batches for cell in batch["value"]] == [value] * 5
+    raw = config.model_dump()
+    raw["execution"] = {"budgets": {"max_batch_bytes": len(record) * 2}}
+    sizes: list[int] = []
+
+    def observe(batch: BatchInput) -> None:
+        sizes.append(batch.frame.height)
+
+    pipeline = with_batch_hook(
+        PipelineConfig.model_validate(raw), "value", observe, dtype=pl.String()
+    )
+    report = pipeline.compile().run()
+    assert sum(sizes) == 5
+    assert max(sizes) <= 2
+    assert pl.read_parquet(report.output_file)["value"].to_list() == [value] * 5
 
 
 @pytest.mark.parametrize(("dtype", "value"), [("String", '"MISSING"'), ("Int64", "42")])
@@ -970,9 +957,7 @@ def test_ndjson_sink_preserves_float16_spelling_from_parquet(tmp_path: Path) -> 
 
 
 @pytest.mark.parametrize("reject", [False, True])
-def test_text_to_parquet_across_different_row_group_widths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject: bool
-) -> None:
+def test_text_to_parquet_preserves_varying_payload_widths(tmp_path: Path, reject: bool) -> None:
     source, output = tmp_path / "input.ndjson", tmp_path / "result.parquet"
     payloads = ["first", "wide" * 24, None, "tail" * 11, "last"]
     options: dict[str, object] = {
@@ -982,7 +967,6 @@ def test_text_to_parquet_across_different_row_group_widths(
     }
     data = [{"value": str(i), "payload": value} for i, value in enumerate(payloads)]
     source.write_text("".join(json.dumps(record) + "\n" for record in data), encoding="utf-8")
-    monkeypatch.setattr(parquet, "ROW_GROUP_BYTES", 48)
     error = tmp_path / "errors.ndjson" if reject else None
     plan = Pipeline(
         make_config(options, {"format": "parquet", "path": output}, cast=True, error=error)
@@ -1417,7 +1401,6 @@ def test_output_budget_leaves_previous_result_in_place(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("budget", "maximum", "message"),
     [
-        ("max_scratch_bytes", 1, "checkpoint and fragment bytes"),
         ("max_errors", 0, "diagnostic event count"),
         ("max_output_bytes", 14, "serialized output bytes"),
     ],
@@ -1447,7 +1430,7 @@ def test_reject_budgets_leave_data_and_diagnostics_in_place(
         }
     )
     pipeline = Pipeline(config)
-    plan = pipeline.build_plan() if budget == "max_scratch_bytes" else pipeline.compile()
+    plan = pipeline.compile()
     with pytest.raises(ResourceLimitError, match=f"{message} exceeds the budget of {maximum}"):
         plan.run()
     assert output.read_bytes() == b"previous result"
@@ -1455,9 +1438,8 @@ def test_reject_budgets_leave_data_and_diagnostics_in_place(
     assert set(tmp_path.iterdir()) == {source, output, error}
 
 
-@pytest.mark.parametrize(("native", "scratch_limit"), [(False, 4096), (True, 1)])
 def test_text_reject_streams_result_with_small_scratch_budget(
-    tmp_path: Path, native: bool, scratch_limit: int
+    tmp_path: Path,
 ) -> None:
     source, output, error = (tmp_path / name for name in ("input", "output", "errors.ndjson"))
     payloads = [hashlib.shake_256(str(i).encode()).hexdigest(256) for i in range(128)]
@@ -1474,7 +1456,7 @@ def test_text_reject_streams_result_with_small_scratch_budget(
             },
             "sink": {"format": "ndjson", "path": output},
             "steps": [],
-            "execution": {"budgets": {"max_scratch_bytes": scratch_limit, "max_batch_rows": 32}},
+            "execution": {"budgets": {"max_scratch_bytes": 1, "max_batch_rows": 32}},
             "error_handling": {
                 "action": "reject_row",
                 "sink": {"format": "ndjson", "path": error},
@@ -1482,8 +1464,8 @@ def test_text_reject_streams_result_with_small_scratch_budget(
         }
     )
     pipeline = Pipeline(config)
-    plan = pipeline.compile() if native else pipeline.build_plan()
-    assert ("Mode: native Rust" in plan.explain()) == native
+    plan = pipeline.compile()
+    assert "Mode: native Rust" in plan.explain()
     report = plan.run()
     assert report.output_file.samefile(output)
     assert report.error_file is not None

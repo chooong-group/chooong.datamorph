@@ -4,9 +4,6 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
-
-from chooong.datamorph.adapters.acl import set_extended_acl
 
 if sys.platform == "win32":
     from ctypes import WinDLL, WinError
@@ -14,14 +11,7 @@ if sys.platform == "win32":
 
     from chooong.datamorph.rust import windows_publication_identity
 else:
-    from chooong.datamorph.rust import PublicationLock, prepare_publication_permissions
-
-
-def set_publication_permissions(staged: Path, destination: Path | None, *, durable: bool) -> None:
-    if sys.platform == "win32":
-        set_extended_acl(staged, destination)
-    else:
-        prepare_publication_permissions(staged, destination, durable)
+    from chooong.datamorph.rust import PublicationLock
 
 
 @contextmanager
@@ -59,37 +49,3 @@ def publication_lock(directory: Path) -> Iterator[None]:
             yield
         finally:
             lock.close()
-
-
-def entry_exists(path: Path) -> bool:
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return False
-    return True
-
-
-def probe_entry(first: Path, second: Path) -> bool:
-    with first.open("xb"):
-        pass
-    try:
-        return entry_exists(second)
-    finally:
-        first.unlink()
-
-
-def missing_names_alias(directory: Path, first: str, second: str) -> bool:
-    # Probe the names with their full spelling inside a private child. Check
-    # inheritance with a short mixed-case marker, including on per-directory
-    # case-sensitive filesystems.
-    with TemporaryDirectory(prefix=".datamorph-Case-", dir=directory) as path:
-        private = Path(path)
-        parent_folds = entry_exists(private.with_name(private.name.replace("-Case-", "-case-")))
-        child_folds = probe_entry(private / "Case", private / "case")
-        aliases = probe_entry(private / first, private / second)
-        if parent_folds == child_folds:
-            return aliases
-        # A mount can choose a different default for new directories. Test
-        # directly there with an exclusive, randomly namespaced sibling.
-        prefix = private.name + "-"
-        return probe_entry(directory / (prefix + first), directory / (prefix + second))

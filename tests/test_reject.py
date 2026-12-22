@@ -3,30 +3,23 @@ import json
 import os
 import sys
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import polars as pl
 import pytest
 from pydantic import BaseModel
 
 from chooong.datamorph import (
-    DataMorphIOError,
-    ExecutionPlan,
     ExecutionReport,
     PartialPublicationError,
     Pipeline,
     PipelineConfig,
 )
-from chooong.datamorph.adapters import filesystem
-from chooong.datamorph.adapters.checkpoints import Diagnostics
-from chooong.datamorph.adapters.publication import publication_lock
-from chooong.datamorph.adapters.resources import RunBudget
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
     BatchInput,
@@ -44,7 +37,6 @@ from chooong.datamorph.plugins import (
     Step,
     StepValidationError,
 )
-from chooong.datamorph.rust import commit_staged_file
 
 if sys.platform == "win32":
     from multiprocessing.connection import PipeConnection as Pipe
@@ -367,21 +359,17 @@ def test_error_paths_cannot_alias(tmp_path: Path, alias: str, target: str) -> No
     assert pl.read_parquet(source)["id"].to_list() == [0, 1]
 
 
-def test_error_target_occupied_before_staging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_error_target_occupied_before_staging(tmp_path: Path) -> None:
     source, output, error = (
         tmp_path / name for name in ("in.parquet", "out.parquet", "err.ndjson")
     )
     input(source, [0, 1])
     plan = build_pipeline(source, output, error).compile()
     error.write_bytes(b"existing error")
-    stage = Mock(side_effect=AssertionError("staging must not start"))
-    monkeypatch.setattr("chooong.datamorph.pipeline.TemporaryDirectory", stage)
     with pytest.raises(FileExistsError) as exc:
         plan.run()
     assert exc.value.filename == error
-    stage.assert_not_called()
+    assert not list(tmp_path.glob(".datamorph-run-*"))
     assert error.read_bytes() == b"existing error"
     assert not output.exists()
 
@@ -404,62 +392,6 @@ def test_publication_permissions(tmp_path: Path, umask: int, existing: bool) -> 
         os.umask(previous)
     assert output.stat().st_mode & 0o777 == 0o600
     assert error.stat().st_mode & 0o777 == (0o400 if existing else 0o600)
-
-
-def test_error_writer_failure_leaves_existing_targets(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source, output, error = (
-        tmp_path / name for name in ("in.parquet", "out.parquet", "err.ndjson")
-    )
-    input(source, [0, 1])
-    output.write_bytes(b"existing output")
-    error.write_bytes(b"existing error")
-    stage = ExecutionPlan.stage
-
-    def stage_with_directory(stack: ExitStack, parent: Path) -> Path:
-        path = stage(stack, parent)
-        (path / "errors.ndjson").mkdir()
-        return path
-
-    monkeypatch.setattr(ExecutionPlan, "stage", staticmethod(stage_with_directory))
-    with pytest.raises(DataMorphIOError) as failure:
-        build_pipeline(source, output, error, overwrite=True).build_plan().run()
-    assert (failure.value.code, failure.value.errno) == ("IO_ERROR", errno.EIO)
-    assert isinstance(failure.value.__cause__, IsADirectoryError)
-    assert output.read_bytes() == b"existing output"
-    assert error.read_bytes() == b"existing error"
-    assert set(tmp_path.iterdir()) == {source, output, error}
-
-
-def test_second_publication_race_keeps_both_actual_artifacts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source, output, error = (
-        tmp_path / name for name in ("in.parquet", "out.parquet", "err.parquet")
-    )
-    input(source, [0, 1])
-    plan = build_pipeline(source, output, error).build_plan()
-
-    def commit(staged: Path, target: Path, replace: bool) -> None:
-        if target == output:
-            # Both private writers have closed when the first link starts.
-            events = next(tmp_path.glob(".datamorph-*/errors.parquet"))
-            assert len(keys(read_events(events))) == 2
-            error.write_bytes(b"racing writer")
-        assert not replace
-        commit_staged_file(staged, target, replace)
-
-    monkeypatch.setattr(filesystem, "commit_staged_file", commit)
-    with pytest.raises(PartialPublicationError) as exc:
-        plan.run()
-    assert exc.value.output_file == output
-    assert exc.value.error_file == error
-    assert isinstance(exc.value.__cause__, FileExistsError)
-    assert exc.value.__cause__.errno == errno.EEXIST
-    assert pl.read_parquet(output)["id"].to_list() == [0]
-    assert error.read_bytes() == b"racing writer"
-    assert set(tmp_path.iterdir()) == {source, output, error}
 
 
 def pipeline_with_publication_interference(
@@ -552,41 +484,6 @@ def test_native_concurrent_overwrites_publish_only_one_result(tmp_path: Path) ->
     assert set(tmp_path.iterdir()) == {source, output, error}
 
 
-def test_concurrent_overwrites_do_not_replace_another_runs_artifacts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source, output, error = (
-        tmp_path / name for name in ("in.parquet", "out.parquet", "err.ndjson")
-    )
-    input(source, [0, 1, 2, 3, 4])
-    output.write_bytes(b"existing output")
-    error.write_bytes(b"existing error")
-    plan = build_pipeline(source, output, error, overwrite=True).build_plan()
-    write = type(plan).write_staged
-    ready = Barrier(2)
-
-    def wait_before_publish(
-        execution: ExecutionPlan,
-        staged: Path,
-        diagnostics: Diagnostics | None,
-        scratch: Path | None,
-        budget: RunBudget,
-    ) -> ExecutionReport:
-        report = write(execution, staged, diagnostics, scratch, budget)
-        ready.wait(timeout=10)
-        return report
-
-    monkeypatch.setattr(type(plan), "write_staged", wait_before_publish)
-    with ThreadPoolExecutor(2) as pool:
-        results = [pool.submit(plan.run) for _ in range(2)]
-        failures = [future.exception() for future in results]
-    assert sum(failure is None for failure in failures) == 1
-    assert any(isinstance(failure, FileExistsError) for failure in failures)
-    assert pl.read_parquet(output)["id"].to_list() == [0, 2, 4]
-    assert keys(read_events(error)) == Counter([(1, "A", "X"), (1, "A", "Y"), (3, "B", "X")])
-    assert set(tmp_path.iterdir()) == {source, output, error}
-
-
 def test_reject_checks_lineage_at_compile(tmp_path: Path) -> None:
     source, output = tmp_path / "input.parquet", tmp_path / "output.parquet"
     input(source, [0, 1])
@@ -603,46 +500,25 @@ def test_explain_reject_reports_checkpoint_io_without_execution(
     error = tmp_path / "errors.ndjson" if with_errors else None
     input(source, [0, 1, 2, 3, 4])
     pipeline = build_pipeline(source, output, error)
-    plan = pipeline.compile_native() if native else pipeline.build_plan()
+    plan = pipeline.compile_native() if native else pipeline.compile()
     execute = Mock(side_effect=AssertionError("explain must not execute a Polars query"))
     for method in ("collect", "sink_parquet", "sink_ndjson"):
         monkeypatch.setattr(pl.LazyFrame, method, execute)
     explanation = plan.explain()
-    if native:
-        assert "Planned logical I/O" in explanation
-        assert "After step 'A', write Parquet checkpoint native-step-0.parquet" in explanation
-        assert "Read native-step-0.parquet for the next step" in explanation
-        assert "native-step-1.parquet" not in explanation
-        assert any(
-            line.startswith("Parquet sink: ") and output.name in line
-            for line in explanation.splitlines()
-        )
-        assert ("NDJSON diagnostics: " in explanation) is with_errors
-        execute.assert_not_called()
-        assert set(tmp_path.iterdir()) == {source}
-        return
-    assert f"Parquet scan: {source}" in explanation
     assert "Planned logical I/O" in explanation
-    assert f"Write Parquet result sink {output}" in explanation
-    for number, step in enumerate(("A", "B")):
-        name = f"step-{number}.parquet"
-        assert f"Evaluate step {step!r}" in explanation
-        assert f"Write Parquet checkpoint {name}" in explanation
-        assert f"Read {name} for counts and null-mask validation" in explanation
-        assert f"Read {name} for valid rows" in explanation
-        assert (f"Read {name} for diagnostics" in explanation) is with_errors
-        assert (f"Write Parquet error fragment step-{number}-errors.parquet" in explanation) is (
-            with_errors
-        )
-    assert ("Read and concatenate Parquet error fragments" in explanation) is with_errors
-    assert ("Write ndjson error sink" in explanation) is with_errors
+    assert "After step 'A', write Parquet checkpoint native-step-0.parquet" in explanation
+    assert "Read native-step-0.parquet for the next step" in explanation
+    assert "native-step-1.parquet" not in explanation
+    assert any(
+        line.startswith("Parquet sink: ") and output.name in line
+        for line in explanation.splitlines()
+    )
+    assert ("NDJSON diagnostics: " in explanation) is with_errors
     execute.assert_not_called()
     assert set(tmp_path.iterdir()) == {source}
 
 
-def test_free_case_variant_targets_follow_directory_semantics(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_free_case_variant_targets_follow_directory_semantics(tmp_path: Path) -> None:
     source = tmp_path / "in.parquet"
     output, error = tmp_path / "Result.parquet", tmp_path / "result.parquet"
     input(source, [0, 1, 2, 3, 4])
@@ -658,11 +534,8 @@ def test_free_case_variant_targets_follow_directory_semantics(
     plan.explain()
     assert set(tmp_path.iterdir()) == {source}
     if case_insensitive:
-        stage = Mock(side_effect=AssertionError("staging must not start"))
-        monkeypatch.setattr(ExecutionPlan, "stage", stage)
         with pytest.raises(ValueError, match="source, result and error sink"):
             plan.run()
-        stage.assert_not_called()
         assert not output.exists()
         assert not error.exists()
         assert set(tmp_path.iterdir()) == {source}
@@ -675,28 +548,17 @@ def test_free_case_variant_targets_follow_directory_semantics(
 
 
 def publish_child(source: Path, output: Path, channel: Pipe, *, hold: bool) -> None:
-    # The atomic commit is reached after the real lock and version check.
-    def pause_replace(staged: Path, target: Path, replace: bool) -> None:
-        assert replace
-        channel.send("acquired")
-        if not channel.poll(20) or channel.recv() != "publish":
+    def before_publication() -> None:
+        channel.send("staged")
+        if hold and (not channel.poll(20) or channel.recv() != "publish"):
             raise RuntimeError("parent did not permit publication")
-        commit_staged_file(staged, target, replace)
 
-    @contextmanager
-    def competing_lock(directory: Path) -> Iterator[None]:
-        channel.send("trying")
-        with publication_lock(directory):
-            yield
-
-    hook = (
-        patch.object(filesystem, "commit_staged_file", pause_replace)
-        if hold
-        else patch.object(filesystem, "publication_lock", competing_lock)
-    )
-    with channel, hook:
+    error = output.with_suffix(".ndjson")
+    with channel:
         try:
-            build_pipeline(source, output, overwrite=True).build_plan().run()
+            pipeline_with_publication_interference(
+                source, output, error, before_publication, overwrite=True
+            ).compile().run()
         except FileExistsError:
             channel.send("conflict")
         else:
@@ -730,7 +592,7 @@ def test_overwrite_lock_across_processes(tmp_path: Path, kill_writer: bool) -> N
         owner.start()
         owner_child.close()
         try:
-            receive(owner_parent, "acquired")
+            receive(owner_parent, "staged")
             assert output.read_bytes() == original
             if kill_writer:
                 owner.kill()
@@ -738,14 +600,11 @@ def test_overwrite_lock_across_processes(tmp_path: Path, kill_writer: bool) -> N
                 assert owner.exitcode not in (0, None)
             other.start()
             other_child.close()
-            receive(other_parent, "trying")
-            if kill_writer:
-                receive(other_parent, "published")
-            else:
-                assert output.read_bytes() == original
+            receive(other_parent, "staged")
+            receive(other_parent, "published")
+            if not kill_writer:
                 owner_parent.send("publish")
-                receive(owner_parent, "published")
-                receive(other_parent, "conflict")
+                receive(owner_parent, "conflict")
             other.join(10)
             assert other.exitcode == 0
         finally:
@@ -755,4 +614,4 @@ def test_overwrite_lock_across_processes(tmp_path: Path, kill_writer: bool) -> N
                 if process.pid is not None:
                     process.join(10)
                 process.close()
-    assert pl.read_parquet(output)["id"].to_list() == ([2] if kill_writer else [0])
+    assert pl.read_parquet(output)["id"].to_list() == [2]

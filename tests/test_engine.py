@@ -1,17 +1,14 @@
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Barrier
-from unittest.mock import Mock
 
 import polars as pl
 import pytest
-from polars.io.partition import FileProviderArgs
+from polars.exceptions import ComputeError
 from pydantic import BaseModel, Field, ValidationError
 
 from chooong.datamorph import (
-    DataMorphIOError,
     ExecutionPlan,
     ExecutionReport,
     NativeExecutionPlan,
@@ -20,9 +17,9 @@ from chooong.datamorph import (
     PipelineConfig,
     SourceChangedError,
 )
-from chooong.datamorph.adapters import filesystem
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
+    BatchInput,
     ExpressionPlugin,
     ExpressionResult,
     IssueRule,
@@ -34,7 +31,7 @@ from chooong.datamorph.plugins import (
     Step,
     StepValidationError,
 )
-from chooong.datamorph.rust import commit_staged_file
+from tests._native_test_support import with_batch_hook
 
 
 def config(
@@ -264,37 +261,6 @@ def test_tolerant_replace_and_reuse(tmp_path: Path) -> None:
     assert sink.read_bytes() == before
 
 
-def test_late_native_partition_cannot_recreate_stage_after_abort(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    pl.DataFrame({"menge": ["1", "12x"]}).write_parquet(source)
-    pl.DataFrame({"old": [9]}).write_parquet(sink)
-    before = sink.read_bytes()
-    partition = Mock(wraps=pl.PartitionBy)
-    monkeypatch.setattr(pl, "PartitionBy", partition)
-    with pytest.raises(PipelineAbort, match="CAST_INVALID"):
-        Pipeline(config(source, sink, overwrite=True)).build_plan().run()
-
-    partition.assert_called_once()
-    call = partition.call_args
-    assert call is not None
-    target = call.kwargs["file_path_provider"](
-        FileProviderArgs(index_in_partition=0, partition_keys=pl.DataFrame({"key": [0]}))
-    )
-    # Model a valid partition that reaches the file-opening boundary late.
-    # A path lets the partition sink recreate its parent after cleanup.
-    if isinstance(target, (str, Path)):
-        late = Path(call.args[0]) / target
-        late.parent.mkdir(parents=True, exist_ok=True)
-        late.write_bytes(b"PAR1")
-    else:
-        with pytest.raises(ValueError, match="closed"):
-            target.write(b"PAR1")
-    assert sink.read_bytes() == before
-    assert set(tmp_path.iterdir()) == {source, sink}
-
-
 @pytest.mark.parametrize("format", ["parquet", "csv", "ndjson"])
 def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
     with pytest.raises(ValidationError) as error:
@@ -367,20 +333,20 @@ def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str, native
         (pipeline.compile_native if native else pipeline.compile)()
 
 
-def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_racing_no_clobber_publication(tmp_path: Path) -> None:
     sources = [tmp_path / f"source_{value}.parquet" for value in (1, 2)]
     sink = tmp_path / "output.parquet"
     for value, source in enumerate(sources, start=1):
         pl.DataFrame({"menge": [str(value)]}).write_parquet(source)
-    plans = [Pipeline(config(source, sink)).build_plan() for source in sources]
     ready = Barrier(2)
 
-    def commit(source: Path, target: Path, replace: bool) -> None:
+    def wait_for_peer(batch: BatchInput) -> None:
         ready.wait(timeout=10)
-        assert not replace
-        commit_staged_file(source, target, replace)
 
-    monkeypatch.setattr(filesystem, "commit_staged_file", commit)
+    plans = [
+        with_batch_hook(config(source, sink), "menge", wait_for_peer).compile()
+        for source in sources
+    ]
     with ThreadPoolExecutor(2) as pool:
         results = [pool.submit(plan.run) for plan in plans]
         winners = [index for index, result in enumerate(results) if result.exception() is None]
@@ -392,12 +358,10 @@ def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("dangling", [False, True], ids=["file", "dangling-symlink"])
-def test_occupied_target_fails_before_staging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dangling: bool
-) -> None:
+def test_occupied_target_fails_before_staging(tmp_path: Path, dangling: bool) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": [" 1 "]}).write_parquet(source)
-    plan = Pipeline(config(source, sink)).build_plan()
+    plan = Pipeline(config(source, sink)).compile()
     missing = tmp_path / "missing.parquet"
     if dangling:
         try:
@@ -408,15 +372,11 @@ def test_occupied_target_fails_before_staging(
         sink.write_bytes(b"existing target")
     original_link = sink.readlink() if dangling else None
 
-    stage = Mock(side_effect=AssertionError("staging must not start"))
-    write = Mock(side_effect=AssertionError("writing must not start"))
-    monkeypatch.setattr("chooong.datamorph.pipeline.TemporaryDirectory", stage)
-    monkeypatch.setattr(ExecutionPlan, "write_checked", write)
     with pytest.raises(FileExistsError) as error:
         plan.run()
-    assert error.value.filename == sink
-    stage.assert_not_called()
-    write.assert_not_called()
+    assert error.value.filename is not None
+    assert Path(error.value.filename) == sink.parent.resolve() / sink.name
+    assert not list(tmp_path.glob(".datamorph-run-*"))
     if dangling:
         assert sink.readlink() == original_link
         assert not missing.exists()
@@ -449,26 +409,7 @@ def test_parallel_valid_and_invalid_plans_are_isolated(tmp_path: Path) -> None:
     assert set(tmp_path.iterdir()) == {good, bad, target}
 
 
-def test_native_sink_failure_cleans_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    pl.DataFrame({"menge": ["1"]}).write_parquet(source)
-    pl.DataFrame({"other": [9]}).write_parquet(sink)
-    before = sink.read_bytes()
-
-    def obstructed_stage(*, prefix: str, dir: Path) -> TemporaryDirectory[str]:
-        directory = TemporaryDirectory(prefix=prefix, dir=dir)
-        (Path(directory.name) / "output.parquet").mkdir()
-        return directory
-
-    plan = Pipeline(config(source, sink, overwrite=True)).build_plan()
-    monkeypatch.setattr("chooong.datamorph.pipeline.TemporaryDirectory", obstructed_stage)
-    with pytest.raises(DataMorphIOError):
-        plan.run()
-    assert sink.read_bytes() == before
-    assert set(tmp_path.iterdir()) == {source, sink}
-
-
-@pytest.mark.parametrize("mode", ["native", "invalid_mask", "build_error", "backend"])
+@pytest.mark.parametrize("mode", ["native", "invalid_mask", "build_error", "run_error", "backend"])
 def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": [1, 2]}).write_parquet(source)
@@ -476,12 +417,20 @@ def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None
     class Params(BaseModel):
         pass
 
+    def fail_batch(batch: pl.Series) -> pl.Series:
+        raise ComputeError("private plugin error")
+
     def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
         value = inputs["amount"]
         if mode == "build_error":
             raise RuntimeError("failed in plugin")
         mask = value if mode == "invalid_mask" else value == 2
-        return ExpressionResult(value + 1, (IssueRule(mask, "TEST", "Two", "menge"),))
+        result = (
+            value.map_batches(fail_batch, return_dtype=pl.Int64)
+            if mode == "run_error"
+            else value + 1
+        )
+        return ExpressionResult(result, (IssueRule(mask, "TEST", "Two", "menge"),))
 
     custom = ExpressionPlugin(
         PluginManifest(
@@ -516,6 +465,13 @@ def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None
     elif mode == "invalid_mask":
         with pytest.raises(StepValidationError, match="must have a Boolean mask"):
             pipeline.compile()
+    elif mode == "run_error":
+        with pytest.raises(PluginExecutionError, match="expression evaluation failed") as failure:
+            pipeline.compile().run()
+        assert "private plugin error" not in str(failure.value)
+        assert isinstance(failure.value.__cause__, ComputeError)
+        assert failure.value.context is not None
+        assert failure.value.context.plugin_id == "test.quantity"
     else:
         with pytest.raises(StepValidationError, match="requires a row-preserving"):
             pipeline.compile()

@@ -2,25 +2,20 @@
 
 from __future__ import annotations
 
-import errno
 import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 from platform import system
 
-from chooong.datamorph.adapters.publication import publication_lock, set_publication_permissions
 from chooong.datamorph.core.config import ErrorFormat
 from chooong.datamorph.core.errors import (
     ConfigurationError,
-    ErrorContext,
     ErrorOperation,
-    PublicationConflictError,
     SecurityError,
     SourceError,
     file_errors,
 )
-from chooong.datamorph.rust import commit_staged_file
 
 if os.name == "posix":
     from chooong.datamorph.rust import (
@@ -113,68 +108,15 @@ def same_file(first: Path, second: Path) -> bool:
     return before is not None and after is not None and os.path.samestat(before, after)
 
 
-def occupied(path: Path) -> PublicationConflictError:
-    failure = PublicationConflictError(errno.EEXIST, os.strerror(errno.EEXIST), path)
-    failure.context = ErrorContext(ErrorOperation.PUBLISH, path)
-    return failure
-
-
 @dataclass(frozen=True, slots=True)
 class Destination:
     path: Path
     overwrite: bool
 
-    def check(self, *, require_absent: bool = False) -> None:
-        if (
-            require_absent
-            and not self.overwrite
-            and stat_if_present(self.path, follow_symlinks=False)
-        ):
-            raise occupied(self.path)
+    def check(self) -> None:
         info = stat_if_present(self.path)
         if info is not None and not stat.S_ISREG(info.st_mode):
             raise ValueError(f"sink must be a regular file: {self.path}")
-
-    def snapshot(self) -> SourceVersion | None:
-        info = stat_if_present(self.path, follow_symlinks=False)
-        return SourceVersion.from_stat(info) if info is not None else None
-
-    def publish(self, staged: Path, expected: SourceVersion | None) -> None:
-        if self.overwrite and expected is not None:
-            with publication_lock(self.path.parent):
-                self.commit(staged, expected)
-        else:
-            self.commit(staged, expected)
-
-    def commit(
-        self, staged: Path, expected: SourceVersion | None, *, durable: bool = False
-    ) -> None:
-        with file_errors(ErrorOperation.PUBLISH, self.path):
-            self.commit_file(staged, expected, durable=durable)
-
-    def commit_file(self, staged: Path, expected: SourceVersion | None, *, durable: bool) -> None:
-        replace = self.prepare_commit(staged, expected, durable=durable)
-        commit_staged_file(staged, self.path, replace=replace)
-
-    def prepare_commit(
-        self, staged: Path, expected: SourceVersion | None, *, durable: bool
-    ) -> bool:
-        current = None
-        if self.overwrite and expected is not None:
-            current = stat_if_present(self.path, follow_symlinks=False)
-            if current is None or SourceVersion.from_stat(current) != expected:
-                raise occupied(self.path)
-            if not stat.S_ISREG(current.st_mode):
-                raise OSError(
-                    errno.EINVAL, "overwrite requires a regular destination entry", self.path
-                )
-        set_publication_permissions(
-            staged, self.path if current is not None else None, durable=durable
-        )
-        if current is not None and self.snapshot() != expected:
-            raise occupied(self.path)
-        # A free name always uses no-clobber, even if overwrite was enabled.
-        return self.overwrite and expected is not None
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,10 +24,20 @@ datamorph run pipeline.json
 
 `validate` and `explain` inspect the source schema without running a sink.
 Use `run` to validate the records. The CLI accepts local JSON configuration
-files up to 8 MiB. It uses the same [publication and recovery guarantees](pipelines.md#target-publication)
-as Python.
+files up to 8 MiB. The wheel's CLI and the standalone runner use the same
+Rust file engine. Existing version 1 configuration files work with either
+entry point. See [publication and recovery](pipelines.md#target-publication).
 
 ## Native CLI
+
+Build the standalone runner from a checkout with the pinned Rust toolchain.
+
+```bash
+cargo build --manifest-path datamorph-core/Cargo.toml --release --locked --no-default-features --bin datamorph-native
+```
+
+The binary is in `datamorph-core/target/release/` and is named
+`datamorph-native.exe` on Windows.
 
 `datamorph-native plugins list` returns the sorted IDs available to a native
 pipeline. The default list contains the bundled native plugins. Supply

@@ -2,13 +2,14 @@
 
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from chooong.datamorph import ExecutionPlan, ExecutionReport, Pipeline, PipelineConfig
-from chooong.datamorph.adapters.checkpoints import Diagnostics
-from chooong.datamorph.adapters.resources import RunBudget
+from chooong.datamorph import ExecutionPlan, Pipeline, PipelineConfig
+from chooong.datamorph.plugins import BatchInput
+from tests._native_test_support import with_batch_hook
 
 if sys.platform == "win32":
     from ctypes import POINTER, WinDLL, WinError, byref, c_void_p, create_string_buffer
@@ -47,7 +48,11 @@ pytestmark = pytest.mark.skipif(
 
 
 def compile_plan(
-    parent: Path, *, overwrite: bool = False, manifest: Path | None = None, legacy: bool = False
+    parent: Path,
+    *,
+    overwrite: bool = False,
+    manifest: Path | None = None,
+    hook: Callable[[BatchInput], None] | None = None,
 ) -> ExecutionPlan:
     source = parent / "source.csv"
     source.write_text("id\n1\nbad\n2\n", encoding="utf-8")
@@ -76,7 +81,9 @@ def compile_plan(
     if manifest is not None:
         raw["publication"] = {"manifest": manifest, "overwrite": overwrite}
     pipeline = Pipeline(PipelineConfig.model_validate(raw))
-    return pipeline.build_plan() if legacy else pipeline.compile()
+    if hook is not None:
+        pipeline = with_batch_hook(pipeline.config, "id", hook)
+    return pipeline.compile()
 
 
 def mac_acl(path: Path) -> list[str]:
@@ -137,9 +144,7 @@ def assert_private(path: Path) -> None:
         assert set(principals.splitlines()) == {"S-1-3-4", "S-1-5-18"}
 
 
-def test_new_files_and_staging_do_not_inherit_public_acl(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_new_files_and_staging_do_not_inherit_public_acl(tmp_path: Path) -> None:
     if sys.platform == "darwin":
         args = [
             "/bin/chmod",
@@ -150,22 +155,14 @@ def test_new_files_and_staging_do_not_inherit_public_acl(
     else:
         args = ["icacls.exe", str(tmp_path), "/grant", "*S-1-5-32-545:(OI)(CI)(RX)"]
     subprocess.run(args, check=True, capture_output=True, timeout=10)
-    write = ExecutionPlan.write_staged
 
-    def inspect(
-        plan: ExecutionPlan,
-        staged: Path,
-        diagnostics: Diagnostics | None,
-        scratch: Path | None,
-        budget: RunBudget,
-    ) -> ExecutionReport:
-        assert_private(staged.parent)
-        assert diagnostics is not None
-        assert_private(diagnostics.path.parent)
-        return write(plan, staged, diagnostics, scratch, budget)
+    def inspect(batch: BatchInput) -> None:
+        workspaces = list(tmp_path.glob(".datamorph-run-*"))
+        assert len(workspaces) >= 2
+        for workspace in workspaces:
+            assert_private(workspace)
 
-    monkeypatch.setattr(ExecutionPlan, "write_staged", inspect)
-    report = compile_plan(tmp_path, legacy=True).run()
+    report = compile_plan(tmp_path, hook=inspect).run()
     assert report.error_file is not None
     assert_private(report.output_file)
     assert_private(report.error_file)

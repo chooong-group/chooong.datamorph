@@ -22,13 +22,18 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 A plan is reusable while its source is unchanged. Recompile after modifying
 or replacing the input. [Complete run](quickstart.md) · [File formats and limits](pipelines.md)
 
-`compile()` returns an `ExecutionPlan`. In abort mode, CSV and NDJSON
-conversions without transformation steps are planned directly in Rust.
-`run()` and `explain()` also use Rust for file pipelines with bundled
-plugins and supported registered Python expressions and batches. Registry
-replacements run the registered implementation.
+`compile()` validates the Python API contract and binds the Rust file plan.
+`run()` and `explain()` use that plan for all supported file pipelines.
+Registered Python expressions and batches run through the plugin adapter.
+Registry replacements run the registered implementation.
 If the operating system does not provide libxml2, admitted UBL steps
 use the Python UBL adapter within the Rust file executor.
+
+Existing version 1 configurations and documented Python imports work with the
+updated wheel. Recompile a plan after upgrading. Python plugin installation and
+approval still use the registry and `execution.allow_python_batch`.
+The [CLI guide](cli.md) covers installation of the standalone runner, host
+options, generation recovery and workspace cleanup.
 
 ## Native file execution
 
@@ -137,7 +142,7 @@ record values. Inspect chained causes only in a trusted debugging environment.
 | `UnicodeEncodeError` | A CSV header or cell cannot be written in the selected encoding. `start` and `end` refer to the original text. The exception's `object` contains placeholders. |
 | `DataMorphIOError` | A filesystem operation failed. Missing files and denied access have dedicated subclasses. |
 | `SecurityError` | A host policy rejected the operation, for example `PathPolicyError`. |
-| `ExecutionError` | Polars could not complete execution. The original cause is chained. |
+| `ExecutionError` | The executor could not complete the run. A Python plugin failure is reported as `PluginExecutionError`. |
 | `StepValidationError` | A step cannot be resolved, for example an unknown ID, invalid parameters, a missing column or wrong input dtype. |
 | `PluginRegistrationError` | Plugin loading or registration fails, for example a duplicate ID. |
 | `PluginExecutionError` | A plugin callback or its execution contract fails. |

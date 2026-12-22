@@ -658,17 +658,12 @@ def test_core_operations_across_reject_checkpoints(
         }
     )
     pipeline = Pipeline(config, registry=registry)
-    plan = pipeline.compile_native() if native else pipeline.build_plan()
+    plan = pipeline.compile_native() if native else pipeline.compile()
     explanation = plan.explain()
-    if native:
-        assert [
-            line for line in explanation.splitlines() if "write Parquet checkpoint" in line
-        ] == [
-            "  After step 'quantity', write Parquet checkpoint native-step-0.parquet",
-            "  After step 'required', write Parquet checkpoint native-step-4.parquet",
-        ]
-    else:
-        assert explanation.count("Write Parquet checkpoint") == 3
+    assert [line for line in explanation.splitlines() if "write Parquet checkpoint" in line] == [
+        "  After step 'quantity', write Parquet checkpoint native-step-0.parquet",
+        "  After step 'required', write Parquet checkpoint native-step-4.parquet",
+    ]
     report = plan.run()
     result = pl.read_parquet(target)
     assert result.columns == ["__datamorph_issue_1", "id", "__datamorph_issue_0"]
