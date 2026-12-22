@@ -14,8 +14,10 @@ use futures_timer::Delay;
 use serde_json::value::RawValue;
 
 mod batches;
+mod circuit_breaker;
 mod retry;
 pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
+pub use circuit_breaker::{CircuitBreakerPolicy, CircuitBreakerProvider};
 pub use retry::{RetryPolicy, RetryProvider};
 
 /// A record's field updates. Raw JSON preserves exact numbers and distinguishes null and absence.

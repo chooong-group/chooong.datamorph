@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::future::{Future, pending, poll_fn};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::pin;
@@ -14,10 +14,11 @@ use datamorph_ai_contract::{
     Registry, ReplayProvider, Request,
 };
 use datamorph_ai_runtime::{
-    BatchCompletion, BatchInput, BatchSettings, Gate, GateOutcome, OutputOrder, RetryPolicy,
-    RetryProvider,
+    BatchCompletion, BatchInput, BatchSettings, CircuitBreakerPolicy, CircuitBreakerProvider, Gate,
+    GateOutcome, OutputOrder, RetryPolicy, RetryProvider,
 };
 use futures_util::stream::{self, Stream, StreamExt};
+use futures_util::task::AtomicWaker;
 use serde_json::value::RawValue;
 
 const EXACT: &str = "99999999999999999999999999999.123456789";
@@ -648,6 +649,190 @@ fn wait_for_gate<T>(future: impl Future<Output = T>) -> T {
             .recv_timeout(Duration::from_secs(2))
             .expect("gate must wake after backoff");
     }
+}
+
+#[derive(Default)]
+struct CallRelease {
+    ready: AtomicBool,
+    waker: AtomicWaker,
+}
+
+impl CallRelease {
+    async fn wait(&self) {
+        poll_fn(|context| {
+            self.waker.register(context.waker());
+            if self.ready.load(Ordering::Acquire) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    fn release(&self) {
+        self.ready.store(true, Ordering::Release);
+        self.waker.wake();
+    }
+}
+
+enum CircuitStep {
+    Reject(ErrorCode),
+    Wait(Arc<CallRelease>, Result<(), ErrorCode>),
+    Accept,
+}
+
+struct CircuitFixture {
+    fixture: MockProvider,
+    steps: Arc<Mutex<VecDeque<CircuitStep>>>,
+}
+
+impl Provider for CircuitFixture {
+    fn capabilities(&self) -> &Capabilities {
+        self.fixture.capabilities()
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        request: &'a Request,
+        limits: Limits,
+        deadline: Instant,
+    ) -> ProviderFuture<'a> {
+        Box::pin(async move {
+            let step = self
+                .steps
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected upstream call");
+            match step {
+                CircuitStep::Reject(error) => return Err(error),
+                CircuitStep::Wait(release, result) => {
+                    release.wait().await;
+                    result?;
+                }
+                CircuitStep::Accept => {}
+            }
+            self.fixture.invoke(request, limits, deadline).await
+        })
+    }
+}
+
+fn circuit_registry(
+    steps: Arc<Mutex<VecDeque<CircuitStep>>>,
+    threshold: u32,
+    cooldown_ms: u32,
+) -> Registry {
+    let provider = CircuitBreakerProvider::new(
+        CircuitFixture {
+            fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+            steps,
+        },
+        CircuitBreakerPolicy {
+            failure_threshold: limit(threshold),
+            cooldown_ms: limit(cooldown_ms),
+        },
+    );
+    let mut registry = Registry::default();
+    registry
+        .register("circuit".to_owned(), Box::new(provider))
+        .unwrap();
+    registry
+}
+
+#[test]
+fn circuit_allows_one_probe_and_ignores_outcomes_from_before_recovery() {
+    use ErrorCode::{ProviderUnavailable, RateLimit};
+
+    let old_release = Arc::new(CallRelease::default());
+    let steps = Arc::new(Mutex::new(VecDeque::from([
+        CircuitStep::Reject(ProviderUnavailable),
+        CircuitStep::Reject(RateLimit),
+        CircuitStep::Wait(old_release.clone(), Err(ProviderUnavailable)),
+        CircuitStep::Reject(ProviderUnavailable),
+        CircuitStep::Wait(Arc::new(CallRelease::default()), Ok(())),
+        CircuitStep::Accept,
+        CircuitStep::Reject(ProviderUnavailable),
+        CircuitStep::Accept,
+    ])));
+    let cooldown_ms = 250;
+    let gate = Gate {
+        registry: &circuit_registry(steps.clone(), 2, cooldown_ms),
+        provider_id: "circuit",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut context = Context::from_waker(Waker::noop());
+    let run = |batch| gate.run(batch, records(), deadline, |_, _| true);
+    assert_eq!(run_ready(run(1)).err(), Some(ProviderUnavailable));
+    assert_eq!(run_ready(run(2)).err(), Some(RateLimit));
+    let mut old = pin!(run(3));
+    assert!(old.as_mut().poll(&mut context).is_pending());
+    assert_eq!(run_ready(run(4)).err(), Some(ProviderUnavailable));
+    assert_eq!(run_ready(run(5)).err(), Some(ProviderUnavailable));
+    assert_eq!(steps.lock().unwrap().len(), 4);
+
+    let cooldown = Duration::from_millis(u64::from(cooldown_ms));
+    wait_for_gate(futures_timer::Delay::new(cooldown));
+    let mut probe = Box::pin(run(6));
+    assert!(probe.as_mut().poll(&mut context).is_pending());
+    assert_eq!(run_ready(run(7)).err(), Some(ProviderUnavailable));
+    assert_eq!(steps.lock().unwrap().len(), 3);
+    drop(probe);
+    assert_eq!(run_ready(run(8)).err(), Some(ProviderUnavailable));
+    assert_eq!(steps.lock().unwrap().len(), 3);
+
+    wait_for_gate(futures_timer::Delay::new(cooldown));
+    assert!(run_ready(run(9)).is_ok());
+    assert_eq!(run_ready(run(10)).err(), Some(ProviderUnavailable));
+    old_release.release();
+    assert!(matches!(
+        old.as_mut().poll(&mut context),
+        Poll::Ready(Err(ProviderUnavailable))
+    ));
+    let recovered = run_ready(run(11)).expect("an old failure must not reopen the circuit");
+    assert!(
+        recovered
+            .outcomes
+            .iter()
+            .all(|row| matches!(row, GateOutcome::Accepted { .. }))
+    );
+    assert!(steps.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
+    let steps = Arc::new(Mutex::new(VecDeque::from([
+        CircuitStep::Wait(Arc::new(CallRelease::default()), Ok(())),
+        CircuitStep::Wait(Arc::new(CallRelease::default()), Ok(())),
+        CircuitStep::Accept,
+    ])));
+    let gate = Gate {
+        registry: &circuit_registry(steps.clone(), 1, 5_000),
+        provider_id: "circuit",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut cancelled = Box::pin(gate.run(1, records(), deadline, |_, _| true));
+    assert!(cancelled.as_mut().poll(&mut context).is_pending());
+    drop(cancelled);
+    let timeout = Instant::now() + Duration::from_millis(150);
+    assert_eq!(
+        wait_for_gate(gate.run(2, records(), timeout, |_, _| true)).err(),
+        Some(ErrorCode::Timeout)
+    );
+    assert_eq!(
+        run_ready(gate.run(3, records(), deadline, |_, _| true)).err(),
+        Some(ErrorCode::ProviderUnavailable)
+    );
+    assert_eq!(steps.lock().unwrap().len(), 1);
 }
 
 #[test]

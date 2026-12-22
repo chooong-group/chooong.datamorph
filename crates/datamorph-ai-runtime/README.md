@@ -105,3 +105,20 @@ selected from the upper half of the current ceiling. Exhausted attempts or
 an interval that would use the remaining deadline return
 `AI_RETRY_EXHAUSTED`. An elapsed deadline returns `AI_TIMEOUT`.
 Cancellation drops pending backoff along with the provider future.
+
+## Circuit breaker
+
+Register a provider wrapped in `CircuitBreakerProvider` to isolate availability
+failures. Each registration starts closed with its own failure count and
+cooldown. Create separate registrations where circuit state must be isolated
+between tenants or endpoints.
+
+Batch-level `AI_PROVIDER_UNAVAILABLE` and `AI_TIMEOUT` count toward
+`failure_threshold`. A returned batch response resets the count while the
+circuit is closed. Other failures, including rate limits and caller
+cancellation before the deadline, leave that count alone. After the threshold
+is reached the circuit responds with `AI_PROVIDER_UNAVAILABLE` until
+`cooldown_ms` has passed. The next eligible caller makes a single probe.
+If it returns a batch response, ordinary calls resume. If it fails or is
+dropped, the cooldown restarts. Results from calls admitted before recovery
+cannot change the recovered circuit.

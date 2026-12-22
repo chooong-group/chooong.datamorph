@@ -20,6 +20,8 @@
   Input admission stops while accepted batches and buffered records drain.
 - Offer opt-in provider retries for pre-execution rate-limit rejections,
   with exponential backoff, jitter and a shared batch deadline.
+- Offer a per-provider circuit breaker with a failure threshold, cooldown
+  and a single recovery probe.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,
