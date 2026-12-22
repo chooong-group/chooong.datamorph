@@ -223,3 +223,17 @@ Missing fields stay absent, null stays explicit and an empty allowlist sends
 an empty object per record. The wrapper validates the source and projected
 requests under the same request limits. Invalid inputs fail the batch before
 any provider call. The gate's output schema and write policy apply separately.
+
+## Error, review and quarantine diagnostics
+
+`IssueOutputs` writes diagnostic metadata as NDJSON to three host-owned
+sinks. Pass each batch or routing completion to the writer and choose a
+destination from its stable error code and location. The writer emits one
+entry for each rejected record and one entry for a batch-level failure.
+An error from the single-record routing path carries the original record ID.
+Accepted updates and skipped records produce no diagnostic entries.
+
+Entries contain the scope, applicable IDs and error code. Use these IDs to
+locate original records in host storage if authorized. The host owns sink
+publication and recovery from write errors. The writer propagates I/O
+errors and leaves already written entries in the sink.

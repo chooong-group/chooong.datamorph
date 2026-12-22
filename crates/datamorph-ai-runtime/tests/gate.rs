@@ -16,9 +16,9 @@ use datamorph_ai_contract::{
 use datamorph_ai_runtime::{
     BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider, CachePolicy,
     CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, DeduplicatingProvider,
-    FieldDisclosureProvider, Gate, GateOutcome, OutputOrder, ProviderBudget, RateLimitPolicy,
-    RateLimitedProvider, RetryPolicy, RetryProvider, Route, RouteOutcome, RoutingSettings,
-    TokenPrices, route_records,
+    FieldDisclosureProvider, Gate, GateOutcome, IssueDestination, IssueOutputs, OutputOrder,
+    ProviderBudget, RateLimitPolicy, RateLimitedProvider, RetryPolicy, RetryProvider, Route,
+    RouteOutcome, RoutingSettings, TokenPrices, route_records,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use futures_util::task::AtomicWaker;
@@ -1086,6 +1086,90 @@ fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
         Some(ErrorCode::ProviderUnavailable)
     );
     assert_eq!(steps.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn issue_outputs_route_gate_failures_without_raw_payloads_and_propagate_io_errors() {
+    let mut registry = Registry::default();
+    registry
+        .register(
+            "fixture".to_owned(),
+            Box::new(mock(&format!(r#"{{"total":{EXACT}}}"#))),
+        )
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "fixture",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let batch = BatchCompletion {
+        batch_id: 1,
+        result: run_ready(gate.run(1, records(), deadline, |id, _| id == 10)),
+    };
+    let expired = BatchCompletion {
+        batch_id: 2,
+        result: run_ready(gate.run(2, records(), Instant::now(), |_, _| true)),
+    };
+    let mut routed = pin!(route_records(
+        stream::iter(records()),
+        RoutingSettings {
+            timeout_ms: limit(5_000),
+            max_in_flight: NonZeroUsize::MIN,
+            order: OutputOrder::Input
+        },
+        &|record| if record.id == 20 {
+            Err(ErrorCode::SecurityViolation)
+        } else {
+            Ok(Route::Skip)
+        },
+        &|_, _, _| true,
+    ));
+    let mut errors = Vec::new();
+    let mut review = Vec::new();
+    let mut quarantine = Vec::new();
+    let select = |issue: datamorph_ai_runtime::GateIssue| match issue.code {
+        ErrorCode::BusinessRuleViolation => IssueDestination::Review,
+        ErrorCode::SecurityViolation => IssueDestination::Quarantine,
+        _ => IssueDestination::Error,
+    };
+    let mut sinks = IssueOutputs {
+        errors: &mut errors,
+        review: &mut review,
+        quarantine: &mut quarantine,
+    };
+    sinks.write_batch(&batch, select).unwrap();
+    sinks.write_batch(&expired, select).unwrap();
+    while let Some(completion) = run_ready(routed.next()) {
+        sinks.write_route(&completion, select).unwrap();
+    }
+    let result = batch.result.as_ref().unwrap();
+    assert!(matches!(
+        result.outcomes[1],
+        GateOutcome::Accepted { id: 10, .. }
+    ));
+    assert_eq!(
+        errors,
+        b"{\"scope\":\"batch\",\"batch_id\":2,\"code\":\"AI_TIMEOUT\"}\n"
+    );
+    assert_eq!(review, b"{\"scope\":\"record\",\"batch_id\":1,\"record_id\":20,\"code\":\"AI_BUSINESS_RULE_VIOLATION\"}\n");
+    assert_eq!(
+        quarantine,
+        b"{\"scope\":\"routing\",\"record_id\":20,\"code\":\"AI_SECURITY_VIOLATION\"}\n"
+    );
+    let mut short_buffer: &mut [u8] = &mut [];
+    let mut sinks = IssueOutputs {
+        errors: &mut short_buffer,
+        review: &mut review,
+        quarantine: &mut quarantine,
+    };
+    assert_eq!(
+        sinks.write_batch(&expired, select).unwrap_err().kind(),
+        std::io::ErrorKind::WriteZero
+    );
 }
 
 #[test]

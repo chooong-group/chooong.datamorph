@@ -106,6 +106,7 @@ dependencies = [
  "futures-timer",
  "futures-util",
  "getrandom",
+ "serde",
  "serde_json",
 ]
 

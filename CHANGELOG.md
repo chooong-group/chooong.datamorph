@@ -36,6 +36,8 @@
   records without interrupting subsequent records.
 - Route or skip AI records through host-selected gates with shared concurrency
   and record-level results.
+- Write redacted AI diagnostics to host-selected error, review and quarantine
+  NDJSON sinks.
 - Expose the Rust AI Gate to Core hosts through the optional `ai-gate` feature.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
