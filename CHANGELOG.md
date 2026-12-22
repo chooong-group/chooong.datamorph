@@ -38,6 +38,8 @@
   and record-level results.
 - Write redacted AI diagnostics to host-selected error, review and quarantine
   NDJSON sinks.
+- Decode streamed AI provider responses under the configured byte limit and
+  stop reading as soon as a chunk would exceed it.
 - Expose the Rust AI Gate to Core hosts through the optional `ai-gate` feature.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.

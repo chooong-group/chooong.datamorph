@@ -13,6 +13,7 @@ use datamorph_ai_contract::{
     ProtocolVersion, Provider, ProviderFuture, Record, RecordedExchange, RecordingProvider,
     Registry, ReplayProvider, Request, Usage,
 };
+use datamorph_ai_runtime::decode_response_stream;
 use datamorph_ai_runtime::{
     BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider, CachePolicy,
     CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, DeduplicatingProvider,
@@ -1086,6 +1087,85 @@ fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
         Some(ErrorCode::ProviderUnavailable)
     );
     assert_eq!(steps.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn streamed_response_counts_all_wire_bytes_and_validates_reassembled_records() {
+    let request = Request {
+        version: ProtocolVersion::V1,
+        operation: Operation::Extract,
+        batch_id: 44,
+        output_schema: raw("{}"),
+        records: vec![Record {
+            id: 20,
+            input: raw("{}"),
+        }],
+    };
+    let body = r#"{"version":"1","batch_id":44,"outcomes":[{"success":{"id":20,"output":{"label":"Größe"}}}],"usage":null}"#;
+    let limits = Limits {
+        max_response_bytes: limit(u32::try_from(body.len()).unwrap()),
+        ..limits()
+    };
+    let response = run_ready(decode_response_stream(
+        stream::iter(body.as_bytes().chunks(1).map(Ok)),
+        &request,
+        limits,
+    ))
+    .unwrap();
+    let [Outcome::Success { id: 20, output }] = response.outcomes.as_slice() else {
+        panic!("one correlated provider result is required");
+    };
+    assert_eq!(output.get(), r#"{"label":"Größe"}"#);
+    let other_batch = Request {
+        batch_id: 45,
+        ..request
+    };
+    assert_eq!(
+        run_ready(decode_response_stream(
+            stream::iter([Ok(body.as_bytes())]),
+            &other_batch,
+            limits
+        ))
+        .err(),
+        Some(ErrorCode::BatchMismatch)
+    );
+    assert_eq!(
+        run_ready(decode_response_stream(
+            stream::iter([Ok(&body.as_bytes()[..body.len() - 1])]),
+            &other_batch,
+            limits
+        ))
+        .err(),
+        Some(ErrorCode::InvalidOutput)
+    );
+}
+
+#[test]
+fn streamed_response_stops_reading_at_the_first_oversized_chunk() {
+    let request = Request {
+        version: ProtocolVersion::V1,
+        operation: Operation::Extract,
+        batch_id: 44,
+        output_schema: raw("{}"),
+        records: vec![Record {
+            id: 20,
+            input: raw("{}"),
+        }],
+    };
+    let limits = Limits {
+        max_response_bytes: limit(12),
+        ..limits()
+    };
+    let reads = Cell::new(0);
+    let chunks = stream::iter([&b"1234"[..], &b"567890123"[..], &b"unused"[..]]).map(|chunk| {
+        reads.set(reads.get() + 1);
+        Ok(chunk)
+    });
+    assert_eq!(
+        run_ready(decode_response_stream(chunks, &request, limits)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    assert_eq!(reads.get(), 2);
 }
 
 #[test]

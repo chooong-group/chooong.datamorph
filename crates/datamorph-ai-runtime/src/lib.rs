@@ -25,6 +25,7 @@ mod disclosure;
 mod issue_output;
 mod rate_limit;
 mod response_reuse;
+mod response_stream;
 mod retry;
 mod routing;
 pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
@@ -35,6 +36,7 @@ pub use deduplicate::DeduplicatingProvider;
 pub use disclosure::FieldDisclosureProvider;
 pub use issue_output::{GateIssue, IssueDestination, IssueLocation, IssueOutputs};
 pub use rate_limit::{RateLimitPolicy, RateLimitedProvider};
+pub use response_stream::decode_response_stream;
 pub use retry::{RetryPolicy, RetryProvider};
 pub use routing::{Route, RouteCompletion, RouteOutcome, RoutingSettings, route_records};
 

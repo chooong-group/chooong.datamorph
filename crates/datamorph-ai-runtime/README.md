@@ -237,3 +237,13 @@ Entries contain the scope, applicable IDs and error code. Use these IDs to
 locate original records in host storage if authorized. The host owns sink
 publication and recovery from write errors. The writer propagates I/O
 errors and leaves already written entries in the sink.
+
+## Streamed provider responses
+
+Transport adapters can pass decoded body chunks to `decode_response_stream`.
+The decoder checks the cumulative length before appending each chunk. It
+stops reading and returns `AI_BUDGET_EXCEEDED` on overflow. A complete body
+goes through the provider contract's normal JSON, size and correlation checks.
+The cap applies to buffered response bytes. The transport owns its chunk size,
+decompression limits and I/O cancellation. When the decoder runs inside an
+invocation, the gate's deadline also covers reading the body.
