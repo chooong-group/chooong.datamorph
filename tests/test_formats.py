@@ -213,13 +213,20 @@ def read_json(path: Path) -> list[dict[str, object]]:
 
 
 @pytest.mark.parametrize("format", TEXT)
-def test_compile_preserves_public_plan_for_native_text_copy(tmp_path: Path, format: str) -> None:
+def test_compile_preserves_public_plan_for_native_text_copy(
+    tmp_path: Path, format: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     source, output = tmp_path / "source", tmp_path / "result"
     source.write_bytes(b"value\r\n123\r\n" if format == "csv" else b'{"value":123}\n')
     config = make_config(
         {"format": format, "path": source, "schema": output_schema(("value",), ("Int64",))},
         {"format": format, "path": output},
     )
+
+    def unexpected_scan(reader: TextReader) -> pl.LazyFrame:
+        pytest.fail("a native text copy must not build a Polars source")
+
+    monkeypatch.setattr(TextReader, "scan", unexpected_scan)
     plan = Pipeline(config).compile()
     assert isinstance(plan, ExecutionPlan)
     assert plan.output_schema == pl.Schema({"value": pl.Int64})

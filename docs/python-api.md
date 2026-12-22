@@ -22,11 +22,11 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 A plan is reusable while its source is unchanged. Recompile after modifying
 or replacing the input. [Complete run](quickstart.md) · [File formats and limits](pipelines.md)
 
-`compile()` keeps the Python compilation checks and returns an
-`ExecutionPlan`. Its `run()` and `explain()` use the Rust executor for
-file pipelines with bundled plugins and supported registered Python
-expressions and batches. Registry replacements run the registered
-implementation.
+`compile()` returns an `ExecutionPlan`. In abort mode, CSV and NDJSON
+conversions without transformation steps are planned directly in Rust.
+`run()` and `explain()` also use Rust for file pipelines with bundled
+plugins and supported registered Python expressions and batches. Registry
+replacements run the registered implementation.
 If the operating system does not provide libxml2, admitted UBL steps
 use the Python UBL adapter within the Rust file executor.
 

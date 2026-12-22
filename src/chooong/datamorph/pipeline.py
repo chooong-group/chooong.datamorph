@@ -70,6 +70,8 @@ from chooong.datamorph.core.config import (
     PipelineConfig,
     SinkConfig,
     SourceChecks,
+    TextSinkConfig,
+    TextSourceConfig,
 )
 from chooong.datamorph.core.diagnostics import DiagnosticPolicy
 from chooong.datamorph.core.errors import (
@@ -176,7 +178,7 @@ class ExecutionPlan:
     overwrite: bool
     source_version: SourceVersion = field(repr=False)
     steps: tuple[ResolvedStep, ...] = field(repr=False)
-    checked: pl.LazyFrame = field(repr=False)
+    _checked: pl.LazyFrame | None = field(repr=False)
     output_schema: pl.Schema = field(repr=False)
     issues: tuple[BoundIssue, ...] = field(repr=False)
     validation_key: str | None = field(repr=False)
@@ -193,6 +195,13 @@ class ExecutionPlan:
     source_checks: SourceChecks = field(repr=False)
     budgets: ResourceBudget = field(repr=False)
     _native: NativeExecutionPlan | None = field(default=None, repr=False, kw_only=True)
+
+    @property
+    def checked(self) -> pl.LazyFrame:
+        if self._checked is not None:
+            return self._checked
+        assert self.text is not None
+        return self.text.reader.scan()
 
     def explain(self) -> str:
         """Describe the planned execution without running a sink."""
@@ -588,13 +597,23 @@ class TextExecution:
         for step in self.steps:
             frame = step.apply(frame)
         checked = project_output(frame, list(plan.output_schema), plan.issues, plan.validation_key)
-        return replace(plan, checked=checked)
+        return replace(plan, _checked=checked)
 
 
 @dataclass(frozen=True, slots=True)
 class _PreparedPlan:
     plan: ExecutionPlan
     compiled_steps: tuple[CompiledStep, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _PlanFiles:
+    source: Path
+    target: Destination
+    version: SourceVersion
+    error: ErrorTarget | None
+    manifest: Destination | None
+    scope: PathScope | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -607,6 +626,14 @@ class Pipeline:
     def compile(self) -> ExecutionPlan:
         """Resolve the steps and validate the source and result schemas."""
         with file_errors(ErrorOperation.COMPILE):
+            source, sink = self.config.source, self.config.sink
+            if (
+                not self.config.steps
+                and self.config.error_handling.action is Action.ABORT
+                and not isinstance(source, ParquetSource)
+                and not isinstance(sink, ParquetSink)
+            ):
+                return self._compile_text_copy(source, sink)
             prepared = self._build_plan()
             plan = prepared.plan
             if not self._supports_native_plugins():
@@ -701,19 +728,63 @@ class Pipeline:
     def build_plan(self) -> ExecutionPlan:
         return self._build_plan().plan
 
+    def _plan_files(self) -> _PlanFiles:
+        scope = self.scope()
+        source = self.config.source.path.resolve()
+        sink = self.config.sink
+        target = Destination(sink.path.parent.resolve() / sink.path.name, sink.overwrite)
+        error = self.error_target()
+        version = check_paths(source, target, error)
+        manifest = self.manifest_target(source, target, error)
+        return _PlanFiles(source, target, version, error, manifest, scope)
+
+    def _compile_text_copy(
+        self, source_config: TextSourceConfig, sink_config: TextSinkConfig
+    ) -> ExecutionPlan:
+        budgets = self.config.execution.budgets
+        self.check_budgets(budgets)
+        files = self._plan_files()
+        reader = text_reader(files.source, source_config, budgets)
+        schema = pl.Schema({column.name: column.dtype for column in reader.columns})
+        for name, dtype in schema.items():
+            check_parquet_type(name, dtype)
+        check_text_schema(schema, sink_config)
+        scratch = self.config.execution.scratch_directory
+        plan = ExecutionPlan(
+            source_file=files.source,
+            output_file=files.target.path,
+            overwrite=files.target.overwrite,
+            source_version=files.version,
+            steps=(),
+            _checked=None,
+            output_schema=schema,
+            issues=(),
+            validation_key=None,
+            reject=None,
+            error=files.error,
+            source_format=source_config.format,
+            sink=sink_config,
+            abort_at_checkpoint=False,
+            manifest_target=files.manifest,
+            scope=files.scope,
+            scratch=scratch.resolve() if scratch is not None else None,
+            text=TextExecution(reader, ()),
+            wide_projection=(),
+            source_checks=source_config,
+            budgets=budgets,
+            _native=self._compile_native(),
+        )
+        plan.check_source()
+        return plan
+
     def _build_plan(self) -> _PreparedPlan:
         budgets = self.config.execution.budgets
         self.check_budgets(budgets)
-        scope = self.scope()
+        files = self._plan_files()
         source_config = self.config.source
         sink_config = self.config.sink
-        source = source_config.path.resolve()
-        sink = sink_config.path
-        target = Destination(sink.parent.resolve() / sink.name, sink_config.overwrite)
         settings = self.config.error_handling
-        error = self.error_target()
-        source_version = check_paths(source, target, error)
-        manifest = self.manifest_target(source, target, error)
+        source = files.source
         reader = (
             None
             if isinstance(source_config, ParquetSource)
@@ -747,7 +818,7 @@ class Pipeline:
         staged_checks = removes_duplicates or settings.action is Action.REJECT_ROW
         reject_index = next(names) if staged_checks else None
         diagnostics = DiagnosticPolicy(
-            error is not None and settings.include_raw_value,
+            files.error is not None and settings.include_raw_value,
             settings.raw_value_rules,
             self.diagnostic_key,
         )
@@ -792,26 +863,25 @@ class Pipeline:
         )
         if not isinstance(sink_config, ParquetSink):
             check_text_schema(schema, sink_config)
+        scratch = self.config.execution.scratch_directory
         plan = ExecutionPlan(
             source,
-            target.path,
-            target.overwrite,
-            source_version,
+            files.target.path,
+            files.target.overwrite,
+            files.version,
             resolved_steps,
             project_output(frame, list(schema), issues, key),
             schema,
             tuple(issues),
             key,
             reject,
-            error,
+            files.error,
             source_config.format,
             sink_config,
             removes_duplicates and settings.action is Action.ABORT,
-            manifest,
-            scope,
-            self.config.execution.scratch_directory.resolve()
-            if self.config.execution.scratch_directory is not None
-            else None,
+            files.manifest,
+            files.scope,
+            scratch.resolve() if scratch is not None else None,
             TextExecution(reader, compiled_steps) if reader is not None else None,
             wide_projection,
             source_config,

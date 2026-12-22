@@ -39,6 +39,8 @@
 
 ### Changed
 
+- Compile CSV and NDJSON conversions without steps directly for Rust in
+  abort mode, without constructing a Polars plan.
 - Use the Rust executor from `Pipeline.compile()` for file pipelines with
   bundled or supported registered plugins, including text inputs in abort
   mode. The public `ExecutionPlan` type and compilation checks remain
