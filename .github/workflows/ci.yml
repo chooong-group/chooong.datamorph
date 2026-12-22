@@ -294,6 +294,9 @@ jobs:
                   "$test_dir/test_specialized_plugins.py" "$test_dir/test_finance_plugins.py" \
                   "$test_dir/test_p2_extensions.py" "$test_dir/test_domain_plugin_packs.py" \
                   "$test_dir/test_plugin_backends.py")
+              (cd "$RUNNER_TEMP" && DATAMORPH_TEST_CLI="$native_cli" \
+                POLARS_FORCE_PKG=64 POLARS_MAX_THREADS=4 "$test_python" -I -m pytest -q \
+                "$test_dir/test_cli.py::test_cli_and_python_publish_the_same_external_plugin_results")
             fi
           done
       - name: Measure D.96A extraction on the native wheel

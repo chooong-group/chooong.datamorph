@@ -4,10 +4,13 @@ import json
 import os
 import subprocess
 import sys
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import pytest
+
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
 
 
 def cli(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -118,8 +121,6 @@ def test_schema_version_and_plugin_discovery_report_public_contracts(tmp_path: P
 
 
 def test_embedded_native_schema_matches_the_public_models() -> None:
-    from chooong.datamorph import PipelineConfig
-    from chooong.datamorph.plugins import PluginRegistry
     from chooong.datamorph_specialized.edifact_directory import load_d96a
 
     contract = Path(__file__).resolve().parents[1] / "datamorph-core/data/cli-v1.json"
@@ -297,9 +298,16 @@ def test_cli_applies_host_roots_to_plan_and_run(orders: Path) -> None:
 
 @pytest.mark.skipif(not os.environ.get("DATAMORPH_TEST_CLI"), reason="native interpreter option")
 def test_native_cli_requires_an_explicit_python_runtime(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    orders: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    tmp_path = orders.parent
     monkeypatch.setenv("DATAMORPH_PYTHON", "untrusted-relative-python")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "input.ndjson").write_text('{"amount":"12"}\n', encoding="utf-8")
+    run = cli(tmp_path, "run", orders.name)
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "output.ndjson").read_bytes() == b'{"amount":12}\n'
+
     pin = ("--trust-distribution", "datamorph-batch-example==0.1.0")
     native = cli(tmp_path, "plugins", "list", *pin)
     assert native.returncode == 0, native.stderr
@@ -312,17 +320,21 @@ def test_native_cli_requires_an_explicit_python_runtime(
     assert "untrusted-relative-python" not in unavailable.stderr
 
 
-def test_cli_runs_only_an_explicitly_approved_external_distribution(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from importlib.metadata import PackageNotFoundError
-
+@pytest.fixture
+def batch_version() -> str:
     try:
-        installed = version("datamorph-batch-example")
+        return version("datamorph-batch-example")
     except PackageNotFoundError:
         pytest.skip("install the external batch fixture wheel first")
+
+
+@pytest.fixture
+def batch_config(tmp_path: Path, batch_version: str) -> Path:
     source = tmp_path / "source.ndjson"
-    source.write_text('{"quantity":41}\n', encoding="utf-8")
+    source.write_text(
+        '{"quantity":40}\n{"quantity":9223372036854775807}\n{"quantity":null}\n',
+        encoding="utf-8",
+    )
     config = tmp_path / "pipeline.json"
     config.write_text(
         json.dumps(
@@ -340,23 +352,43 @@ def test_cli_runs_only_an_explicitly_approved_external_distribution(
                         "inputs": {"value": "quantity"},
                         "output": "quantity",
                     },
+                    {
+                        "id": "native_increment",
+                        "plugin": "reference.rust.increment",
+                        "inputs": {"value": "quantity"},
+                        "output": "quantity",
+                    },
                 ],
                 "sink": {"format": "ndjson", "path": "result.ndjson"},
-                "execution": {"allow_python_batch": True},
+                "error_handling": {
+                    "action": "reject_row",
+                    "sink": {"format": "ndjson", "path": "rejects.ndjson"},
+                },
+                "execution": {"allow_python_batch": True, "python_batch_size": 1},
             }
         ),
         encoding="utf-8",
     )
-    plugin = "reference.python_batch.increment"
-    pin = ("--trust-distribution", f"datamorph-batch-example=={installed}")
-    args = ("run", config.name, "--allow-plugin", plugin)
-    native = bool(os.environ.get("DATAMORPH_TEST_CLI"))
-    if native:
+    return config
+
+
+@pytest.fixture
+def batch_cli_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.environ.get("DATAMORPH_TEST_CLI"):
         monkeypatch.setenv("DATAMORPH_PYTHON", sys.executable)
+
+
+def test_cli_runs_only_an_explicitly_approved_external_distribution(
+    batch_config: Path, batch_version: str, batch_cli_runtime: None
+) -> None:
+    tmp_path = batch_config.parent
+    plugin = "reference.python_batch.increment"
+    pin = ("--trust-distribution", f"datamorph-batch-example=={batch_version}")
+    args = ("run", batch_config.name, "--allow-plugin", plugin)
     pin_only = cli(tmp_path, "plugins", "list", *pin)
     assert pin_only.returncode == 0, pin_only.stderr
     assert plugin not in json.loads(pin_only.stdout)["plugins"]
-    no_approval = cli(tmp_path, "run", config.name, *pin)
+    no_approval = cli(tmp_path, "run", batch_config.name, *pin)
     assert no_approval.returncode == 1
     assert json.loads(no_approval.stderr)["error"]["code"] == "STEP_VALIDATION_ERROR"
     without_pin = cli(tmp_path, *args)
@@ -375,20 +407,66 @@ def test_cli_runs_only_an_explicitly_approved_external_distribution(
     assert inspecting.returncode == 0, inspecting.stderr
     manifest = json.loads(inspecting.stdout)
     assert manifest["backend"] == "python_batch"
-    assert manifest["distribution"] == {"name": "datamorph-batch-example", "version": installed}
-    valid = cli(tmp_path, "validate", config.name, *approval)
+    assert manifest["distribution"] == {"name": "datamorph-batch-example", "version": batch_version}
+    valid = cli(tmp_path, "validate", batch_config.name, *approval)
     assert valid.returncode == 0, valid.stderr
     assert json.loads(valid.stdout) == {"valid": True, "output_schema": {"quantity": "Int64"}}
-    explained = cli(tmp_path, "explain", config.name, *approval)
+    explained = cli(tmp_path, "explain", batch_config.name, *approval)
     assert explained.returncode == 0, explained.stderr
     plan = json.loads(explained.stdout)["plan"]
     assert f"increment: {plugin} -> quantity" in plan
     assert "Mode: native Rust" in plan
     assert not (tmp_path / "result.ndjson").exists()
 
-    approved = cli(tmp_path, *args, *pin)
+
+def test_cli_and_python_publish_the_same_external_plugin_results(
+    batch_config: Path,
+    batch_version: str,
+    batch_cli_runtime: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tmp_path = batch_config.parent
+    plugin = "reference.python_batch.increment"
+    approved = cli(
+        tmp_path,
+        "run",
+        batch_config.name,
+        "--allow-plugin",
+        plugin,
+        "--trust-distribution",
+        f"datamorph-batch-example=={batch_version}",
+    )
     assert approved.returncode == 0, approved.stderr
-    assert json.loads((tmp_path / "result.ndjson").read_text(encoding="utf-8")) == {"quantity": 42}
+    report = json.loads(approved.stdout)
+    assert (report["input_rows"], report["output_rows"], report["rejected_rows"]) == (3, 2, 1)
+    assert report["error_counts_by_code"] == {"INT64_OVERFLOW": 1}
+    output = tmp_path / "result.ndjson"
+    rejects = tmp_path / "rejects.ndjson"
+    expected_output = output.read_bytes()
+    expected_rejects = rejects.read_bytes()
+    assert expected_output == b'{"quantity":42}\n{"quantity":null}\n'
+    rejected = json.loads(expected_rejects)
+    assert (rejected["record_index"], rejected["step_id"], rejected["code"]) == (
+        1,
+        "increment",
+        "INT64_OVERFLOW",
+    )
+    assert rejected["raw_value"] is None
+    output.unlink()
+    rejects.unlink()
+
+    monkeypatch.chdir(tmp_path)
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin},
+        trusted_distributions={"datamorph-batch-example": batch_version},
+    )
+    api_plan = Pipeline(PipelineConfig.from_json(batch_config.read_bytes()), registry).compile()
+    assert "Mode: native Rust" in api_plan.explain()
+    api_report = api_plan.run()
+    assert (api_report.input_rows, api_report.output_rows, api_report.rejected_rows) == (3, 2, 1)
+    assert api_report.error_counts_by_code == report["error_counts_by_code"]
+    assert output.read_bytes() == expected_output
+    assert rejects.read_bytes() == expected_rejects
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
