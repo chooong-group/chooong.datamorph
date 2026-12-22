@@ -15,7 +15,7 @@ use datamorph_ai_contract::{
 };
 use datamorph_ai_runtime::{
     BatchCompletion, BatchInput, BatchSettings, CircuitBreakerPolicy, CircuitBreakerProvider, Gate,
-    GateOutcome, OutputOrder, RetryPolicy, RetryProvider,
+    GateOutcome, OutputOrder, RateLimitPolicy, RateLimitedProvider, RetryPolicy, RetryProvider,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use futures_util::task::AtomicWaker;
@@ -833,6 +833,120 @@ fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
         Some(ErrorCode::ProviderUnavailable)
     );
     assert_eq!(steps.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn rate_limit_charges_cancelled_calls_and_isolated_registrations_keep_their_own_quota() {
+    let steps = Arc::new(Mutex::new(VecDeque::from([
+        CircuitStep::Wait(Arc::new(CallRelease::default()), Ok(())),
+        CircuitStep::Accept,
+    ])));
+    let policy = RateLimitPolicy {
+        max_requests: limit(1),
+        window_ms: limit(250),
+    };
+    let mut registry = Registry::default();
+    let data = format!(r#"{{"total":{EXACT}}}"#);
+    registry
+        .register(
+            "limited".to_owned(),
+            Box::new(RateLimitedProvider::new(
+                CircuitFixture {
+                    fixture: mock(&data),
+                    steps: steps.clone(),
+                },
+                policy,
+            )),
+        )
+        .unwrap();
+    registry
+        .register(
+            "independent".to_owned(),
+            Box::new(RateLimitedProvider::new(mock(&data), policy)),
+        )
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "limited",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut context = Context::from_waker(Waker::noop());
+    let mut active = Box::pin(gate.run(1, records(), deadline, |_, _| true));
+    assert!(active.as_mut().poll(&mut context).is_pending());
+    assert_eq!(
+        run_ready(gate.run(2, records(), deadline, |_, _| true)).err(),
+        Some(ErrorCode::RateLimit)
+    );
+    drop(active);
+    assert_eq!(
+        run_ready(gate.run(3, records(), deadline, |_, _| true)).err(),
+        Some(ErrorCode::RateLimit)
+    );
+    assert_eq!(steps.lock().unwrap().len(), 1);
+    let independent = Gate {
+        provider_id: "independent",
+        ..gate
+    };
+    assert!(run_ready(independent.run(4, records(), deadline, |_, _| true)).is_ok());
+
+    wait_for_gate(futures_timer::Delay::new(Duration::from_millis(u64::from(
+        policy.window_ms.get(),
+    ))));
+    let result = run_ready(gate.run(5, records(), deadline, |_, _| true)).unwrap();
+    assert!(
+        result
+            .outcomes
+            .iter()
+            .all(|row| matches!(row, GateOutcome::Accepted { .. }))
+    );
+    assert!(steps.lock().unwrap().is_empty());
+}
+
+#[test]
+fn retries_pass_through_the_provider_rate_limit_before_reaching_the_upstream() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let fixture = ScriptedProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        script: ProviderScript::BatchFailures(vec![ErrorCode::RateLimit]),
+        attempts: attempts.clone(),
+    };
+    let limited = RateLimitedProvider::new(
+        fixture,
+        RateLimitPolicy {
+            max_requests: limit(1),
+            window_ms: limit(5_000),
+        },
+    );
+    let retry = RetryProvider::new(
+        limited,
+        RetryPolicy {
+            max_attempts: limit(3),
+            initial_backoff_ms: limit(2),
+            max_backoff_ms: limit(4),
+        },
+    );
+    let mut registry = Registry::default();
+    registry
+        .register("retry".to_owned(), Box::new(retry))
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "retry",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &BTreeSet::new(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    assert_eq!(
+        wait_for_gate(gate.run(1, records(), deadline, |_, _| panic!("no result"))).err(),
+        Some(ErrorCode::RetryExhausted)
+    );
+    assert_eq!(attempts.lock().unwrap().len(), 1);
 }
 
 #[test]

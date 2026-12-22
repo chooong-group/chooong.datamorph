@@ -22,6 +22,8 @@
   with exponential backoff, jitter and a shared batch deadline.
 - Offer a per-provider circuit breaker with a failure threshold, cooldown
   and a single recovery probe.
+- Limit invocation starts in a rolling window per AI provider registration,
+  including individual retry attempts.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

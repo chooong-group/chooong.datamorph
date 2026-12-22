@@ -15,9 +15,11 @@ use serde_json::value::RawValue;
 
 mod batches;
 mod circuit_breaker;
+mod rate_limit;
 mod retry;
 pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
 pub use circuit_breaker::{CircuitBreakerPolicy, CircuitBreakerProvider};
+pub use rate_limit::{RateLimitPolicy, RateLimitedProvider};
 pub use retry::{RetryPolicy, RetryProvider};
 
 /// A record's field updates. Raw JSON preserves exact numbers and distinguishes null and absence.

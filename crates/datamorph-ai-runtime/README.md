@@ -122,3 +122,15 @@ is reached the circuit responds with `AI_PROVIDER_UNAVAILABLE` until
 If it returns a batch response, ordinary calls resume. If it fails or is
 dropped, the cooldown restarts. Results from calls admitted before recovery
 cannot change the recovered circuit.
+
+## Rate limiting
+
+Register a provider wrapped in `RateLimitedProvider` to cap invocation
+starts. `RateLimitPolicy` allows up to `max_requests` in a rolling
+`window_ms` per registration. A call rejected by the limiter returns
+`AI_RATE_LIMIT` immediately, before invoking the provider. Each admitted
+invocation uses its window slot even if it fails or is cancelled.
+
+Put the limiter inside `RetryProvider` to apply the cap to every attempt.
+Independent registrations have separate limits. Use one shared registration
+for calls that must consume the same quota.
