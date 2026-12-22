@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use datamorph_ai_contract::{ErrorCode, ProtocolVersion, Record};
+use datamorph_ai_contract::{ErrorCode, ProtocolVersion, Record, Request};
 use futures_timer::Delay;
 use futures_util::stream::{self, Stream, StreamExt};
 
@@ -27,6 +27,21 @@ pub struct BatchSettings {
     pub timeout_ms: NonZeroU32,
     pub max_in_flight: NonZeroUsize,
     pub order: OutputOrder,
+}
+
+struct MeasuredRecord {
+    record: Record,
+    bytes: usize,
+    received_at: Instant,
+}
+
+impl BatchCompletion {
+    fn too_large(batch_id: u32) -> Self {
+        Self {
+            batch_id,
+            result: Err(ErrorCode::BudgetExceeded),
+        }
+    }
 }
 
 /// Emission order for batches and their correlated records.
@@ -64,37 +79,86 @@ impl Gate<'_> {
             .get() as usize;
         let max_wait = Duration::from_millis(u64::from(settings.max_wait_ms));
         let timeout = Duration::from_millis(u64::from(settings.timeout_ms.get()));
-        let batches = stream::unfold(Box::pin(records.fuse()), move |mut input| async move {
-            let first = input.next().await?;
-            let batch_id = first.id;
-            let flush_at = Instant::now() + max_wait;
-            let mut records = vec![first];
-            let mut timer = None;
-            while records.len() < max_records {
-                let record = poll_fn(|context| {
-                    if Instant::now() >= flush_at {
-                        return Poll::Ready(None);
-                    }
-                    if let Poll::Ready(record) = input.as_mut().poll_next(context) {
-                        return Poll::Ready(record);
-                    }
-                    let timer = timer.get_or_insert_with(|| {
-                        Delay::new(flush_at.saturating_duration_since(Instant::now()))
-                    });
-                    Pin::new(timer).poll(context).map(|()| None)
-                })
-                .await;
-                let Some(record) = record else { break };
-                records.push(record);
+        let maximum = self.limits.max_request_bytes;
+        let measured = records.map(move |record| {
+            let received_at = Instant::now();
+            match record.encoded_len(maximum) {
+                Ok(bytes) => Ok(MeasuredRecord {
+                    record,
+                    bytes,
+                    received_at,
+                }),
+                Err(_) => Err(BatchCompletion::too_large(record.id)),
             }
-            let batch = BatchInput {
-                batch_id,
-                records,
-                deadline: Instant::now() + timeout,
-            };
-            Some((batch, input))
         });
-        Ok(self.run_batches(
+        let batches = stream::unfold(
+            (Box::pin(measured.fuse()), None),
+            move |(mut input, mut lookahead)| async move {
+                let first = match lookahead.take() {
+                    Some(record) => record,
+                    None => input.next().await?,
+                };
+                let first = match first {
+                    Ok(record) => record,
+                    Err(completion) => return Some((Err(completion), (input, lookahead))),
+                };
+                let batch_id = first.record.id;
+                let envelope = Request {
+                    version: ProtocolVersion::V1,
+                    operation: self.operation,
+                    batch_id,
+                    output_schema: self.output_schema.as_raw().to_owned(),
+                    records: Vec::new(),
+                };
+                let remaining = envelope
+                    .encoded_len(maximum)
+                    .ok()
+                    .and_then(|bytes| (maximum.get() as usize - bytes).checked_sub(first.bytes));
+                let Some(mut remaining) = remaining else {
+                    return Some((
+                        Err(BatchCompletion::too_large(batch_id)),
+                        (input, lookahead),
+                    ));
+                };
+                let flush_at = first.received_at + max_wait;
+                let mut records = vec![first.record];
+                let mut timer = None;
+                while records.len() < max_records && remaining > 1 {
+                    let record = poll_fn(|context| {
+                        if Instant::now() >= flush_at {
+                            return Poll::Ready(None);
+                        }
+                        if let Poll::Ready(record) = input.as_mut().poll_next(context) {
+                            return Poll::Ready(record);
+                        }
+                        let timer = timer.get_or_insert_with(|| {
+                            Delay::new(flush_at.saturating_duration_since(Instant::now()))
+                        });
+                        Pin::new(timer).poll(context).map(|()| None)
+                    })
+                    .await;
+                    let Some(record) = record else { break };
+                    // The encoded empty array already includes both brackets. Each extra record adds a comma.
+                    match record {
+                        Ok(record) if record.bytes < remaining => {
+                            remaining -= record.bytes + 1;
+                            records.push(record.record);
+                        }
+                        deferred => {
+                            lookahead = Some(deferred);
+                            break;
+                        }
+                    }
+                }
+                let batch = BatchInput {
+                    batch_id,
+                    records,
+                    deadline: Instant::now() + timeout,
+                };
+                Some((Ok(batch), (input, lookahead)))
+            },
+        );
+        Ok(self.run_prepared(
             batches,
             settings.max_in_flight,
             settings.order,
@@ -111,7 +175,21 @@ impl Gate<'_> {
         order: OutputOrder,
         business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
     ) -> impl Stream<Item = BatchCompletion> + 'a {
+        self.run_prepared(batches.map(Ok), max_in_flight, order, business_rules)
+    }
+
+    fn run_prepared<'a>(
+        &'a self,
+        batches: impl Stream<Item = Result<BatchInput, BatchCompletion>> + 'a,
+        max_in_flight: NonZeroUsize,
+        order: OutputOrder,
+        business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
+    ) -> impl Stream<Item = BatchCompletion> + 'a {
         let calls = batches.map(move |batch| async move {
+            let batch = match batch {
+                Ok(batch) => batch,
+                Err(completion) => return completion,
+            };
             let batch_id = batch.batch_id;
             let result = self
                 .run_with_order(batch, order, pending(), business_rules)

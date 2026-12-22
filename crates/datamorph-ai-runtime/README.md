@@ -65,9 +65,14 @@ since the first record, or when the input ends. A wait of zero sends each
 record separately. A sparse source can remain pending while the gate flushes
 the records it already holds.
 
-`timeout_ms` starts when the batch closes. The standard request byte limit
-still applies before invocation. Completed batches use the same concurrency
-limit, upstream backpressure and output order as `run_batches`.
+`timeout_ms` starts when the batch closes. The gate counts the compact JSON
+request, including schema, IDs and separators, before adding a record. If the
+next record would exceed the request byte limit, it starts the next batch.
+A record that exceeds the limit on its own produces `AI_BUDGET_EXCEEDED`
+under its record ID. Subsequent records continue through the stream.
+The assembler holds at most one lookahead record within the request byte limit.
+Completed batches use the same concurrency limit, upstream backpressure and
+output order as `run_batches`.
 
 ## Graceful shutdown
 

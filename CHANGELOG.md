@@ -32,6 +32,8 @@
   and a limit on distinct active requests.
 - Restrict disclosed AI inputs to explicitly approved top-level fields before
   caching, recording or dispatch.
+- Split streamed AI batches at the request byte limit and report oversized
+  records without interrupting subsequent records.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

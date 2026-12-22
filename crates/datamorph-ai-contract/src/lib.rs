@@ -282,6 +282,11 @@ impl Registry {
 }
 
 impl Request {
+    /// Count compact wire bytes without allocating a serialized buffer.
+    pub fn encoded_len(&self, maximum: NonZeroU32) -> Result<usize, ErrorCode> {
+        serialized_size(self, maximum)
+    }
+
     /// Validate an in-memory request without serializing it into a buffer.
     pub fn validate(&self, limits: Limits) -> Result<(), ErrorCode> {
         self.check(limits).map(|_| ())
@@ -315,6 +320,13 @@ impl Request {
             return Err(ErrorCode::SecurityViolation);
         }
         Ok(ids)
+    }
+}
+
+impl Record {
+    /// Count compact wire bytes for this record, excluding the enclosing array.
+    pub fn encoded_len(&self, maximum: NonZeroU32) -> Result<usize, ErrorCode> {
+        serialized_size(self, maximum)
     }
 }
 

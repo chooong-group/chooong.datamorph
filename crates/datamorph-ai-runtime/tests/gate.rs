@@ -416,6 +416,95 @@ fn graceful_shutdown_flushes_records_already_held_in_a_partial_batch() {
 }
 
 #[test]
+fn record_stream_splits_at_the_wire_limit_and_continues_after_an_oversized_record() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let provider = ScriptedProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        script: ProviderScript::BatchFailures(Vec::new()),
+        attempts: attempts.clone(),
+    };
+    let mut registry = Registry::default();
+    registry
+        .register("sized".to_owned(), Box::new(provider))
+        .unwrap();
+    let output_schema = schema();
+    let row = |id, size| Record {
+        id,
+        input: raw(&format!(r#"{{"value":"{}"}}"#, "x".repeat(size))),
+    };
+    let exact = Request {
+        version: ProtocolVersion::V1,
+        operation: Operation::Extract,
+        batch_id: 1,
+        output_schema: output_schema.as_raw().to_owned(),
+        records: vec![row(1, 32), row(2, 32)],
+    };
+    let maximum = serde_json::to_vec(&exact).unwrap().len();
+    let limits = Limits {
+        max_request_bytes: limit(u32::try_from(maximum).unwrap()),
+        ..limits()
+    };
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "sized",
+        operation: Operation::Extract,
+        output_schema: &output_schema,
+        write_fields: &["total".to_owned()].into(),
+        limits,
+    };
+    let settings = BatchSettings {
+        max_records: limit(2),
+        max_wait_ms: 5_000,
+        timeout_ms: limit(5_000),
+        max_in_flight: NonZeroUsize::new(2).unwrap(),
+        order: OutputOrder::Input,
+    };
+    let input = exact.records.into_iter().chain([
+        Record {
+            id: 7,
+            input: raw("{}"),
+        },
+        row(800, 77),
+        row(900, 130),
+        row(901, maximum),
+        row(44, 1),
+    ]);
+    let mut output = pin!(
+        gate.run_records(stream::iter(input), settings, &|_, _| true)
+            .unwrap()
+    );
+    for (batch_id, expected) in [
+        (1, &[1, 2][..]),
+        (7, &[7][..]),
+        (800, &[800][..]),
+        (900, &[][..]),
+        (901, &[][..]),
+        (44, &[44][..]),
+    ] {
+        let completed = run_ready(output.next()).expect("expected batch completion");
+        assert_eq!(completed.batch_id, batch_id);
+        if expected.is_empty() {
+            assert_eq!(completed.result.err(), Some(ErrorCode::BudgetExceeded));
+        } else {
+            let batch = completed.result.unwrap();
+            assert_eq!(
+                batch
+                    .outcomes
+                    .iter()
+                    .map(GateOutcome::id)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+    assert!(run_ready(output.next()).is_none());
+    let calls = attempts.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].body.len(), maximum);
+    assert!(calls.iter().all(|call| call.body.len() <= maximum));
+}
+
+#[test]
 fn record_stream_uses_provider_capacity_and_flushes_the_final_batch() {
     let calls = Arc::new(Mutex::new(BatchCalls::default()));
     let gate = Gate {
