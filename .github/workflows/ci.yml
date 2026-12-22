@@ -43,12 +43,21 @@ jobs:
             --no-emit-project > "$RUNNER_TEMP/audit-requirements.txt"
           uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
             --require-hashes --requirement "$RUNNER_TEMP/audit-requirements.txt"
-      - name: Audit the Rust lockfile
+      - name: Audit the Rust lockfiles
+        shell: bash
         run: |
           cargo install cargo-audit --version 0.22.1 --locked --root "$RUNNER_TEMP/rustsec"
-          "$RUNNER_TEMP/rustsec/bin/cargo-audit" audit --file datamorph-core/Cargo.lock
-          "$RUNNER_TEMP/rustsec/bin/cargo-audit" audit --file crates/datamorph-ai-contract/Cargo.lock
-          "$RUNNER_TEMP/rustsec/bin/cargo-audit" audit --file crates/datamorph-ai-runtime/Cargo.lock
+          audit="$RUNNER_TEMP/rustsec/bin/cargo-audit"
+          audit_log="$RUNNER_TEMP/rustsec-audit.log"
+          for lockfile in datamorph-core/Cargo.lock crates/datamorph-ai-{contract,runtime}/Cargo.lock; do
+            if "$audit" audit --file "$lockfile" 2>&1 | tee "$audit_log"; then
+              continue
+            fi
+            if ! grep -Fq "couldn't fetch advisory database: git operation failed:" "$audit_log"; then
+              exit 1
+            fi
+            "$audit" audit --file "$lockfile"
+          done
       - name: Inventory the locked Python and native dependencies
         run: |
           output="$RUNNER_TEMP/datamorph-sbom"
