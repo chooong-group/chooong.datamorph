@@ -57,6 +57,7 @@ class CompiledExpression:
     id: str
     value: pl.Expr
     issues: tuple[BoundIssue, ...]
+    input_schema: pl.Schema
     packed: pl.Expr | None = None
 
     def apply(self, frame: pl.LazyFrame) -> pl.LazyFrame:

@@ -167,6 +167,7 @@ def test_native_python_plan_preserves_replacement_and_cross_batch_expression(
     pl.DataFrame({"menge": ["2", "7", "9", "11"]}).write_parquet(source, row_group_size=1)
 
     bindings = 0
+    builds = 0
 
     def default_offset() -> int:
         nonlocal bindings
@@ -177,6 +178,8 @@ def test_native_python_plan_preserves_replacement_and_cross_batch_expression(
         offset: int = Field(default_factory=default_offset)
 
     def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
+        nonlocal builds
+        builds += 1
         return ExpressionResult(inputs["value"].shift(params.offset))
 
     replacement = ExpressionPlugin(
@@ -203,8 +206,10 @@ def test_native_python_plan_preserves_replacement_and_cross_batch_expression(
     plan = pipeline.compile_native()
     assert "complete-table processing" in plan.explain()
     assert bindings == 1
+    assert builds == 1
     report = pipeline.compile().run()
     assert bindings == 2
+    assert builds == 2
     assert pl.read_parquet(report.output_file)["menge"].to_list() == [None, 2, 7, 9]
     assert pl.read_parquet(plan.run().output_file)["menge"].to_list() == [None, 2, 7, 9]
 

@@ -60,6 +60,8 @@
 
 ### Fixed
 
+- Reuse a registered Python expression and its issue rules in the Rust
+  executor when both planners see the same input schema.
 - Enforce Parquet source row counts during execution, with an early upper-bound
   check when compiling stateful steps.
 - Bind registered Python plugin parameters once per compilation when

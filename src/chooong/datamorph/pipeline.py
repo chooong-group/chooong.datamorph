@@ -106,6 +106,7 @@ from chooong.datamorph.core.plugin_api import (
 from chooong.datamorph.core.reject import (
     BoundIssue,
     Checkpoint,
+    CompiledExpression,
     CompiledSource,
     CompiledStep,
 )
@@ -591,6 +592,12 @@ class TextExecution:
 
 
 @dataclass(frozen=True, slots=True)
+class _PreparedPlan:
+    plan: ExecutionPlan
+    compiled_steps: tuple[CompiledStep, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class Pipeline:
     config: PipelineConfig
     registry: PluginRegistry = field(default_factory=_default_registry)
@@ -600,10 +607,11 @@ class Pipeline:
     def compile(self) -> ExecutionPlan:
         """Resolve the steps and validate the source and result schemas."""
         with file_errors(ErrorOperation.COMPILE):
-            plan = self.build_plan()
+            prepared = self._build_plan()
+            plan = prepared.plan
             if not self._supports_native_plugins():
                 return plan
-            native = self._compile_native(plan.steps)
+            native = self._compile_native(prepared)
             plan.check_source()
             return replace(plan, _native=native)
 
@@ -611,9 +619,7 @@ class Pipeline:
         """Compile a local file pipeline with native and registered Python plugins."""
         return self._compile_native()
 
-    def _compile_native(
-        self, resolved_steps: tuple[ResolvedStep, ...] | None = None
-    ) -> NativeExecutionPlan:
+    def _compile_native(self, prepared: _PreparedPlan | None = None) -> NativeExecutionPlan:
         execution = self.config.execution
         settings = self.config.error_handling
         diagnostics = DiagnosticPolicy(
@@ -633,8 +639,8 @@ class Pipeline:
                 if isinstance(plugin, (ExpressionPluginBase, PythonBatchPlugin)):
                     resolved = (
                         self.resolve_plugin(step)
-                        if resolved_steps is None
-                        else resolved_steps[index]
+                        if prepared is None
+                        else prepared.plan.steps[index]
                     )
                     if bundled and (
                         (plugin is not XML_VALIDATE and plugin is not XML_EXTRACT)
@@ -647,7 +653,13 @@ class Pipeline:
                         )
                         continue
                     if isinstance(resolved, ResolvedExpression):
-                        host_steps[index] = NativeExpressionStep(index, resolved, diagnostics)
+                        compiled = None if prepared is None else prepared.compiled_steps[index]
+                        host_steps[index] = NativeExpressionStep(
+                            index,
+                            resolved,
+                            diagnostics,
+                            compiled if isinstance(compiled, CompiledExpression) else None,
+                        )
                         continue
                 raise StepValidationError(
                     "the native plan requires a bundled plugin or a registered Python expression",
@@ -687,6 +699,9 @@ class Pipeline:
         )
 
     def build_plan(self) -> ExecutionPlan:
+        return self._build_plan().plan
+
+    def _build_plan(self) -> _PreparedPlan:
         budgets = self.config.execution.budgets
         self.check_budgets(budgets)
         scope = self.scope()
@@ -803,7 +818,7 @@ class Pipeline:
             budgets,
         )
         plan.check_source()
-        return plan
+        return _PreparedPlan(plan, compiled_steps)
 
     def check_stateful_source(self, frame: pl.LazyFrame, budgets: ResourceBudget) -> None:
         maximum = self.config.source.max_rows

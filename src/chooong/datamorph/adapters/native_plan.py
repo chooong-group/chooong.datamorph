@@ -50,6 +50,7 @@ from chooong.datamorph.core.resources import ResourceBudget
 from chooong.datamorph.rust import _NativeFilePlan, _NativePlanError
 
 if TYPE_CHECKING:
+    from chooong.datamorph.core.reject import CompiledExpression
     from chooong.datamorph.pipeline import ExecutionReport
     from chooong.datamorph.rust import TextBatch
 
@@ -191,6 +192,7 @@ class NativeExpressionStep:
     index: int
     step: ResolvedExpression
     diagnostics: DiagnosticPolicy
+    prepared: CompiledExpression | None = None
 
     def __call__(self, empty: TextBatch) -> _BoundNativeExpression:
         step = self.step
@@ -198,12 +200,17 @@ class NativeExpressionStep:
         schema = frame.schema
         names = reserve_names(schema, (step,))
         with step_error_location(self.index, step.id, step.plugin):
-            result = step.build(schema)
-            value = result.value.alias(next(names))
-            masks = tuple(rule.invalid.alias(next(names)) for rule in result.issues)
+            if self.prepared is not None and schema == self.prepared.input_schema:
+                value = self.prepared.value
+                rules = tuple(issue.rule for issue in self.prepared.issues)
+            else:
+                result = step.build(schema)
+                value, rules = result.value, result.issues
+            value = value.alias(next(names))
+            masks = tuple(rule.invalid.alias(next(names)) for rule in rules)
             raw: list[pl.Expr] = []
             issues: list[_NativeIssue] = []
-            for rule, mask in zip(result.issues, masks, strict=True):
+            for rule, mask in zip(rules, masks, strict=True):
                 include = (
                     rule.raw_value is not None and self.diagnostics.value(rule.field) is not None
                 )
@@ -226,7 +233,7 @@ class NativeExpressionStep:
                 )
             except PolarsError as exc:
                 raise StepValidationError("invalid expression schema") from exc
-            for rule, mask in zip(result.issues, masks, strict=True):
+            for rule, mask in zip(rules, masks, strict=True):
                 if output[mask.meta.output_name()] != pl.Boolean:
                     raise StepValidationError(
                         f"step {step.id!r}, plugin {step.plugin!r}: issue {rule.code!r} "

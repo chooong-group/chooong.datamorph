@@ -86,6 +86,7 @@ def compile_expression(
         step.id,
         result.value.alias(step.output),
         tuple(bind_issue(step, rule, names, diagnostics) for rule in result.issues),
+        schema,
         packed,
     )
     checked = compiled.apply(frame)
