@@ -190,3 +190,17 @@ Only one successful waiter receives the upstream token report. Other waiters
 report zero additional tokens. The positive in-flight limit caps distinct
 requests per registration. Additional distinct requests receive
 `AI_BUDGET_EXCEEDED` while the registration is at capacity.
+
+## Field disclosure
+
+Register `FieldDisclosureProvider` as the outermost provider wrapper to
+apply an explicit allowlist before cache, recording, retry or transport.
+The host sets the allowed top-level field names for that registration.
+Names match literally, including dots. A listed field discloses its entire
+value, including any nested members. Use the host to prepare a narrower
+value when only part of an object is approved.
+
+Missing fields stay absent, null stays explicit and an empty allowlist sends
+an empty object per record. The wrapper validates the source and projected
+requests under the same request limits. Invalid inputs fail the batch before
+any provider call. The gate's output schema and write policy apply separately.

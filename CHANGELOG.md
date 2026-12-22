@@ -30,6 +30,8 @@
   cache while preserving current record correlation and gate validation.
 - Share concurrent equivalent AI requests with independent waiter cancellation
   and a limit on distinct active requests.
+- Restrict disclosed AI inputs to explicitly approved top-level fields before
+  caching, recording or dispatch.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

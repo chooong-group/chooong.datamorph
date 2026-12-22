@@ -18,6 +18,7 @@ mod budget;
 mod cache;
 mod circuit_breaker;
 mod deduplicate;
+mod disclosure;
 mod rate_limit;
 mod response_reuse;
 mod retry;
@@ -26,6 +27,7 @@ pub use budget::{BudgetAllowance, BudgetedProvider, ProviderBudget, TokenPrices}
 pub use cache::{CachePolicy, CachedProvider};
 pub use circuit_breaker::{CircuitBreakerPolicy, CircuitBreakerProvider};
 pub use deduplicate::DeduplicatingProvider;
+pub use disclosure::FieldDisclosureProvider;
 pub use rate_limit::{RateLimitPolicy, RateLimitedProvider};
 pub use retry::{RetryPolicy, RetryProvider};
 

@@ -15,9 +15,9 @@ use datamorph_ai_contract::{
 };
 use datamorph_ai_runtime::{
     BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider, CachePolicy,
-    CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, DeduplicatingProvider, Gate,
-    GateOutcome, OutputOrder, ProviderBudget, RateLimitPolicy, RateLimitedProvider, RetryPolicy,
-    RetryProvider, TokenPrices,
+    CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, DeduplicatingProvider,
+    FieldDisclosureProvider, Gate, GateOutcome, OutputOrder, ProviderBudget, RateLimitPolicy,
+    RateLimitedProvider, RetryPolicy, RetryProvider, TokenPrices,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use futures_util::task::AtomicWaker;
@@ -996,6 +996,78 @@ fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
         Some(ErrorCode::ProviderUnavailable)
     );
     assert_eq!(steps.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn field_disclosure_sends_only_literal_approved_fields_and_preserves_values() {
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let fixture = ScriptedProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        script: ProviderScript::BatchFailures(Vec::new()),
+        attempts: attempts.clone(),
+    };
+    let mut registry = Registry::default();
+    registry
+        .register(
+            "disclosed".to_owned(),
+            Box::new(FieldDisclosureProvider::new(
+                fixture,
+                ["note".to_owned(), "public.total".to_owned()].into(),
+            )),
+        )
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "disclosed",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let input = vec![
+        Record {
+            id: 20,
+            input: raw(&format!(
+                r#"{{"private":"synthetic-private","public":{{"total":"nested"}},"public.total":{EXACT},"note":null}}"#
+            )),
+        },
+        Record {
+            id: 10,
+            input: raw(r#"{"private":"synthetic-private"}"#),
+        },
+    ];
+    let result = run_ready(gate.run(9, input, deadline, |_, _| true)).unwrap();
+    assert_eq!(
+        result
+            .outcomes
+            .iter()
+            .map(GateOutcome::id)
+            .collect::<Vec<_>>(),
+        [20, 10]
+    );
+    let invalid = vec![Record {
+        id: 20,
+        input: raw(r#"{"private":1,"private":2,"note":null}"#),
+    }];
+    assert_eq!(
+        run_ready(gate.run(10, invalid, deadline, |_, _| true)).err(),
+        Some(ErrorCode::SecurityViolation)
+    );
+
+    let attempts = attempts.lock().unwrap();
+    let [attempt] = attempts.as_slice() else {
+        panic!("only the valid batch may reach the provider")
+    };
+    let sent = Request::from_json(&attempt.body, limits()).unwrap();
+    assert_eq!(sent.batch_id, 9);
+    assert_eq!(sent.records[0].id, 20);
+    assert_eq!(
+        sent.records[0].input.get(),
+        format!(r#"{{"note":null,"public.total":{EXACT}}}"#)
+    );
+    assert_eq!(sent.records[1].id, 10);
+    assert_eq!(sent.records[1].input.get(), "{}");
 }
 
 #[test]
