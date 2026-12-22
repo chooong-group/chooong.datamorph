@@ -12,6 +12,7 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
+mod offline_config;
 mod output_schema;
 mod replay;
 pub use output_schema::OutputSchema;
@@ -205,6 +206,14 @@ pub enum RegistrationError {
     EmptyCapabilities,
 }
 
+fn valid_provider_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 /// Registry is populated by the host. A request cannot add or discover network endpoints.
 #[derive(Default)]
 pub struct Registry {
@@ -217,12 +226,7 @@ impl Registry {
         id: String,
         provider: Box<dyn Provider>,
     ) -> Result<(), RegistrationError> {
-        if id.is_empty()
-            || id.len() > 64
-            || !id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        {
+        if !valid_provider_id(&id) {
             return Err(RegistrationError::InvalidId);
         }
         if provider.capabilities().operations.is_empty() {

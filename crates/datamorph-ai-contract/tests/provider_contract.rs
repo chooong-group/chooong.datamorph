@@ -68,10 +68,18 @@ fn offline_provider_round_trip_preserves_ids_and_exact_payloads() {
     .unwrap();
     request.output_schema = schema.as_raw().to_owned();
     let output = format!(r#"{{"class":"synthetic","total":{exact}}}"#);
-    let mut registry = Registry::default();
-    registry
-        .register("fixture".to_owned(), Box::new(mock(&output)))
-        .unwrap();
+    let config = format!(
+        r#"{{"version":"1","providers":[{{"id":"fixture","backend":{{"mock":{{
+            "capabilities":{{"version":"1","operations":["classify"],"max_records":4}},
+            "output":{output}
+        }}}}}}]}}"#
+    );
+    let mut registry = Registry::from_offline_config(
+        config.as_bytes(),
+        limits.max_request_bytes,
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(
         registry.register("fixture".to_owned(), Box::new(mock("{}"))),
         Err(RegistrationError::DuplicateId)
@@ -121,6 +129,36 @@ fn offline_provider_round_trip_preserves_ids_and_exact_payloads() {
             Err(ErrorCode::SchemaViolation)
         );
     }
+}
+
+#[test]
+fn offline_configuration_enforces_version_admission_and_budget() {
+    let maximum = limits().max_request_bytes;
+    for rejected in [
+        r#"{"version":"2","providers":[]}"#,
+        r#"{"version":"1","providers":[{"id":"fixture","backend":{"http":{}}}]}"#,
+        r#"{"version":"1","providers":[{"id":"fixture","backend":{"replay":{"path":"recording.json"}}}]}"#,
+        r#"{"version":"1","providers":[{"id":"fixture","backend":{"replay":{"secret_ref":"example"}}}]}"#,
+        r#"{"version":"1","providers":[{"id":"../fixture","backend":{"replay":{}}}]}"#,
+    ] {
+        assert_eq!(
+            Registry::from_offline_config(rejected.as_bytes(), maximum, Default::default()).err(),
+            Some(ErrorCode::SecurityViolation)
+        );
+    }
+
+    let empty = br#"{"version":"1","providers":[]}"#;
+    assert_eq!(
+        Registry::from_offline_config(empty, NonZeroU32::new(1).unwrap(), Default::default()).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    assert_eq!(
+        Registry::from_offline_config(empty, maximum, Default::default())
+            .unwrap()
+            .capabilities()
+            .count(),
+        0
+    );
 }
 
 #[test]
@@ -269,11 +307,29 @@ fn records_and_replays_an_exact_exchange_without_an_upstream_backend() {
         ReplayProvider::new(capabilities.clone(), [exchange()], limits, too_small).err(),
         Some(ErrorCode::BudgetExceeded)
     );
-    let provider = ReplayProvider::new(capabilities, [exchange()], limits, maximum).unwrap();
-    let mut registry = Registry::default();
-    registry
-        .register("replay".to_owned(), Box::new(provider))
-        .unwrap();
+    let provider =
+        || ReplayProvider::new(capabilities.clone(), [exchange()], limits, maximum).unwrap();
+    let config = br#"{"version":"1","providers":[{"id":"replay","backend":{"replay":{}}}]}"#;
+    assert_eq!(
+        Registry::from_offline_config(config, maximum, [("other".to_owned(), provider())].into())
+            .err(),
+        Some(ErrorCode::ProviderUnavailable)
+    );
+    let duplicate = br#"{"version":"1","providers":[
+        {"id":"replay","backend":{"replay":{}}},{"id":"replay","backend":{"replay":{}}}
+    ]}"#;
+    assert_eq!(
+        Registry::from_offline_config(
+            duplicate,
+            maximum,
+            [("replay".to_owned(), provider())].into()
+        )
+        .err(),
+        Some(ErrorCode::SecurityViolation)
+    );
+    let registry =
+        Registry::from_offline_config(config, maximum, [("replay".to_owned(), provider())].into())
+            .unwrap();
     let replayed = ready(registry.invoke("replay", &request, limits, deadline)).unwrap();
     assert_eq!(
         serde_json::to_vec(&live).unwrap(),

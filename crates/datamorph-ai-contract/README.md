@@ -30,6 +30,48 @@ The offline `MockProvider` returns the configured fixture object for every
 record. The round-trip in [the provider tests](tests/provider_contract.rs)
 shows registration, capability discovery and invocation with the standalone crate.
 
+## Offline host configuration
+
+Use `Registry::from_offline_config` to build an offline registry from
+versioned JSON under a host-supplied byte limit.
+
+```json
+{
+  "version": "1",
+  "providers": [
+    {
+      "id": "fixture",
+      "backend": {
+        "mock": {
+          "capabilities": {
+            "version": "1",
+            "operations": ["classify"],
+            "max_records": 4
+          },
+          "output": {"category": "sample"}
+        }
+      }
+    },
+    {"id": "approved_recording", "backend": {"replay": {}}}
+  ]
+}
+```
+
+The host provides each approved `ReplayProvider` separately, keyed by its
+configured ID and scoped to the tenant. A missing replay fails with
+`AI_PROVIDER_UNAVAILABLE`. Configuration with unknown fields, unknown
+backends, invalid or duplicate provider IDs, or an unsupported version
+fails with `AI_SECURITY_VIOLATION`. The byte limit returns
+`AI_BUDGET_EXCEEDED` and an invalid mock output returns `AI_INVALID_OUTPUT`.
+An empty provider list builds an empty registry.
+
+The offline configuration accepts no paths, endpoints or credential fields.
+Keep credentials in the host's credential store. A network adapter must
+resolve its credential at the authorized transport boundary. Provider
+requests, recordings and diagnostic errors must never contain credentials.
+
+## Record and replay
+
 `RecordingProvider` wraps a provider and gives each validated exchange to
 a host-supplied recorder. `RecordedExchange::write_to` writes versioned JSON
 under a byte limit. The recorder owns authorization, durable publication,
