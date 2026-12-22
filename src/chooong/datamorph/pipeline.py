@@ -603,12 +603,17 @@ class Pipeline:
             plan = self.build_plan()
             if not self._supports_native_plugins():
                 return plan
-            native = self.compile_native()
+            native = self._compile_native(plan.steps)
             plan.check_source()
             return replace(plan, _native=native)
 
     def compile_native(self) -> NativeExecutionPlan:
         """Compile a local file pipeline with native and registered Python plugins."""
+        return self._compile_native()
+
+    def _compile_native(
+        self, resolved_steps: tuple[ResolvedStep, ...] | None = None
+    ) -> NativeExecutionPlan:
         execution = self.config.execution
         settings = self.config.error_handling
         diagnostics = DiagnosticPolicy(
@@ -622,20 +627,20 @@ class Pipeline:
         for index, step in enumerate(self.config.steps):
             with step_error_location(index, step.id, step.plugin):
                 plugin = self.registry.registered_plugins.get(step.plugin)
-                if self._uses_bundled_plugin(step.plugin):
-                    if isinstance(plugin, PythonBatchPlugin):
-                        resolved = self.resolve_plugin(step)
-                        if (
-                            (plugin is XML_VALIDATE or plugin is XML_EXTRACT)
-                            and not _native_ubl_available()
-                            and isinstance(resolved, ResolvedPythonBatch)
-                        ):
-                            host_steps[index] = NativeBatchStep(
-                                index, resolved, execution.python_batch_size, execution.budgets
-                            )
+                bundled = self._uses_bundled_plugin(step.plugin)
+                if bundled and not isinstance(plugin, PythonBatchPlugin):
                     continue
                 if isinstance(plugin, (ExpressionPluginBase, PythonBatchPlugin)):
-                    resolved = self.resolve_plugin(step)
+                    resolved = (
+                        self.resolve_plugin(step)
+                        if resolved_steps is None
+                        else resolved_steps[index]
+                    )
+                    if bundled and (
+                        (plugin is not XML_VALIDATE and plugin is not XML_EXTRACT)
+                        or _native_ubl_available()
+                    ):
+                        continue
                     if isinstance(resolved, ResolvedPythonBatch):
                         host_steps[index] = NativeBatchStep(
                             index, resolved, execution.python_batch_size, execution.budgets

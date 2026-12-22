@@ -60,6 +60,8 @@
 
 ### Fixed
 
+- Bind registered Python plugin parameters once per compilation when
+  `Pipeline.compile()` delegates execution to Rust.
 - Check a configured source digest once per Rust-backed run before staging
   output. Compilation does not read the entire source to check the digest.
 - Preserve conventional Windows paths in Python file errors and use the

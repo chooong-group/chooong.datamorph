@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import polars as pl
 import pytest
 from polars.io.partition import FileProviderArgs
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from chooong.datamorph import (
     DataMorphIOError,
@@ -166,11 +166,18 @@ def test_native_python_plan_preserves_replacement_and_cross_batch_expression(
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": ["2", "7", "9", "11"]}).write_parquet(source, row_group_size=1)
 
+    bindings = 0
+
+    def default_offset() -> int:
+        nonlocal bindings
+        bindings += 1
+        return 1
+
     class Params(BaseModel):
-        pass
+        offset: int = Field(default_factory=default_offset)
 
     def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
-        return ExpressionResult(inputs["value"].shift(1))
+        return ExpressionResult(inputs["value"].shift(params.offset))
 
     replacement = ExpressionPlugin(
         PluginManifest(
@@ -195,8 +202,10 @@ def test_native_python_plan_preserves_replacement_and_cross_batch_expression(
     pipeline = Pipeline(cfg, registry)
     plan = pipeline.compile_native()
     assert "complete-table processing" in plan.explain()
-    legacy = pipeline.compile().run()
-    assert pl.read_parquet(legacy.output_file)["menge"].to_list() == [None, 2, 7, 9]
+    assert bindings == 1
+    report = pipeline.compile().run()
+    assert bindings == 2
+    assert pl.read_parquet(report.output_file)["menge"].to_list() == [None, 2, 7, 9]
     assert pl.read_parquet(plan.run().output_file)["menge"].to_list() == [None, 2, 7, 9]
 
 
