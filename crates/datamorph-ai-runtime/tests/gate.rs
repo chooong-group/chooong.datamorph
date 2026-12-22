@@ -15,8 +15,9 @@ use datamorph_ai_contract::{
 };
 use datamorph_ai_runtime::{
     BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider, CachePolicy,
-    CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, Gate, GateOutcome, OutputOrder,
-    ProviderBudget, RateLimitPolicy, RateLimitedProvider, RetryPolicy, RetryProvider, TokenPrices,
+    CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, DeduplicatingProvider, Gate,
+    GateOutcome, OutputOrder, ProviderBudget, RateLimitPolicy, RateLimitedProvider, RetryPolicy,
+    RetryProvider, TokenPrices,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use futures_util::task::AtomicWaker;
@@ -132,6 +133,10 @@ impl Provider for ControlledProvider {
             }
             let mut response = self.fixture.invoke(request, limits, deadline).await?;
             response.outcomes.reverse();
+            response.usage = Some(Usage {
+                input_tokens: 3,
+                output_tokens: 2,
+            });
             Ok(response)
         })
     }
@@ -991,6 +996,125 @@ fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
         Some(ErrorCode::ProviderUnavailable)
     );
     assert_eq!(steps.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn deduplication_shares_active_work_after_the_first_waiter_leaves() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let mut registry = Registry::default();
+    let provider = ControlledProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        calls: calls.clone(),
+    };
+    registry
+        .register(
+            "dedup".to_owned(),
+            Box::new(DeduplicatingProvider::new(provider, limit(1))),
+        )
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "dedup",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rule = |_, _: &_| true;
+    let mut context = Context::from_waker(Waker::noop());
+    let mut first = Box::pin(gate.run(10, records(), deadline, rule));
+    let mut second = Box::pin(
+        gate.run(
+            11,
+            [34, 89]
+                .map(|id| Record {
+                    id,
+                    input: raw("{}"),
+                })
+                .into(),
+            deadline,
+            rule,
+        ),
+    );
+    let mut third = Box::pin(gate.run(12, records(), deadline, rule));
+    assert!(first.as_mut().poll(&mut context).is_pending());
+    assert!(second.as_mut().poll(&mut context).is_pending());
+    assert!(third.as_mut().poll(&mut context).is_pending());
+    drop(first);
+    let mut different = records();
+    different[0].input = raw(r#"{"value":1}"#);
+    assert_eq!(
+        run_ready(gate.run(13, different, deadline, rule)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    let waker = {
+        let mut state = calls.lock().unwrap();
+        assert_eq!(state.started, [10]);
+        assert!(!state.first_dropped);
+        state.first_released = true;
+        state.first_waker.take().unwrap()
+    };
+    waker.wake();
+    let second = run_ready(second).unwrap();
+    assert_eq!(second.batch_id, 11);
+    assert_eq!(
+        second
+            .outcomes
+            .iter()
+            .map(GateOutcome::id)
+            .collect::<Vec<_>>(),
+        [89, 34]
+    );
+    assert_eq!(second.usage.unwrap().input_tokens, 3);
+    let third = run_ready(third).unwrap();
+    assert_eq!(third.batch_id, 12);
+    assert_eq!(third.usage.unwrap().input_tokens, 0);
+    assert!(run_ready(gate.run(14, records(), deadline, rule)).is_ok());
+    assert_eq!(calls.lock().unwrap().started, [10, 14]);
+}
+
+#[test]
+fn deduplication_drops_upstream_and_frees_capacity_with_the_last_waiter() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let mut registry = Registry::default();
+    let provider = ControlledProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        calls: calls.clone(),
+    };
+    registry
+        .register(
+            "dedup".to_owned(),
+            Box::new(DeduplicatingProvider::new(provider, limit(1))),
+        )
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "dedup",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rule = |_, _: &_| true;
+    let mut context = Context::from_waker(Waker::noop());
+    let mut first = Box::pin(gate.run(10, records(), deadline, rule));
+    let mut second = Box::pin(gate.run(11, records(), deadline, rule));
+    assert!(first.as_mut().poll(&mut context).is_pending());
+    assert!(second.as_mut().poll(&mut context).is_pending());
+    drop(first);
+    drop(second);
+    assert!(calls.lock().unwrap().first_dropped);
+    let short = Instant::now() + Duration::from_millis(150);
+    let mut next = Box::pin(gate.run(10, records(), short, rule));
+    assert!(next.as_mut().poll(&mut context).is_pending());
+    let mut follower = Box::pin(gate.run(12, records(), deadline, rule));
+    assert!(follower.as_mut().poll(&mut context).is_pending());
+    drop(next);
+    assert_eq!(wait_for_gate(follower).err(), Some(ErrorCode::Timeout));
+    assert!(run_ready(gate.run(13, records(), deadline, rule)).is_ok());
+    assert_eq!(calls.lock().unwrap().started, [10, 10, 13]);
 }
 
 #[test]

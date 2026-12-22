@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::response_reuse::{normalize, rebind, request_key};
 use datamorph_ai_contract::{
     Capabilities, ErrorCode, Limits, Outcome, Provider, ProviderFuture, Request, Response, Usage,
 };
@@ -114,26 +115,14 @@ impl<P: Provider> Provider for CachedProvider<P> {
     ) -> ProviderFuture<'a> {
         Box::pin(async move {
             request.validate(limits)?;
-            let inputs: Vec<_> = request.records.iter().map(|record| &record.input).collect();
-            let key = serde_json::to_vec(&(
-                request.version,
-                request.operation,
-                &request.output_schema,
-                inputs,
-            ))
-            .map_err(|_| ErrorCode::SecurityViolation)?;
+            let key = request_key(request)?;
             if Instant::now() >= deadline {
                 return Err(ErrorCode::Timeout);
             }
             if let Some(bytes) = self.find(&key) {
                 let mut response: Response =
                     serde_json::from_slice(&bytes).map_err(|_| ErrorCode::InvalidOutput)?;
-                response.batch_id = request.batch_id;
-                for outcome in &mut response.outcomes {
-                    if let Outcome::Success { id, .. } = outcome {
-                        *id = request.records[*id as usize].id;
-                    }
-                }
+                rebind(&mut response, request)?;
                 // This invocation performed no inference.
                 response.usage = Some(Usage {
                     input_tokens: 0,
@@ -152,20 +141,9 @@ impl<P: Provider> Provider for CachedProvider<P> {
                 .iter()
                 .all(|outcome| matches!(outcome, Outcome::Success { .. }))
             {
-                let positions: BTreeMap<_, _> = request
-                    .records
-                    .iter()
-                    .enumerate()
-                    .map(|(position, record)| (record.id, position as u32))
-                    .collect();
                 let mut cached = response.clone();
-                cached.batch_id = 0;
+                normalize(&mut cached, request);
                 cached.usage = None;
-                for outcome in &mut cached.outcomes {
-                    if let Outcome::Success { id, .. } = outcome {
-                        *id = positions[id];
-                    }
-                }
                 if let Ok(bytes) = serde_json::to_vec(&cached) {
                     self.store(key, bytes);
                 }

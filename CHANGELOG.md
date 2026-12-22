@@ -28,6 +28,8 @@
   providers and refund unused capacity from validated usage.
 - Reuse successful AI provider results within a bounded, expiring in-memory
   cache while preserving current record correlation and gate validation.
+- Share concurrent equivalent AI requests with independent waiter cancellation
+  and a limit on distinct active requests.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

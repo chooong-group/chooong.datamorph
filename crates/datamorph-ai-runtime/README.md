@@ -172,5 +172,21 @@ provider attempts or their usage.
 Set a TTL, entry count and serialized byte limit. Insertion evicts the
 oldest entries to make room. Expired entries are removed on lookup or
 insertion. The cache holds disclosed inputs and provider results in process
-memory. It has no persistent storage. Concurrent misses can execute
-independently.
+memory. It has no persistent storage.
+
+## Deduplicate active calls
+
+`DeduplicatingProvider` shares a running call when the operation, protocol,
+schema, ordered inputs and request limits match. Enable it per tenant and
+provider configuration, and only for adapters that treat IDs as correlation
+metadata. Each waiter gets its own batch and record IDs back, including for
+partial failures. For a combined cache and deduplication setup, put the
+deduplicator outside the cache. Put both outside provider-attempt charging.
+
+The first call's deadline bounds the shared provider work. Each waiter can
+stop earlier. Dropping the last waiter drops the provider future. An upstream
+failure is shared with current waiters. Later calls may start a new attempt.
+Only one successful waiter receives the upstream token report. Other waiters
+report zero additional tokens. The positive in-flight limit caps distinct
+requests per registration. Additional distinct requests receive
+`AI_BUDGET_EXCEEDED` while the registration is at capacity.
