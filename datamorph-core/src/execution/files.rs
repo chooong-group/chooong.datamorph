@@ -69,6 +69,27 @@ pub struct SourceChecks {
     pub sha256: Option<String>,
 }
 
+impl SourceChecks {
+    fn check_min_rows(&self, actual: u64) -> Result<(), ExecutionError> {
+        if actual < self.min_rows {
+            return Err(ExecutionError::SourceMinRows {
+                actual,
+                minimum: self.min_rows,
+            });
+        }
+        Ok(())
+    }
+
+    fn check_max_rows(&self, actual: u64) -> Result<(), ExecutionError> {
+        if let Some(maximum) = self.max_rows
+            && actual > maximum
+        {
+            return Err(ExecutionError::SourceMaxRows { maximum });
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct HostLimits {
     pub memory_bytes: Option<u64>,
@@ -573,19 +594,19 @@ fn regular_file(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-struct Ports {
+struct Ports<'a> {
     reader: Reader,
     result: Sink,
     errors: Option<Sink>,
     pending: Vec<DiagnosticEvent>,
-    max_rows: Option<u64>,
+    source_checks: &'a SourceChecks,
     batch_rows: usize,
     batch_bytes: usize,
     record_limit: Option<usize>,
     input_rows: u64,
 }
 
-impl Ports {
+impl Ports<'_> {
     fn drain_events(&mut self) -> Result<(), ExecutionError> {
         let Some(writer) = &mut self.errors else {
             return Ok(());
@@ -606,7 +627,7 @@ impl Ports {
     }
 }
 
-impl ExecutionPorts for Ports {
+impl ExecutionPorts for Ports<'_> {
     fn source(&mut self) -> Result<Option<SourceBatch>, ExecutionError> {
         let next = self
             .reader
@@ -616,9 +637,7 @@ impl ExecutionPorts for Ports {
                 .input_rows
                 .checked_add(batch.rows.len() as u64)
                 .ok_or(ExecutionError::Resource("source row count exceeds UInt64"))?;
-            if self.max_rows.is_some_and(|max| self.input_rows > max) {
-                return Err(ExecutionError::Resource("source exceeds max_rows"));
-            }
+            self.source_checks.check_max_rows(self.input_rows)?;
         }
         Ok(next)
     }
@@ -946,17 +965,6 @@ impl FilePipeline {
             maximum,
             self.action,
         )?;
-        if let Reader::Parquet(source, _) = &reader {
-            let count = source.num_rows() as u64;
-            if count < self.checks.min_rows {
-                return Err(ExecutionError::Source(
-                    "source has fewer rows than min_rows",
-                ));
-            }
-            if self.checks.max_rows.is_some_and(|max| count > max) {
-                return Err(ExecutionError::Resource("source exceeds max_rows"));
-            }
-        }
         let scratch_directory = self
             .scratch_directory
             .as_deref()
@@ -972,10 +980,15 @@ impl FilePipeline {
             .transpose()?;
         let execution =
             ExecutionPlan::compile_with(plugins, reader.schema().fields(), &self.steps, bind_host)?;
-        if execution.requires_complete_table_budget() && self.max_complete_table_bytes.is_none() {
-            return Err(ExecutionError::Configuration(
-                "stateful duplicate processing requires a complete-table byte budget",
-            ));
+        if execution.requires_complete_table_budget() {
+            if self.max_complete_table_bytes.is_none() {
+                return Err(ExecutionError::Configuration(
+                    "stateful duplicate processing requires a complete-table byte budget",
+                ));
+            }
+            if let Reader::Parquet(source, _) = &reader {
+                self.checks.check_max_rows(source.num_rows() as u64)?;
+            }
         }
         self.sink
             .format
@@ -1206,6 +1219,11 @@ impl FilePlan {
                 reader
             }
         };
+        if let Reader::Parquet(source, _) = &reader {
+            let rows = source.num_rows() as u64;
+            self.checks.check_min_rows(rows)?;
+            self.checks.check_max_rows(rows)?;
+        }
         let scratch = self
             .scratch_directory
             .as_ref()
@@ -1252,7 +1270,7 @@ impl FilePlan {
             )?,
             errors: error_sink,
             pending: Vec::new(),
-            max_rows: self.checks.max_rows,
+            source_checks: &self.checks,
             batch_rows: self.batch_rows,
             batch_bytes: self.batch_bytes,
             record_limit: self.record_bytes,
@@ -1269,11 +1287,7 @@ impl FilePlan {
             },
             self.merges_reject_steps(),
         )?;
-        if report.input_rows < self.checks.min_rows {
-            return Err(ExecutionError::Source(
-                "source has fewer rows than min_rows",
-            ));
-        }
+        self.checks.check_min_rows(report.input_rows)?;
         ports.drain_events()?;
         ports.result.finish()?;
         if let Some(sink) = ports.errors {

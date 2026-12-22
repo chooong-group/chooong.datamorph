@@ -7,7 +7,7 @@ from secrets import token_bytes
 import polars as pl
 import pytest
 
-from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
+from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig, ResourceLimitError
 from chooong.datamorph.plugins import PluginRegistry, StepValidationError
 
 IBAN_FORMATS: dict[str, object] = {
@@ -273,6 +273,14 @@ def test_deduplicate_empty_and_invalid_columns(tmp_path: Path) -> None:
     source.select("value").write_parquet(tmp_path / "source.parquet")
     with pytest.raises(StepValidationError, match="missing duplicate key columns"):
         Pipeline(make_config(tmp_path, [remove("first")])).compile()
+
+
+def test_native_deduplicate_checks_parquet_row_budget_at_compile(tmp_path: Path) -> None:
+    pl.DataFrame({"key": list(range(101))}).write_parquet(tmp_path / "source.parquet")
+    pipeline = Pipeline(make_config(tmp_path, [remove("first")]))
+    with pytest.raises(ResourceLimitError, match="budget of 100"):
+        pipeline.compile_native()
+    assert not (tmp_path / "result.parquet").exists()
 
 
 def test_privacy_transformations(tmp_path: Path) -> None:

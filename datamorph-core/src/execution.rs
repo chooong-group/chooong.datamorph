@@ -100,6 +100,13 @@ pub enum ExecutionError {
     InvalidConfig(Box<ConfigFailure>),
     SourceChanged(&'static str),
     Source(&'static str),
+    SourceMinRows {
+        actual: u64,
+        minimum: u64,
+    },
+    SourceMaxRows {
+        maximum: u64,
+    },
     InvalidSourceValue {
         record_index: u64,
         field: String,
@@ -148,6 +155,15 @@ impl fmt::Display for ExecutionError {
             | Self::Resource(message)
             | Self::Source(message)
             | Self::SourceChanged(message) => formatter.write_str(message),
+            Self::SourceMinRows { actual, minimum } => {
+                write!(
+                    formatter,
+                    "source has {actual} rows, below min_rows={minimum}"
+                )
+            }
+            Self::SourceMaxRows { maximum } => {
+                write!(formatter, "source rows exceeds the budget of {maximum}")
+            }
             Self::Schema(message) => formatter.write_str(message),
             Self::InvalidConfig(_) => formatter.write_str("invalid pipeline configuration"),
             Self::InvalidSourceValue {

@@ -1328,6 +1328,29 @@ def test_ndjson_bom_missing_field_and_source_expectations(tmp_path: Path, native
     assert output.read_bytes() == old
 
 
+@pytest.mark.parametrize(
+    ("bounds", "failure", "message"),
+    [
+        ({"min_rows": 2}, SourceError, "source has 1 rows, below min_rows=2"),
+        ({"max_rows": 0}, ResourceLimitError, "source rows exceeds the budget of 0"),
+    ],
+)
+def test_parquet_row_bounds_fail_at_run_before_publishing(
+    tmp_path: Path, bounds: dict[str, int], failure: type[Exception], message: str
+) -> None:
+    source, output = tmp_path / "input.parquet", tmp_path / "output.ndjson"
+    pl.DataFrame({"value": [1]}).write_parquet(source)
+    output.write_bytes(b'{"value":42}\n')
+    config = make_config(
+        {"format": "parquet", "path": source, **bounds},
+        {"format": "ndjson", "path": output, "overwrite": True},
+    )
+    plan = Pipeline(config).compile()
+    with pytest.raises(failure, match=message):
+        plan.run()
+    assert output.read_bytes() == b'{"value":42}\n'
+
+
 def test_csv_windows1252_roundtrip_and_utf8_bom(tmp_path: Path) -> None:
     source = tmp_path / "legacy.csv"
     source.write_bytes(b'value;ratio\r"R\xe9gion \x80";1.25\r')

@@ -60,6 +60,8 @@
 
 ### Fixed
 
+- Enforce Parquet source row counts during execution, with an early upper-bound
+  check when compiling stateful steps.
 - Bind registered Python plugin parameters once per compilation when
   `Pipeline.compile()` delegates execution to Rust.
 - Check a configured source digest once per Rust-backed run before staging

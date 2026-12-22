@@ -158,14 +158,16 @@ impl Failure {
                 failure.plugin_id = context.plugin;
                 failure
             }
-            ExecutionError::Resource(_) => Self::new(exit, "RESOURCE_LIMIT", Some(phase)),
+            ExecutionError::Resource(_) | ExecutionError::SourceMaxRows { .. } => {
+                Self::new(exit, "RESOURCE_LIMIT", Some(phase))
+            }
             ExecutionError::Schema(_) => Self::new(exit, "SCHEMA_ERROR", None),
             ExecutionError::CsvNullCollision { field, .. } => {
                 let mut failure = Self::new(exit, "SCHEMA_ERROR", Some(Operation::WriteOutput));
                 failure.field = Some(field);
                 failure
             }
-            ExecutionError::Source(_) => {
+            ExecutionError::Source(_) | ExecutionError::SourceMinRows { .. } => {
                 Self::new(exit, "SOURCE_ERROR", Some(Operation::ReadSource))
             }
             ExecutionError::SourceIo { path, error } => {

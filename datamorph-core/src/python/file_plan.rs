@@ -73,6 +73,8 @@ fn plan_error(py: Python<'_>, error: ExecutionError, phase: Operation, exit: Exi
         } => Some(format!("step '{step}', plugin '{plugin}': {cause}")),
         ExecutionError::NullIssue { .. }
         | ExecutionError::InvalidSourceValue { .. }
+        | ExecutionError::SourceMinRows { .. }
+        | ExecutionError::SourceMaxRows { .. }
         | ExecutionError::CsvNullCollision { .. } => Some(error.to_string()),
         ExecutionError::Resource(message)
         | ExecutionError::SourceChanged(message)

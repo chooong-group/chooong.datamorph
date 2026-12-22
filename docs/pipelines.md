@@ -660,9 +660,11 @@ the schema raises `SourceRecordError` in abort mode. In reject mode it emits
 `SOURCE_VALUE_INVALID` at the original record index. Malformed records abort the run.
 
 Each source accepts optional `min_rows`, `max_rows` and lowercase hex `sha256`.
-Set `min_rows: 1` to require data. Row counts cover the source before rejects and
-deduplication. Each run checks the digest of the original file bytes before
-staging results or diagnostics.
+Set `min_rows: 1` to require data. The run checks the source row count before
+publishing, counting rows before rejects and deduplication. For stateful
+Parquet steps, compilation also checks the configured upper bound. Each run
+checks the digest of the original file bytes before staging results or
+diagnostics.
 
 ### Parquet compatibility
 
