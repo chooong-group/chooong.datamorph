@@ -24,6 +24,8 @@
   and a single recovery probe.
 - Limit invocation starts in a rolling window per AI provider registration,
   including individual retry attempts.
+- Reserve shared token and cost allowances before invoking budgeted Rust AI
+  providers and refund unused capacity from validated usage.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

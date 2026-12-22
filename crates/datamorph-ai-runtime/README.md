@@ -134,3 +134,23 @@ invocation uses its window slot even if it fails or is cancelled.
 Put the limiter inside `RetryProvider` to apply the cap to every attempt.
 Independent registrations have separate limits. Use one shared registration
 for calls that must consume the same quota.
+
+## Token and cost budgets
+
+Share an `Arc<ProviderBudget>` between the registrations that draw from one
+allowance. Each `BudgetedProvider` reserves its input and output token
+ceilings and their maximum cost before dispatch. The host sets each
+registration's prices in the budget's currency. Prices are integer millionths
+of a currency unit per million tokens, and the allowance is measured in
+trillionths of a currency unit. Multiplication and refunding are exact.
+
+A trusted adapter must enforce both ceilings for the whole invocation and
+report all billable tokens. Put the budget inside `RetryProvider` to reserve
+for every attempt. A valid response with reported usage refunds the unused
+portion. Missing usage, any failed call, and cancellation retain the entire
+reservation. Reported usage above either ceiling blocks further invocations
+under the shared budget. Failed admission and ceiling violations return
+`AI_BUDGET_EXCEEDED`.
+
+The allowance lives in the host process for the lifetime of the shared
+budget. Use a separate allowance for each tenant that has its own budget.

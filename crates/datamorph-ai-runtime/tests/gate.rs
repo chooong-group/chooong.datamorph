@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 use datamorph_ai_contract::{
     Capabilities, ErrorCode, Limits, MockProvider, Operation, Outcome, OutputSchema,
     ProtocolVersion, Provider, ProviderFuture, Record, RecordedExchange, RecordingProvider,
-    Registry, ReplayProvider, Request,
+    Registry, ReplayProvider, Request, Usage,
 };
 use datamorph_ai_runtime::{
-    BatchCompletion, BatchInput, BatchSettings, CircuitBreakerPolicy, CircuitBreakerProvider, Gate,
-    GateOutcome, OutputOrder, RateLimitPolicy, RateLimitedProvider, RetryPolicy, RetryProvider,
+    BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider,
+    CircuitBreakerPolicy, CircuitBreakerProvider, Gate, GateOutcome, OutputOrder, ProviderBudget,
+    RateLimitPolicy, RateLimitedProvider, RetryPolicy, RetryProvider, TokenPrices,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use futures_util::task::AtomicWaker;
@@ -680,6 +681,7 @@ enum CircuitStep {
     Reject(ErrorCode),
     Wait(Arc<CallRelease>, Result<(), ErrorCode>),
     Accept,
+    ReportUsage(Option<Usage>),
 }
 
 struct CircuitFixture {
@@ -712,10 +714,166 @@ impl Provider for CircuitFixture {
                     result?;
                 }
                 CircuitStep::Accept => {}
+                CircuitStep::ReportUsage(usage) => {
+                    let mut response = self.fixture.invoke(request, limits, deadline).await?;
+                    response.usage = usage;
+                    return Ok(response);
+                }
             }
             self.fixture.invoke(request, limits, deadline).await
         })
     }
+}
+
+fn budgeted_registry(
+    budget: Arc<ProviderBudget>,
+    steps: Arc<Mutex<VecDeque<CircuitStep>>>,
+) -> Registry {
+    let mut registry = Registry::default();
+    for id in ["first", "second"] {
+        let provider = CircuitFixture {
+            fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+            steps: steps.clone(),
+        };
+        let provider = BudgetedProvider::new(
+            provider,
+            budget.clone(),
+            TokenPrices {
+                currency: *b"EUR",
+                input: 2,
+                output: 5,
+            },
+            Usage {
+                input_tokens: 3,
+                output_tokens: 2,
+            },
+        )
+        .unwrap();
+        registry
+            .register(id.to_owned(), Box::new(provider))
+            .unwrap();
+    }
+    registry
+}
+
+#[test]
+fn shared_budget_reserves_cost_before_dispatch_and_keeps_unknown_usage_charged() {
+    let release = Arc::new(CallRelease::default());
+    let steps = Arc::new(Mutex::new(VecDeque::from([
+        CircuitStep::Wait(release.clone(), Ok(())),
+        CircuitStep::ReportUsage(Some(Usage {
+            input_tokens: 2,
+            output_tokens: 1,
+        })),
+        CircuitStep::ReportUsage(None),
+    ])));
+    let budget = Arc::new(
+        ProviderBudget::new(
+            *b"EUR",
+            BudgetAllowance {
+                tokens: 10,
+                cost_pico: 25,
+            },
+        )
+        .unwrap(),
+    );
+    let registry = budgeted_registry(budget, steps.clone());
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "first",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let second = Gate {
+        provider_id: "second",
+        ..gate
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rule = |_, _: &_| true;
+    let mut active = Box::pin(gate.run(1, records(), deadline, rule));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(active.as_mut().poll(&mut context).is_pending());
+    assert_eq!(
+        run_ready(second.run(2, records(), deadline, rule)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    release.release();
+    assert!(run_ready(active).is_ok());
+    let known = run_ready(second.run(3, records(), deadline, rule)).unwrap();
+    assert_eq!(known.usage.unwrap().input_tokens, 2);
+    let unknown = run_ready(gate.run(4, records(), deadline, rule)).unwrap();
+    assert!(unknown.usage.is_none());
+    assert_eq!(
+        run_ready(second.run(5, records(), deadline, rule)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    assert!(steps.lock().unwrap().is_empty());
+}
+
+#[test]
+fn abandoned_reservations_consume_tokens_and_a_ceiling_breach_disables_the_shared_budget() {
+    let steps = Arc::new(Mutex::new(VecDeque::from([
+        CircuitStep::Wait(Arc::new(CallRelease::default()), Ok(())),
+        CircuitStep::ReportUsage(Some(Usage {
+            input_tokens: 4,
+            output_tokens: 0,
+        })),
+    ])));
+    let budget = Arc::new(
+        ProviderBudget::new(
+            *b"EUR",
+            BudgetAllowance {
+                tokens: 5,
+                cost_pico: 100,
+            },
+        )
+        .unwrap(),
+    );
+    let registry = budgeted_registry(budget, steps.clone());
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "first",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rule = |_, _: &_| true;
+    let mut active = Box::pin(gate.run(1, records(), deadline, rule));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(active.as_mut().poll(&mut context).is_pending());
+    drop(active);
+    assert_eq!(
+        run_ready(gate.run(2, records(), deadline, rule)).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
+    assert_eq!(steps.lock().unwrap().len(), 1);
+    let next_budget = Arc::new(
+        ProviderBudget::new(
+            *b"EUR",
+            BudgetAllowance {
+                tokens: 100,
+                cost_pico: 100,
+            },
+        )
+        .unwrap(),
+    );
+    let registry = budgeted_registry(next_budget, steps.clone());
+    for (batch_id, provider_id) in [(3, "first"), (4, "second")] {
+        let gate = Gate {
+            registry: &registry,
+            provider_id,
+            ..gate
+        };
+        assert_eq!(
+            run_ready(gate.run(batch_id, records(), deadline, rule)).err(),
+            Some(ErrorCode::BudgetExceeded)
+        );
+    }
+    assert!(steps.lock().unwrap().is_empty());
 }
 
 fn circuit_registry(

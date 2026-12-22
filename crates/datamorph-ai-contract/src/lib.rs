@@ -314,6 +314,12 @@ impl Request {
 }
 
 impl Response {
+    /// Validate an in-memory provider response before using its outcomes or usage.
+    pub fn validate_for(&self, request: &Request, limits: Limits) -> Result<(), ErrorCode> {
+        let ids = request.check(limits)?;
+        self.check(request, &ids, limits)
+    }
+
     /// Decode an untrusted provider response and require exactly one result per input record.
     pub fn from_json(bytes: &[u8], request: &Request, limits: Limits) -> Result<Self, ErrorCode> {
         if bytes.len() > limits.max_response_bytes.get() as usize {

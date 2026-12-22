@@ -14,10 +14,12 @@ use futures_timer::Delay;
 use serde_json::value::RawValue;
 
 mod batches;
+mod budget;
 mod circuit_breaker;
 mod rate_limit;
 mod retry;
 pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
+pub use budget::{BudgetAllowance, BudgetedProvider, ProviderBudget, TokenPrices};
 pub use circuit_breaker::{CircuitBreakerPolicy, CircuitBreakerProvider};
 pub use rate_limit::{RateLimitPolicy, RateLimitedProvider};
 pub use retry::{RetryPolicy, RetryProvider};
