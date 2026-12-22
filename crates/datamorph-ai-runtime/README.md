@@ -39,6 +39,34 @@ The caller applies accepted updates and decides how to handle rejected rows. See
 [the gate tests](tests/gate.rs) for mock and replay calls and
 [the provider contract](../datamorph-ai-contract/README.md) for registry setup.
 
+## AI text step in a Rust file plan
+
+When Core is built with `ai-gate`, use `FilePipeline::compile_with_ai` with
+an `AiTextStep` binding keyed by the configured step ID. The binding
+provides the registry, provider ID, operation, schema, approved input and
+output columns, limits, timeout and business rules. For example, the
+matching pipeline step can be:
+
+```json
+{"id":"classify","plugin":"ai.text","inputs":{"value":"name"},"output":"category"}
+```
+
+The step sends one JSON object per source row with just the bound text
+column, including an explicit null for a null input. The output must
+contain a JSON string under the bound output column name. Compilation
+checks the binding and computes the Arrow schema without invoking the
+provider. The standard file entry points require a native plugin and
+cannot activate `ai.text` through the pipeline configuration alone.
+
+The original zero-based source row index is both the batch and record ID.
+Calls run sequentially inside the synchronous file executor. For resumption
+with a checkpointed provider, keep the same source, logical plan and
+approved provider configuration. Provider and validation errors follow the
+file pipeline's configured abort or row rejection policy. Diagnostic
+events contain the source row index and error code without the raw AI input
+or output. With POSIX generation publication, the file engine commits the
+result and its configured diagnostic file together.
+
 ## Checkpoint storage on POSIX
 
 With Core's `ai-gate` feature, Rust hosts can pass

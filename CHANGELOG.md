@@ -12,6 +12,8 @@
   suppress redispatch while the prior outcome is unknown.
 - Provide durable POSIX checkpoint storage for Rust hosts using the optional
   AI Gate feature.
+- Bind an AI text step to a native Rust file plan through explicit host
+  approval, with the existing result and diagnostic publication.
 - Run provider batches through the standalone Rust AI Gate to validate result
   schemas, writable fields and business rules before returning field updates.
 - Enforce batch deadlines while waiting for provider I/O and let Rust hosts

@@ -890,13 +890,48 @@ impl FilePipeline {
 
     /// Bind plugins and validate the logical file plan without staging any output.
     pub fn compile(self, plugins: &NativePlugins) -> Result<FilePlan, ExecutionError> {
-        self.compile_with(plugins, |_, _| Ok(None))
+        self.compile_with(plugins, |_, _, _| Ok(None))
+    }
+
+    /// Bind AI text steps by their configured step ID using trusted host settings.
+    #[cfg(feature = "ai-gate")]
+    pub fn compile_with_ai(
+        self,
+        plugins: &NativePlugins,
+        mut bindings: std::collections::BTreeMap<String, crate::ai_gate::AiTextStep>,
+    ) -> Result<FilePlan, ExecutionError> {
+        let ai_steps = self
+            .steps
+            .iter()
+            .filter(|step| step.plugin == crate::ai_gate::AiTextStep::PLUGIN_ID);
+        if ai_steps
+            .clone()
+            .any(|step| !bindings.contains_key(&step.id))
+        {
+            return Err(ExecutionError::Configuration(
+                "AI text step requires an explicit host binding",
+            ));
+        }
+        if ai_steps.count() != bindings.len() {
+            return Err(ExecutionError::Configuration("unused AI text step binding"));
+        }
+        self.compile_with(plugins, |_, step, schema| {
+            let Some(binding) = bindings.remove(&step.id) else {
+                return Ok(None);
+            };
+            binding.validate(step, schema)?;
+            Ok(Some(PlanPlugin::Ai(Box::new(binding))))
+        })
     }
 
     pub(crate) fn compile_with(
         mut self,
         plugins: &NativePlugins,
-        bind_host: impl FnMut(usize, &StructArray) -> Result<Option<PlanPlugin>, NativePluginError>,
+        bind_host: impl FnMut(
+            usize,
+            &Step,
+            &StructArray,
+        ) -> Result<Option<PlanPlugin>, NativePluginError>,
     ) -> Result<FilePlan, ExecutionError> {
         self.host_limits.verify()?;
         if self.batch_rows == 0

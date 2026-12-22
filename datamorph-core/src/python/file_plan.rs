@@ -334,7 +334,7 @@ impl PyNativeFilePlan {
         let plan = py
             .detach(|| {
                 let plugins = NativePlugins::default();
-                pipeline.compile_with(&plugins, |index, schema| {
+                pipeline.compile_with(&plugins, |index, _, schema| {
                     host_steps
                         .get(&index)
                         .map(|binder| Python::attach(|py| bind_host(py, binder, schema)))

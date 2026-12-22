@@ -217,7 +217,7 @@ impl From<io::Error> for ExecutionError {
     }
 }
 
-fn component(error: impl std::error::Error + Send + Sync + 'static) -> ExecutionError {
+pub(crate) fn component(error: impl std::error::Error + Send + Sync + 'static) -> ExecutionError {
     ExecutionError::Component(Box::new(error))
 }
 
@@ -233,6 +233,8 @@ struct CompiledStep {
 
 pub(crate) enum PlanPlugin {
     Native(BoundPlugin),
+    #[cfg(feature = "ai-gate")]
+    Ai(Box<crate::ai_gate::AiTextStep>),
     #[cfg(feature = "python")]
     Host {
         kernel: Box<HostKernel>,
@@ -253,6 +255,8 @@ impl PlanPlugin {
     fn requires_complete_table(&self) -> bool {
         match self {
             Self::Native(plugin) => plugin.requires_complete_table(),
+            #[cfg(feature = "ai-gate")]
+            Self::Ai(_) => false,
             #[cfg(feature = "python")]
             Self::Host {
                 batch_independent, ..
@@ -263,6 +267,8 @@ impl PlanPlugin {
     fn complete_table_limit(&self, configured: Option<usize>) -> Option<usize> {
         match self {
             Self::Native(_) => configured,
+            #[cfg(feature = "ai-gate")]
+            Self::Ai(_) => None,
             #[cfg(feature = "python")]
             Self::Host { .. } => {
                 Some(configured.unwrap_or_else(|| {
@@ -283,6 +289,17 @@ impl PlanPlugin {
     ) -> Result<(StructArray, Vec<NativeIssue>), NativePluginError> {
         match self {
             Self::Native(plugin) => plugin.apply_step(batch, output),
+            #[cfg(feature = "ai-gate")]
+            Self::Ai(step) if batch.is_empty() => crate::native_plugins::expression_output(
+                batch,
+                &step.output_column,
+                crate::native_plugins::NativeResult {
+                    value: polars_arrow::array::new_empty_array(ArrowDataType::Utf8View),
+                    issues: Vec::new(),
+                },
+            ),
+            #[cfg(feature = "ai-gate")]
+            Self::Ai(_) => Err(NativePluginError::InvalidOutput),
             #[cfg(feature = "python")]
             Self::Host { kernel, .. } => {
                 let name = output
@@ -374,14 +391,18 @@ impl ExecutionPlan {
         source: &[Field],
         steps: &[Step],
     ) -> Result<Self, ExecutionError> {
-        Self::compile_with(plugins, source, steps, |_, _| Ok(None))
+        Self::compile_with(plugins, source, steps, |_, _, _| Ok(None))
     }
 
     pub(crate) fn compile_with(
         plugins: &NativePlugins,
         source: &[Field],
         steps: &[Step],
-        mut bind_host: impl FnMut(usize, &StructArray) -> Result<Option<PlanPlugin>, NativePluginError>,
+        mut bind_host: impl FnMut(
+            usize,
+            &Step,
+            &StructArray,
+        ) -> Result<Option<PlanPlugin>, NativePluginError>,
     ) -> Result<Self, ExecutionError> {
         let blank = |name: &str| name.trim_matches(is_config_whitespace).is_empty();
         if source.is_empty()
@@ -411,7 +432,7 @@ impl ExecutionPlan {
                     .map(PlanPlugin::Native)
                     .map_err(step_error)
             };
-            let mut plugin = match bind_host(index, &schema).map_err(step_error)? {
+            let mut plugin = match bind_host(index, step, &schema).map_err(step_error)? {
                 Some(plugin) => plugin,
                 None => bind(schema.fields())?,
             };
@@ -505,7 +526,7 @@ impl ExecutionPlan {
                 let mut first_issue = None;
                 for step in &self.steps {
                     budget.deadline().map_err(component)?;
-                    let (output, issues) = step.evaluate(&batch)?;
+                    let (output, issues) = step.evaluate(&batch, &index, budget)?;
                     step.first_abort(&batch, &index, &options, &issues, &mut first_issue)?;
                     batch = output;
                 }
@@ -741,11 +762,26 @@ impl CompiledStep {
     fn evaluate(
         &self,
         batch: &StructArray,
+        _index: &PrimitiveArray<u64>,
+        _budget: &RunBudget,
     ) -> Result<(StructArray, Vec<NativeIssue>), ExecutionError> {
-        let (output, issues) = self
-            .plugin
-            .apply_step(batch, self.output.as_deref())
-            .map_err(|error| plugin_error(&self.id, &self.plugin_id, self.index, error))?;
+        let step_error = |error| plugin_error(&self.id, &self.plugin_id, self.index, error);
+        let execute = || {
+            self.plugin
+                .apply_step(batch, self.output.as_deref())
+                .map_err(step_error)
+        };
+        #[cfg(feature = "ai-gate")]
+        let execute = || match &self.plugin {
+            PlanPlugin::Ai(step) => crate::native_plugins::expression_output(
+                batch,
+                &step.output_column,
+                step.apply(batch, _index, _budget)?,
+            )
+            .map_err(step_error),
+            _ => execute(),
+        };
+        let (output, issues) = execute()?;
         if batch.len() != output.len() || output.fields() != self.output_schema.fields() {
             return Err(ExecutionError::Configuration(
                 "native step changed its declared shape",
@@ -827,7 +863,7 @@ impl CompiledStep {
             report.duplicate_rows_removed += count as u64;
             return detach_index(output);
         }
-        let (output, issues) = self.evaluate(&batch)?;
+        let (output, issues) = self.evaluate(&batch, &index, options.budget)?;
         if issues.is_empty() {
             return Ok((output, index));
         }
