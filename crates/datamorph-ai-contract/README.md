@@ -86,6 +86,23 @@ registrations and storage per tenant, upstream provider and model/prompt/
 validation revision. Replayed results still pass through the usual output
 validation before they can be applied.
 
+## Resume provider batches
+
+Register a provider wrapped in `CheckpointProvider` to reuse completed
+batches after a restart. Supply a `CheckpointStore` scoped to the tenant,
+run, gate and provider configuration. Use stable batch and record IDs.
+The store must atomically reserve a batch before dispatch and commit
+the exchange before returning success. Its methods run synchronously
+and should use bounded local I/O. Use the same access and retention
+controls as for recordings.
+
+A matching completed batch returns the saved response with zero new
+token usage. Gate validation still applies before accepting field updates.
+A pending batch returns `AI_AMBIGUOUS_RESULT` and suppresses dispatch,
+including after a provider failure, cancellation or failed checkpoint write.
+Keep that entry until the host can reconcile the previous attempt. The
+file pipeline needs its own checkpoint and publication logic.
+
 ## Result schemas
 
 The host supplies a trusted JSON Schema object. The root dialect is Draft

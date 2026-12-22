@@ -1,4 +1,4 @@
-//! Explicitly provisioned offline provider recordings.
+//! Host-owned provider recordings and checkpoints.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -22,6 +22,98 @@ pub struct RecordedExchange {
     version: RecordingVersion,
     request: Request,
     result: Result<Response, ErrorCode>,
+}
+
+/// State returned by an atomic checkpoint claim.
+pub enum CheckpointClaim {
+    /// An absent entry was durably reserved by this caller.
+    Fresh,
+    /// A caller already reserved the batch, and its outcome is unknown.
+    Pending,
+    /// A prior caller durably stored a complete exchange.
+    Complete(Box<RecordedExchange>),
+}
+
+/// Durable storage scoped to one tenant, stable run, gate and provider configuration.
+/// Batch IDs must be unique within that scope and reproducible on restart.
+pub trait CheckpointStore: Send + Sync {
+    /// Atomically create a durable pending entry if absent, or return the existing state.
+    /// At most one caller may observe `Fresh` for a batch, including across restarts.
+    fn claim(&self, batch_id: u32) -> Result<CheckpointClaim, ErrorCode>;
+
+    /// Atomically replace the caller's pending entry with a durable exchange.
+    /// A failure must leave either the pending entry or the complete exchange readable.
+    fn complete(&self, batch_id: u32, exchange: &RecordedExchange) -> Result<(), ErrorCode>;
+}
+
+/// Resume exact requests from host checkpoints and suppress dispatch for pending batches.
+pub struct CheckpointProvider<P, S> {
+    provider: P,
+    store: S,
+}
+
+impl<P: Provider, S: CheckpointStore> CheckpointProvider<P, S> {
+    pub fn new(provider: P, store: S) -> Self {
+        Self { provider, store }
+    }
+}
+
+impl<P: Provider, S: CheckpointStore> Provider for CheckpointProvider<P, S> {
+    fn capabilities(&self) -> &Capabilities {
+        self.provider.capabilities()
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        request: &'a Request,
+        limits: Limits,
+        deadline: Instant,
+    ) -> ProviderFuture<'a> {
+        Box::pin(async move {
+            let ids = request.check(limits)?;
+            if Instant::now() >= deadline {
+                return Err(ErrorCode::Timeout);
+            }
+            let claim = self.store.claim(request.batch_id)?;
+            if Instant::now() >= deadline {
+                return Err(ErrorCode::Timeout);
+            }
+            match claim {
+                CheckpointClaim::Pending => Err(ErrorCode::AmbiguousResult),
+                CheckpointClaim::Complete(exchange) => {
+                    if request_key(request)? != request_key(&exchange.request)? {
+                        return Err(ErrorCode::SecurityViolation);
+                    }
+                    let mut response = exchange.result.map_err(|_| ErrorCode::InvalidOutput)?;
+                    response.usage = Some(crate::Usage {
+                        input_tokens: 0,
+                        output_tokens: 0,
+                    });
+                    response.check(request, &ids, limits)?;
+                    Ok(response)
+                }
+                CheckpointClaim::Fresh => {
+                    let response = self.provider.invoke(request, limits, deadline).await?;
+                    if Instant::now() >= deadline {
+                        return Err(ErrorCode::Timeout);
+                    }
+                    response.check(request, &ids, limits)?;
+                    let exchange = RecordedExchange {
+                        version: RecordingVersion::V1,
+                        request: request.clone(),
+                        result: Ok(response),
+                    };
+                    self.store
+                        .complete(request.batch_id, &exchange)
+                        .map_err(|_| ErrorCode::AmbiguousResult)?;
+                    if Instant::now() >= deadline {
+                        return Err(ErrorCode::Timeout);
+                    }
+                    exchange.result
+                }
+            }
+        })
+    }
 }
 
 impl RecordedExchange {

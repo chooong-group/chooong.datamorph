@@ -16,7 +16,10 @@ mod offline_config;
 mod output_schema;
 mod replay;
 pub use output_schema::OutputSchema;
-pub use replay::{RecordedExchange, RecordingProvider, ReplayProvider};
+pub use replay::{
+    CheckpointClaim, CheckpointProvider, CheckpointStore, RecordedExchange, RecordingProvider,
+    ReplayProvider,
+};
 
 /// Version of the provider protocol, independent of the pipeline configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

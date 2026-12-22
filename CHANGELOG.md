@@ -8,6 +8,8 @@
   using host-supplied Draft 2020-12 JSON Schemas.
 - Configure mock and host-approved replay providers from versioned JSON
   in the standalone Rust AI contract.
+- Resume completed provider batches using host-managed checkpoints and
+  suppress redispatch while the prior outcome is unknown.
 - Run provider batches through the standalone Rust AI Gate to validate result
   schemas, writable fields and business rules before returning field updates.
 - Enforce batch deadlines while waiting for provider I/O and let Rust hosts

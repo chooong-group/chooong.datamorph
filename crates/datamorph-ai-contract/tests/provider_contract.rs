@@ -1,14 +1,17 @@
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use datamorph_ai_contract::{
-    Capabilities, ErrorCode, Limits, MockProvider, Operation, Outcome, OutputSchema,
-    ProtocolVersion, Provider, RecordedExchange, RecordingProvider, RegistrationError, Registry,
-    ReplayProvider, Request, Response,
+    Capabilities, CheckpointClaim, CheckpointProvider, CheckpointStore, ErrorCode, Limits,
+    MockProvider, Operation, Outcome, OutputSchema, ProtocolVersion, Provider, ProviderFuture,
+    RecordedExchange, RecordingProvider, RegistrationError, Registry, ReplayProvider, Request,
+    Response, Usage,
 };
 use serde_json::value::RawValue;
 
@@ -378,4 +381,141 @@ fn recording_replays_a_provider_failure_and_surfaces_an_unsaved_exchange() {
         ready(recording.invoke(&request, self::limits(), deadline)).err(),
         Some(ErrorCode::BudgetExceeded)
     );
+}
+
+#[derive(Clone)]
+struct TestCheckpoints {
+    entries: Arc<Mutex<BTreeMap<u32, TestCheckpoint>>>,
+    maximum_bytes: NonZeroU32,
+}
+
+enum TestCheckpoint {
+    Pending,
+    Complete(Vec<u8>),
+}
+
+impl CheckpointStore for TestCheckpoints {
+    fn claim(&self, batch_id: u32) -> Result<CheckpointClaim, ErrorCode> {
+        match self.entries.lock().unwrap().entry(batch_id) {
+            Entry::Vacant(slot) => {
+                slot.insert(TestCheckpoint::Pending);
+                Ok(CheckpointClaim::Fresh)
+            }
+            Entry::Occupied(slot) => match slot.get() {
+                TestCheckpoint::Complete(bytes) => {
+                    let exchange = RecordedExchange::from_reader(
+                        bytes.as_slice(),
+                        self.maximum_bytes,
+                        limits(),
+                    )?;
+                    Ok(CheckpointClaim::Complete(Box::new(exchange)))
+                }
+                TestCheckpoint::Pending => Ok(CheckpointClaim::Pending),
+            },
+        }
+    }
+
+    fn complete(&self, batch_id: u32, exchange: &RecordedExchange) -> Result<(), ErrorCode> {
+        let mut bytes = Vec::new();
+        exchange.write_to(&mut bytes, self.maximum_bytes)?;
+        let mut entries = self.entries.lock().unwrap();
+        let state = entries.get_mut(&batch_id).unwrap();
+        assert!(matches!(state, TestCheckpoint::Pending));
+        *state = TestCheckpoint::Complete(bytes);
+        Ok(())
+    }
+}
+
+struct MeteredFixture<'a> {
+    mock: MockProvider,
+    calls: &'a AtomicUsize,
+}
+
+impl Provider for MeteredFixture<'_> {
+    fn capabilities(&self) -> &Capabilities {
+        self.mock.capabilities()
+    }
+
+    fn invoke<'a>(
+        &'a self,
+        request: &'a Request,
+        limits: Limits,
+        deadline: Instant,
+    ) -> ProviderFuture<'a> {
+        Box::pin(async move {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            let mut response = self.mock.invoke(request, limits, deadline).await?;
+            response.usage = Some(Usage {
+                input_tokens: 7,
+                output_tokens: 3,
+            });
+            Ok(response)
+        })
+    }
+}
+
+#[test]
+fn checkpoint_reuses_a_committed_exchange_for_the_exact_request_only() {
+    let store = TestCheckpoints {
+        entries: Default::default(),
+        maximum_bytes: NonZeroU32::new(4096).unwrap(),
+    };
+    let calls = AtomicUsize::new(0);
+    let mut request = Request::from_json(REQUEST, limits()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let first = MeteredFixture {
+        mock: mock(r#"{"value":73}"#),
+        calls: &calls,
+    };
+    let first = CheckpointProvider::new(first, store.clone());
+    let mut response = ready(first.invoke(&request, limits(), deadline)).unwrap();
+    drop(first);
+
+    let upstream = MeteredFixture {
+        mock: mock("{}"),
+        calls: &calls,
+    };
+    let resumed = CheckpointProvider::new(upstream, store);
+    let restored = ready(resumed.invoke(&request, limits(), deadline)).unwrap();
+    assert_eq!(response.usage.unwrap().input_tokens, 7);
+    response.usage = Some(Usage {
+        input_tokens: 0,
+        output_tokens: 0,
+    });
+    assert_eq!(
+        serde_json::to_vec(&restored).unwrap(),
+        serde_json::to_vec(&response).unwrap()
+    );
+    request.records[1].input = RawValue::from_string(r#"{"value":0}"#.to_owned()).unwrap();
+    assert_eq!(
+        ready(resumed.invoke(&request, limits(), deadline)).err(),
+        Some(ErrorCode::SecurityViolation)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn checkpoint_write_failure_leaves_the_batch_pending_without_redispatch() {
+    let store = TestCheckpoints {
+        entries: Default::default(),
+        maximum_bytes: NonZeroU32::new(1).unwrap(),
+    };
+    let calls = AtomicUsize::new(0);
+    let make_provider = || MeteredFixture {
+        mock: mock("{}"),
+        calls: &calls,
+    };
+    let request = Request::from_json(REQUEST, limits()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let first = CheckpointProvider::new(make_provider(), store.clone());
+    assert_eq!(
+        ready(first.invoke(&request, limits(), deadline)).err(),
+        Some(ErrorCode::AmbiguousResult)
+    );
+    let resumed = CheckpointProvider::new(make_provider(), store);
+    assert_eq!(
+        ready(resumed.invoke(&request, limits(), deadline)).err(),
+        Some(ErrorCode::AmbiguousResult)
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
