@@ -16,6 +16,8 @@
   and a choice of input or completion order.
 - Form AI Gate batches from streaming records and flush by record count,
   maximum wait or end of input.
+- Document and verify graceful shutdown of the standalone Rust AI Gate.
+  Input admission stops while accepted batches and buffered records drain.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

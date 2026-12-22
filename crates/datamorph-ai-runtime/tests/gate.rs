@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::future::{Future, pending, poll_fn};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -263,6 +263,148 @@ fn dropping_a_backpressured_stream_releases_its_provider_call() {
     let state = calls.lock().unwrap();
     assert_eq!(state.started, [10]);
     assert!(state.first_dropped);
+}
+
+#[derive(Default)]
+struct Shutdown {
+    stopped: Cell<bool>,
+    waiter: RefCell<Option<Waker>>,
+}
+
+impl Shutdown {
+    fn signal(&self) -> impl Future<Output = ()> + '_ {
+        poll_fn(|context| {
+            if self.stopped.get() {
+                Poll::Ready(())
+            } else {
+                self.waiter.replace(Some(context.waker().clone()));
+                Poll::Pending
+            }
+        })
+    }
+
+    fn stop(&self) {
+        self.stopped.set(true);
+        self.waiter
+            .take()
+            .expect("shutdown signal was polled")
+            .wake();
+    }
+}
+
+#[test]
+fn graceful_shutdown_drains_admitted_batches_without_reading_more_input() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let gate = Gate {
+        registry: &controlled_registry(calls.clone()),
+        provider_id: "controlled",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pulled = Cell::new(0);
+    let input = stream::iter([10, 20, 30]).map(|batch_id| {
+        pulled.set(pulled.get() + 1);
+        BatchInput {
+            batch_id,
+            records: records(),
+            deadline,
+        }
+    });
+    let shutdown = Shutdown::default();
+    let mut output = pin!(gate.run_batches(
+        input.take_until(shutdown.signal()),
+        NonZeroUsize::new(2).unwrap(),
+        OutputOrder::Input,
+        &|_, _| true,
+    ));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(output.as_mut().poll_next(&mut context).is_pending());
+    assert_eq!(pulled.get(), 2);
+    shutdown.stop();
+    assert!(output.as_mut().poll_next(&mut context).is_pending());
+    let waker = {
+        let mut state = calls.lock().unwrap();
+        assert_eq!(state.started, [10, 20]);
+        assert!(!state.first_dropped);
+        state.first_released = true;
+        state.first_waker.take().unwrap()
+    };
+    waker.wake();
+    for batch_id in [10, 20] {
+        let completed = run_ready(output.next()).expect("admitted batch must finish");
+        assert_eq!(completed.batch_id, batch_id);
+        let batch = completed.result.unwrap();
+        assert_eq!(batch.outcomes.len(), 2);
+        assert!(
+            batch
+                .outcomes
+                .iter()
+                .all(|outcome| matches!(outcome, GateOutcome::Accepted { .. }))
+        );
+    }
+    assert!(run_ready(output.next()).is_none());
+    assert_eq!(pulled.get(), 2);
+    assert_eq!(calls.lock().unwrap().started, [10, 20]);
+}
+
+#[test]
+fn graceful_shutdown_flushes_records_already_held_in_a_partial_batch() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let gate = Gate {
+        registry: &controlled_registry(calls.clone()),
+        provider_id: "controlled",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let reads = Cell::new(0);
+    let input = stream::poll_fn(|_| {
+        let index = reads.get();
+        reads.set(index + 1);
+        match index {
+            0 => Poll::Ready(Some(Record {
+                id: 101,
+                input: raw("{}"),
+            })),
+            1 => Poll::Pending,
+            _ => panic!("stopped input must not be polled"),
+        }
+    });
+    let shutdown = Shutdown::default();
+    let settings = BatchSettings {
+        max_records: limit(2),
+        max_wait_ms: 5_000,
+        timeout_ms: limit(5_000),
+        max_in_flight: NonZeroUsize::MIN,
+        order: OutputOrder::Input,
+    };
+    let mut output = pin!(
+        gate.run_records(input.take_until(shutdown.signal()), settings, &|_, _| true)
+            .unwrap()
+    );
+    let (wake, ready) = mpsc::channel();
+    let waker = Waker::from(Arc::new(Notify(wake)));
+    let mut context = Context::from_waker(&waker);
+    assert!(output.as_mut().poll_next(&mut context).is_pending());
+    assert!(calls.lock().unwrap().started.is_empty());
+
+    shutdown.stop();
+    ready
+        .recv_timeout(Duration::from_secs(2))
+        .expect("shutdown must wake the gate");
+    let completed = run_ready(output.next()).expect("admitted partial batch must flush");
+    assert_eq!(completed.batch_id, 101);
+    assert!(matches!(
+        completed.result.unwrap().outcomes.as_slice(),
+        [GateOutcome::Accepted { id: 101, .. }]
+    ));
+    assert!(run_ready(output.next()).is_none());
+    assert_eq!(reads.get(), 2);
+    assert_eq!(calls.lock().unwrap().started, [101]);
 }
 
 #[test]

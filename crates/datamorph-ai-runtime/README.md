@@ -68,3 +68,25 @@ the records it already holds.
 `timeout_ms` starts when the batch closes. The standard request byte limit
 still applies before invocation. Completed batches use the same concurrency
 limit, upstream backpressure and output order as `run_batches`.
+
+## Graceful shutdown
+
+Use `StreamExt::take_until` from `futures-util` on the **input** passed to
+`run_batches` or `run_records`. The host supplies a shutdown future that
+wakes the task when it completes. On shutdown the input closes, the gate
+flushes any records it already holds, and admitted batches finish under
+their usual deadlines. Keep consuming completions until the output ends.
+
+```rust
+use futures_util::StreamExt;
+
+let completions = gate.run_batches(
+    batches.take_until(shutdown),
+    max_in_flight,
+    order,
+    &business_rules,
+);
+```
+
+Use the same input wrapper for `run_records`. Dropping the output stream
+immediately releases pending local provider calls.
