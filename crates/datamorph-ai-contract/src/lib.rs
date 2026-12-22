@@ -282,6 +282,11 @@ impl Registry {
 }
 
 impl Request {
+    /// Validate an in-memory request without serializing it into a buffer.
+    pub fn validate(&self, limits: Limits) -> Result<(), ErrorCode> {
+        self.check(limits).map(|_| ())
+    }
+
     pub fn from_json(bytes: &[u8], limits: Limits) -> Result<Self, ErrorCode> {
         if bytes.len() > limits.max_request_bytes.get() as usize {
             return Err(ErrorCode::BudgetExceeded);

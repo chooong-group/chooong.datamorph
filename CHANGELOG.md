@@ -26,6 +26,8 @@
   including individual retry attempts.
 - Reserve shared token and cost allowances before invoking budgeted Rust AI
   providers and refund unused capacity from validated usage.
+- Reuse successful AI provider results within a bounded, expiring in-memory
+  cache while preserving current record correlation and gate validation.
 
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,

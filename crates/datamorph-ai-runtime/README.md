@@ -154,3 +154,23 @@ under the shared budget. Failed admission and ceiling violations return
 
 The allowance lives in the host process for the lifetime of the shared
 budget. Use a separate allowance for each tenant that has its own budget.
+
+## Result caching
+
+`CachedProvider` is opt-in. The host creates a private in-memory instance for
+each tenant and provider, model, prompt, validation and inference-settings
+revision. Replace the instance when any of those settings changes. Enable
+caching only for adapters that use batch and record IDs for correlation.
+
+The cache matches the operation, protocol version, exact output schema and
+ordered input payloads. It stores only wire-valid responses with a success
+for every record. Cache hits are correlated to the current IDs and incur
+zero provider tokens. The gate still validates the current schema, write
+policy and business rules. Put the cache outside wrappers that charge
+provider attempts or their usage.
+
+Set a TTL, entry count and serialized byte limit. Insertion evicts the
+oldest entries to make room. Expired entries are removed on lookup or
+insertion. The cache holds disclosed inputs and provider results in process
+memory. It has no persistent storage. Concurrent misses can execute
+independently.

@@ -14,9 +14,9 @@ use datamorph_ai_contract::{
     Registry, ReplayProvider, Request, Usage,
 };
 use datamorph_ai_runtime::{
-    BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider,
-    CircuitBreakerPolicy, CircuitBreakerProvider, Gate, GateOutcome, OutputOrder, ProviderBudget,
-    RateLimitPolicy, RateLimitedProvider, RetryPolicy, RetryProvider, TokenPrices,
+    BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider, CachePolicy,
+    CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, Gate, GateOutcome, OutputOrder,
+    ProviderBudget, RateLimitPolicy, RateLimitedProvider, RetryPolicy, RetryProvider, TokenPrices,
 };
 use futures_util::stream::{self, Stream, StreamExt};
 use futures_util::task::AtomicWaker;
@@ -991,6 +991,124 @@ fn a_gate_timeout_opens_the_circuit_but_early_cancellation_does_not() {
         Some(ErrorCode::ProviderUnavailable)
     );
     assert_eq!(steps.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn cache_rebinds_ids_and_respects_inputs_schema_and_current_write_policy() {
+    let calls = Arc::new(Mutex::new(BatchCalls::default()));
+    let mut registry = Registry::default();
+    let policy = CachePolicy {
+        ttl_ms: limit(5_000),
+        max_entries: limit(1),
+        max_bytes: limit(4_096),
+    };
+    for id in ["first", "isolated"] {
+        let provider = ControlledProvider {
+            fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+            calls: calls.clone(),
+        };
+        registry
+            .register(
+                id.to_owned(),
+                Box::new(CachedProvider::new(provider, policy)),
+            )
+            .unwrap();
+    }
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "first",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".to_owned()].into(),
+        limits: limits(),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let rule = |_, _: &_| true;
+    assert!(run_ready(gate.run(1, records(), deadline, rule)).is_ok());
+
+    let remapped = [34, 89]
+        .map(|id| Record {
+            id,
+            input: raw("{}"),
+        })
+        .into();
+    let restricted = Gate {
+        write_fields: &BTreeSet::new(),
+        ..gate
+    };
+    let hit = run_ready(restricted.run(2, remapped, deadline, rule)).unwrap();
+    assert_eq!(hit.batch_id, 2);
+    assert!(matches!(
+        hit.outcomes.as_slice(),
+        [
+            GateOutcome::Rejected {
+                id: 89,
+                error: ErrorCode::SecurityViolation
+            },
+            GateOutcome::Rejected {
+                id: 34,
+                error: ErrorCode::SecurityViolation
+            }
+        ]
+    ));
+    assert_eq!(calls.lock().unwrap().started, [1]);
+
+    let isolated = Gate {
+        provider_id: "isolated",
+        ..gate
+    };
+    assert!(run_ready(isolated.run(3, records(), deadline, rule)).is_ok());
+    let alternate_schema = OutputSchema::compile(raw(r#"{"type":"object"}"#), limit(1024)).unwrap();
+    let changed = Gate {
+        output_schema: &alternate_schema,
+        ..gate
+    };
+    assert!(run_ready(changed.run(4, records(), deadline, rule)).is_ok());
+    let mut changed_records = records();
+    changed_records[0].input = raw(r#"{"total":99999999999999999999999999999.123456789}"#);
+    assert!(run_ready(changed.run(5, changed_records, deadline, rule)).is_ok());
+    assert!(run_ready(gate.run(6, records(), deadline, rule)).is_ok());
+    assert_eq!(calls.lock().unwrap().started, [1, 3, 4, 5, 6]);
+}
+
+#[test]
+fn cache_skips_partial_failures_and_entries_larger_than_its_capacity() {
+    for (script, maximum) in [
+        (ProviderScript::RateLimitedRecord, 4096),
+        (ProviderScript::BatchFailures(Vec::new()), 1),
+    ] {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let fixture = ScriptedProvider {
+            fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+            script,
+            attempts: attempts.clone(),
+        };
+        let mut registry = Registry::default();
+        let policy = CachePolicy {
+            ttl_ms: limit(5_000),
+            max_entries: limit(2),
+            max_bytes: limit(maximum),
+        };
+        registry
+            .register(
+                "cache".to_owned(),
+                Box::new(CachedProvider::new(fixture, policy)),
+            )
+            .unwrap();
+        let gate = Gate {
+            registry: &registry,
+            provider_id: "cache",
+            operation: Operation::Extract,
+            output_schema: &schema(),
+            write_fields: &["total".to_owned()].into(),
+            limits: limits(),
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for id in [1, 2] {
+            assert!(run_ready(gate.run(id, records(), deadline, |_, _| true)).is_ok());
+        }
+        assert_eq!(attempts.lock().unwrap().len(), 2);
+    }
 }
 
 #[test]
