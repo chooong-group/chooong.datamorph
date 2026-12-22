@@ -12,7 +12,9 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
+mod output_schema;
 mod replay;
+pub use output_schema::OutputSchema;
 pub use replay::{RecordedExchange, RecordingProvider, ReplayProvider};
 
 /// Version of the provider protocol, independent of the pipeline configuration.

@@ -23,7 +23,9 @@ transformations take precedence. A versioned provider contract isolates
 network access and inference behind explicit host configuration.
 Pydantic AI is one replaceable external backend. Rust validates provider
 results against the output schema, business rules and field permissions
-before applying changes.
+before applying changes. The host compiles its Draft 2020-12 result schema
+offline and uses the same document for the provider request and local
+validation. Domain formats are checked by business rules.
 
 ## Migration and acceptance
 

@@ -6,9 +6,9 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use datamorph_ai_contract::{
-    Capabilities, ErrorCode, Limits, MockProvider, Operation, Outcome, ProtocolVersion, Provider,
-    RecordedExchange, RecordingProvider, RegistrationError, Registry, ReplayProvider, Request,
-    Response,
+    Capabilities, ErrorCode, Limits, MockProvider, Operation, Outcome, OutputSchema,
+    ProtocolVersion, Provider, RecordedExchange, RecordingProvider, RegistrationError, Registry,
+    ReplayProvider, Request, Response,
 };
 use serde_json::value::RawValue;
 
@@ -52,9 +52,21 @@ fn ready<T>(future: impl Future<Output = T>) -> T {
 #[test]
 fn offline_provider_round_trip_preserves_ids_and_exact_payloads() {
     let limits = limits();
-    let request = Request::from_json(REQUEST, limits).unwrap();
+    let mut request = Request::from_json(REQUEST, limits).unwrap();
     let exact = "99999999999999999999999999999.123456789";
     assert!(request.records[1].input.get().contains(exact));
+    let schema = format!(
+        r##"{{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
+        "properties":{{"class":{{"enum":["synthetic"]}},"total":{{"$ref":"#/$defs/total"}}}},
+        "$defs":{{"total":{{"type":"number","minimum":{exact},"maximum":{exact}}}}},
+        "required":["class","total"],"additionalProperties":false}}"##
+    );
+    let schema = OutputSchema::compile(
+        RawValue::from_string(schema).unwrap(),
+        limits.max_request_bytes,
+    )
+    .unwrap();
+    request.output_schema = schema.as_raw().to_owned();
     let output = format!(r#"{{"class":"synthetic","total":{exact}}}"#);
     let mut registry = Registry::default();
     registry
@@ -84,9 +96,54 @@ fn offline_provider_round_trip_preserves_ids_and_exact_payloads() {
             panic!("expected successful result");
         };
         assert_eq!(observed.get(), output);
+        assert_eq!(
+            schema.validate(&observed, limits.max_response_bytes),
+            Ok(())
+        );
     }
     let usage = decoded.usage.unwrap();
     assert_eq!((usage.input_tokens, usage.output_tokens), (0, 0));
+    let raw = RawValue::from_string(output).unwrap();
+    assert_eq!(
+        schema.validate(&raw, NonZeroU32::new(1).unwrap()),
+        Err(ErrorCode::BudgetExceeded)
+    );
+
+    for rejected in [
+        r#"{"class":"synthetic","total":99999999999999999999999999999.123456788}"#.to_owned(),
+        format!(r#"{{"class":"synthetic","total":{{"$serde_json::private::Number":"{exact}"}}}}"#),
+        format!(r#"{{"class":"synthetic","total":{exact},"extra":null}}"#),
+        r#"{"class":"synthetic"}"#.to_owned(),
+    ] {
+        let rejected = RawValue::from_string(rejected).unwrap();
+        assert_eq!(
+            schema.validate(&rejected, limits.max_response_bytes),
+            Err(ErrorCode::SchemaViolation)
+        );
+    }
+}
+
+#[test]
+fn host_rejects_invalid_schemas_before_provider_invocation() {
+    let maximum = limits().max_request_bytes;
+    for schema in [
+        r#"{"$schema":"http://json-schema.org/draft-07/schema#"}"#,
+        r#"{"$ref":"https://example.invalid/schema.json"}"#,
+        r#"{"$ref":"file:///schema.json"}"#,
+        r#"{"required":"field"}"#,
+        r#"{"properties":{"field":{"type":"number","type":"string"}}}"#,
+        r#"{"const":{"$serde_json::private::Number":"1"}}"#,
+    ] {
+        assert_eq!(
+            OutputSchema::compile(RawValue::from_string(schema.to_owned()).unwrap(), maximum).err(),
+            Some(ErrorCode::SchemaViolation)
+        );
+    }
+    let schema = RawValue::from_string(r#"{"type":"object"}"#.to_owned()).unwrap();
+    assert_eq!(
+        OutputSchema::compile(schema, NonZeroU32::new(1).unwrap()).err(),
+        Some(ErrorCode::BudgetExceeded)
+    );
 }
 
 #[test]

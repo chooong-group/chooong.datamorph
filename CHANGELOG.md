@@ -4,6 +4,9 @@
 
 ### Added
 
+- Validate provider results offline in the standalone Rust AI contract
+  using host-supplied Draft 2020-12 JSON Schemas.
+
 - Run version 1 file pipelines without Python using `datamorph-native`.
   The native runner supports external Parquet files, typed text sources,
   checkpointed processing, diagnostic sinks and POSIX generation recovery.

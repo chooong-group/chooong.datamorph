@@ -43,3 +43,26 @@ A missing exchange or ambiguous duplicate fails the replay. Use separate
 registrations and storage per tenant, upstream provider and model/prompt/
 validation revision. Replayed results still pass through the usual output
 validation before they can be applied.
+
+## Result schemas
+
+The host supplies a trusted JSON Schema object. The root dialect is Draft
+2020-12. The `$schema` declaration is optional and, when present, must name
+`https://json-schema.org/draft/2020-12/schema`. Internal references such as
+`#/$defs/total` work offline. Unresolved references fail at compilation,
+and validation never reads external files or URLs. Patterns use the
+linear-time Rust regex engine. Use supported Draft 2020-12 keywords for
+constraints. Unrecognized keywords and `format` are annotations under
+the default vocabulary. Check domain formats through explicit rules.
+
+Compile the schema with `OutputSchema::compile` when binding a gate.
+Use `as_raw().to_owned()` for `Request.output_schema` and reuse the compiled
+schema for each successful outcome, after the wire checks. `validate` checks
+one raw object under the supplied byte limit. It preserves JSON types and
+decimal precision and rejects duplicate members. An invalid schema or a
+nonconforming result returns `AI_SCHEMA_VIOLATION`. An invalid result object
+returns `AI_INVALID_OUTPUT` and a byte-limit violation returns
+`AI_BUDGET_EXCEEDED`. These errors carry no schema or result values.
+
+The Rust validator comes from `jsonschema`, built with arbitrary precision
+and without HTTP or file retrieval. It is a dependency of this crate only.
