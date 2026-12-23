@@ -234,7 +234,7 @@ struct CompiledStep {
 pub(crate) enum PlanPlugin {
     Native(BoundPlugin),
     #[cfg(feature = "ai-gate")]
-    Ai(Box<crate::ai_gate::AiTextStep>),
+    Ai(Box<crate::ai_gate::AiColumnStep>),
     #[cfg(feature = "python")]
     Host {
         kernel: Box<HostKernel>,
@@ -292,9 +292,9 @@ impl PlanPlugin {
             #[cfg(feature = "ai-gate")]
             Self::Ai(step) if batch.is_empty() => crate::native_plugins::expression_output(
                 batch,
-                &step.output_column,
+                &step.settings.output_column,
                 crate::native_plugins::NativeResult {
-                    value: polars_arrow::array::new_empty_array(ArrowDataType::Utf8View),
+                    value: polars_arrow::array::new_empty_array(step.output_dtype()),
                     issues: Vec::new(),
                 },
             ),
@@ -775,7 +775,7 @@ impl CompiledStep {
         let execute = || match &self.plugin {
             PlanPlugin::Ai(step) => crate::native_plugins::expression_output(
                 batch,
-                &step.output_column,
+                &step.settings.output_column,
                 step.apply(batch, _index, _budget)?,
             )
             .map_err(step_error),

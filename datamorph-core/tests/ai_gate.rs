@@ -59,6 +59,153 @@ fn core_rust_host_can_run_an_offline_gate_with_the_feature_enabled() {
     assert_eq!(updates["category"].get(), r#""sample""#);
 }
 
+#[test]
+fn file_plan_round_trips_typed_ai_columns_and_rejects_integer_overflow() {
+    use std::{collections::BTreeMap, fs, sync::Arc};
+
+    use rust::ai_gate::contract::{
+        Capabilities, Outcome, ProtocolVersion, Provider, ProviderFuture, Request, Response,
+    };
+    use rust::ai_gate::{AiColumnType, AiTextStep};
+    use rust::execution::FilePipeline;
+    use rust::native_plugins::NativePlugins;
+    use serde_json::{Value, json, value::to_raw_value};
+
+    struct Echo(Capabilities);
+
+    impl Provider for Echo {
+        fn capabilities(&self) -> &Capabilities {
+            &self.0
+        }
+
+        fn invoke<'a>(&'a self, request: &'a Request, _: Limits, _: Instant) -> ProviderFuture<'a> {
+            Box::pin(async move {
+                let [record] = request.records.as_slice() else {
+                    panic!("expected exactly one record");
+                };
+                let values: BTreeMap<String, Box<RawValue>> =
+                    serde_json::from_str(record.input.get()).unwrap();
+                assert_eq!(values.len(), 1);
+                let (column, mut value) = values.into_iter().next().unwrap();
+                match (column.as_str(), record.id) {
+                    ("quantity", 0) => assert_eq!(value.get(), "18446744073709551615"),
+                    ("quantity", 2) => {
+                        value = RawValue::from_string("18446744073709551616".to_owned()).unwrap();
+                    }
+                    ("signed", 0) => assert_eq!(value.get(), "-9223372036854775808"),
+                    ("flag", 0) => assert_eq!(value.get(), "true"),
+                    ("quantity" | "signed" | "flag", 1) => assert_eq!(value.get(), "null"),
+                    _ => panic!("unexpected field or record: {column} {}", record.id),
+                }
+                let output =
+                    to_raw_value(&BTreeMap::from([(format!("{column}_ai"), value)])).unwrap();
+                Ok(Response {
+                    version: request.version,
+                    batch_id: request.batch_id,
+                    outcomes: vec![Outcome::Success {
+                        id: record.id,
+                        output,
+                    }],
+                    usage: None,
+                })
+            })
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("input.ndjson"),
+        concat!(
+            "{\"quantity\":18446744073709551615,\"signed\":-9223372036854775808,\"flag\":true,\"local\":\"private\"}\n",
+            "{\"quantity\":null,\"signed\":null,\"flag\":null,\"local\":\"private\"}\n",
+            "{\"quantity\":1,\"signed\":-1,\"flag\":false,\"local\":\"private\"}\n",
+        ),
+    ).unwrap();
+    let bytes = NonZeroU32::new(1_024).unwrap();
+    let limits = Limits {
+        max_request_bytes: bytes,
+        max_response_bytes: bytes,
+        max_records: NonZeroU32::MIN,
+    };
+    let mut registry = Registry::default();
+    registry
+        .register(
+            "echo".to_owned(),
+            Box::new(Echo(Capabilities {
+                version: ProtocolVersion::V1,
+                operations: [Operation::Extract].into(),
+                max_records: limits.max_records,
+            })),
+        )
+        .unwrap();
+    let registry = Arc::new(registry);
+    let mut steps = Vec::new();
+    let mut bindings = BTreeMap::new();
+    for (column, dtype, json_type) in [
+        ("quantity", AiColumnType::UInt64, "integer"),
+        ("signed", AiColumnType::Int64, "integer"),
+        ("flag", AiColumnType::Boolean, "boolean"),
+    ] {
+        let output = format!("{column}_ai");
+        let schema = json!({
+            "type": "object",
+            "required": [output],
+            "properties": {(output.clone()): {"type": [json_type, "null"]}}
+        });
+        steps.push(json!({
+            "id": column, "plugin": "ai.column", "inputs": {"value": column}, "output": output
+        }));
+        let binding = AiTextStep {
+            registry: Arc::clone(&registry),
+            provider_id: "echo".to_owned(),
+            operation: Operation::Extract,
+            schema: OutputSchema::compile(to_raw_value(&schema).unwrap(), bytes).unwrap(),
+            input_column: column.to_owned(),
+            output_column: output,
+            limits,
+            timeout: Duration::from_secs(5),
+            business_rules: Box::new(|_, _| true),
+        };
+        bindings.insert(column.to_owned(), binding.with_output_type(dtype));
+    }
+    let config = json!({
+        "schema_version": 1,
+        "source": {"format": "ndjson", "path": "input.ndjson", "schema": [
+            {"name": "quantity", "dtype": "UInt64"}, {"name": "signed", "dtype": "Int64"},
+            {"name": "flag", "dtype": "Boolean"}, {"name": "local", "dtype": "String"}
+        ]},
+        "steps": steps,
+        "sink": {"format": "ndjson", "path": "result.ndjson"},
+        "error_handling": {"action": "reject_row", "include_raw_value": true,
+            "sink": {"format": "ndjson", "path": "errors.ndjson"}}
+    });
+    let plan = FilePipeline::from_json(&serde_json::to_vec(&config).unwrap(), root.path(), None)
+        .unwrap()
+        .compile_with_ai_columns(&NativePlugins::default(), bindings)
+        .unwrap();
+    let result = plan.run_published().unwrap();
+    assert_eq!(
+        (result.report.output_rows, result.report.rejected_rows),
+        (2, 1)
+    );
+    let output = fs::read_to_string(result.output_file).unwrap();
+    let rows: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["quantity_ai"], u64::MAX);
+    assert_eq!(rows[0]["signed_ai"], i64::MIN);
+    assert_eq!(rows[0]["flag_ai"], true);
+    for column in ["quantity_ai", "signed_ai", "flag_ai"] {
+        assert_eq!(rows[1].get(column), Some(&Value::Null));
+    }
+    let diagnostic: Value =
+        serde_json::from_str(&fs::read_to_string(result.error_file.unwrap()).unwrap()).unwrap();
+    assert_eq!(diagnostic["record_index"], 2);
+    assert_eq!(diagnostic["code"], "AI_INVALID_OUTPUT");
+    assert_eq!(diagnostic["raw_value"], Value::Null);
+}
+
 #[cfg(unix)]
 #[test]
 fn file_checkpoints_resume_a_gate_and_preserve_pending_claims() {

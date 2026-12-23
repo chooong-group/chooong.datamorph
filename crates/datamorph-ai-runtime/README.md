@@ -39,7 +39,7 @@ The caller applies accepted updates and decides how to handle rejected rows. See
 [the gate tests](tests/gate.rs) for mock and replay calls and
 [the provider contract](../datamorph-ai-contract/README.md) for registry setup.
 
-## AI text step in a Rust file plan
+## AI steps in a Rust file plan
 
 When Core is built with `ai-gate`, use `FilePipeline::compile_with_ai` with
 an `AiTextStep` binding keyed by the configured step ID. The binding
@@ -51,12 +51,22 @@ matching pipeline step can be:
 {"id":"classify","plugin":"ai.text","inputs":{"value":"name"},"output":"category"}
 ```
 
-The step sends one JSON object per source row with just the bound text
-column, including an explicit null for a null input. The output must
-contain a JSON string under the bound output column name. Compilation
-checks the binding and computes the Arrow schema without invoking the
-provider. The standard file entry points require a native plugin and
-cannot activate `ai.text` through the pipeline configuration alone.
+Both steps send one JSON object per source row with just the approved
+String, Boolean, Int64 or UInt64 input column. They keep its JSON type,
+including an explicit null for a null input. The `ai.text` output must
+contain a JSON string under the bound output column name.
+
+For a typed output, use `"plugin":"ai.column"` in the step and call
+`binding.with_output_type(AiColumnType::UInt64)` on its host binding.
+Pass the bindings to `FilePipeline::compile_with_ai_columns`. This method
+also accepts text bindings converted with `AiColumnStep::from(binding)`.
+The available output types are Boolean, Int64 and UInt64. The provider
+must send a value of the declared type or an explicit null allowed by the
+result schema. Missing members, values outside the integer range and
+values of the wrong type become row diagnostics.
+
+Compilation checks the binding and computes the Arrow schema before
+provider dispatch. Only a trusted Rust host can activate these steps.
 
 The original zero-based source row index is both the batch and record ID.
 Calls run sequentially inside the synchronous file executor. For resumption

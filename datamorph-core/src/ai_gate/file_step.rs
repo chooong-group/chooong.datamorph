@@ -6,9 +6,12 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
-use polars_arrow::array::{BooleanArray, PrimitiveArray, StructArray, Utf8ViewArray};
+use polars_arrow::array::{
+    Array, BooleanArray, PrimitiveArray, StaticArray, StructArray, Utf8ViewArray,
+};
 use polars_arrow::datatypes::ArrowDataType;
-use serde_json::value::to_raw_value;
+use serde::Serialize;
+use serde_json::value::{RawValue, to_raw_value};
 
 use super::contract::{ErrorCode, Limits, Operation, OutputSchema, Record, Registry};
 use super::{FieldUpdates, Gate, GateOutcome};
@@ -34,33 +37,87 @@ type AiBusinessRules = dyn Fn(u32, &FieldUpdates) -> bool + Send + Sync;
 impl AiTextStep {
     pub const PLUGIN_ID: &str = "ai.text";
 
+    /// Use the same host settings for an `ai.column` step with a typed result.
+    pub fn with_output_type(self, output_type: AiColumnType) -> AiColumnStep {
+        AiColumnStep {
+            settings: self,
+            output_type: Some(output_type),
+        }
+    }
+}
+
+/// Arrow type of the single result column from an `ai.column` step.
+#[derive(Clone, Copy)]
+pub enum AiColumnType {
+    Boolean,
+    Int64,
+    UInt64,
+}
+
+/// Trusted Rust host binding for an `ai.column` or `ai.text` step.
+pub struct AiColumnStep {
+    pub(crate) settings: AiTextStep,
+    output_type: Option<AiColumnType>,
+}
+
+impl From<AiTextStep> for AiColumnStep {
+    fn from(settings: AiTextStep) -> Self {
+        Self {
+            settings,
+            output_type: None,
+        }
+    }
+}
+
+impl AiColumnStep {
+    pub const PLUGIN_ID: &str = "ai.column";
+
+    pub(crate) fn plugin_id(&self) -> &'static str {
+        if self.output_type.is_some() {
+            Self::PLUGIN_ID
+        } else {
+            AiTextStep::PLUGIN_ID
+        }
+    }
+
+    pub(crate) fn output_dtype(&self) -> ArrowDataType {
+        match self.output_type {
+            None => ArrowDataType::Utf8View,
+            Some(AiColumnType::Boolean) => ArrowDataType::Boolean,
+            Some(AiColumnType::Int64) => ArrowDataType::Int64,
+            Some(AiColumnType::UInt64) => ArrowDataType::UInt64,
+        }
+    }
+
     pub(crate) fn validate(
         &self,
         step: &Step,
         schema: &StructArray,
     ) -> Result<(), NativePluginError> {
-        if step.inputs.len() != 1
-            || step.inputs.get("value") != Some(&self.input_column)
+        let settings = &self.settings;
+        if step.plugin != self.plugin_id()
+            || step.inputs.len() != 1
+            || step.inputs.get("value") != Some(&settings.input_column)
             || !step.params.is_empty()
-            || step.output.as_deref() != Some(self.output_column.as_str())
-            || self.output_column.trim().is_empty()
-            || self.timeout.is_zero()
-            || Instant::now().checked_add(self.timeout).is_none()
+            || step.output.as_deref() != Some(settings.output_column.as_str())
+            || settings.output_column.trim().is_empty()
+            || settings.timeout.is_zero()
+            || Instant::now().checked_add(settings.timeout).is_none()
         {
             return Err(NativePluginError::InvalidParameters);
         }
         let input = schema
             .fields()
             .iter()
-            .find(|field| field.name.as_str() == self.input_column)
-            .ok_or_else(|| NativePluginError::MissingColumn(self.input_column.clone()))?;
-        if input.dtype() != &ArrowDataType::Utf8View {
+            .position(|field| field.name.as_str() == settings.input_column)
+            .ok_or_else(|| NativePluginError::MissingColumn(settings.input_column.clone()))?;
+        if InputColumn::from_arrow(schema.values()[input].as_ref()).is_none() {
             return Err(NativePluginError::UnexpectedDtype(
-                self.input_column.clone(),
+                settings.input_column.clone(),
             ));
         }
-        if !self.registry.capabilities().any(|(id, capabilities)| {
-            id == self.provider_id && capabilities.operations.contains(&self.operation)
+        if !settings.registry.capabilities().any(|(id, capabilities)| {
+            id == settings.provider_id && capabilities.operations.contains(&settings.operation)
         }) {
             return Err(NativePluginError::InvalidParameters);
         }
@@ -73,74 +130,72 @@ impl AiTextStep {
         indices: &PrimitiveArray<u64>,
         budget: &RunBudget,
     ) -> Result<NativeResult, ExecutionError> {
+        let settings = &self.settings;
         let position = batch
             .fields()
             .iter()
-            .position(|f| f.name.as_str() == self.input_column)
+            .position(|f| f.name.as_str() == settings.input_column)
             .ok_or(ExecutionError::Configuration("bound AI input is absent"))?;
-        let input = batch.values()[position]
-            .as_any()
-            .downcast_ref::<Utf8ViewArray>()
-            .ok_or(ExecutionError::Configuration("bound AI input must be text"))?;
-        let write_fields = BTreeSet::from([self.output_column.clone()]);
+        let input = InputColumn::from_arrow(batch.values()[position].as_ref()).ok_or(
+            ExecutionError::Configuration("unsupported bound AI input type"),
+        )?;
+        let write_fields = BTreeSet::from([settings.output_column.clone()]);
         let gate = Gate {
-            registry: &self.registry,
-            provider_id: &self.provider_id,
-            operation: self.operation,
-            output_schema: &self.schema,
+            registry: &settings.registry,
+            provider_id: &settings.provider_id,
+            operation: settings.operation,
+            output_schema: &settings.schema,
             write_fields: &write_fields,
-            limits: self.limits,
+            limits: settings.limits,
         };
-        let mut values = Vec::with_capacity(batch.len());
+        let mut values = OutputColumn::new(self.output_type, batch.len());
         let mut errors = BTreeMap::<String, Vec<usize>>::new();
         let mut output_bytes = 0_usize;
         // ponytail: one request per source row gives stable IDs independent of batch boundaries.
         // Concurrent execution can use run_batches once the file executor itself is async.
-        for (row, value) in input.iter().enumerate() {
+        for row in 0..batch.len() {
             budget.deadline().map_err(component)?;
             let id = u32::try_from(indices.value(row))
                 .map_err(|_| ExecutionError::Resource("AI source index exceeds UInt32"))?;
-            let result = if value
-                .is_some_and(|text| text.len() >= self.limits.max_request_bytes.get() as usize)
+            let value = input.value(row);
+            let result = if matches!(value, Some(InputValue::Text(text))
+                if text.len() >= settings.limits.max_request_bytes.get() as usize)
             {
                 Err(ErrorCode::BudgetExceeded)
             } else {
-                let input = to_raw_value(&BTreeMap::from([(self.input_column.as_str(), value)]))
-                    .map_err(component)?;
+                let input =
+                    to_raw_value(&BTreeMap::from([(settings.input_column.as_str(), value)]))
+                        .map_err(component)?;
                 let deadline = Instant::now()
-                    .checked_add(self.timeout)
+                    .checked_add(settings.timeout)
                     .ok_or(ExecutionError::Configuration("invalid AI timeout"))?;
                 let call = gate.run(
                     id,
                     vec![Record { id, input }],
                     deadline,
-                    &self.business_rules,
+                    &settings.business_rules,
                 );
                 wait(call, budget)?.and_then(|result| match result.outcomes.as_slice() {
                     [GateOutcome::Accepted { updates, .. }] => updates
-                        .get(&self.output_column)
+                        .get(&settings.output_column)
                         .ok_or(ErrorCode::InvalidOutput)
-                        .and_then(|raw| {
-                            serde_json::from_str::<String>(raw.get())
-                                .map_err(|_| ErrorCode::InvalidOutput)
-                        }),
+                        .and_then(|raw| values.push(raw)),
                     [GateOutcome::Rejected { error, .. }] => Err(*error),
                     _ => Err(ErrorCode::BatchMismatch),
                 })
             };
             match result {
-                Ok(text) => {
-                    output_bytes = output_bytes.saturating_add(text.len());
+                Ok(bytes) => {
+                    output_bytes = output_bytes.saturating_add(bytes);
                     if output_bytes > crate::text::MAX_TEXT_BATCH_BYTES {
                         return Err(ExecutionError::Resource(
                             "AI output batch byte limit exceeded",
                         ));
                     }
-                    values.push(Some(text));
                 }
                 Err(error) => {
                     errors.entry(error.to_string()).or_default().push(row);
-                    values.push(None);
+                    values.push_null();
                 }
             }
         }
@@ -155,16 +210,112 @@ impl AiTextStep {
                     mask: BooleanArray::from_slice(selected),
                     code: code.into(),
                     message: "AI text step failed".into(),
-                    field: Some(self.output_column.clone()),
+                    field: Some(settings.output_column.clone()),
                     raw_value_field: None,
                     raw_values: None,
                 }
             })
             .collect();
         Ok(NativeResult {
-            value: Box::new(Utf8ViewArray::from_slice(values)),
+            value: values.into_array(),
             issues,
         })
+    }
+}
+
+pub(crate) fn is_ai_file_step(plugin: &str) -> bool {
+    matches!(plugin, AiTextStep::PLUGIN_ID | AiColumnStep::PLUGIN_ID)
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum InputValue<'a> {
+    Text(&'a str),
+    Boolean(bool),
+    Int64(i64),
+    UInt64(u64),
+}
+
+enum InputColumn<'a> {
+    Text(&'a Utf8ViewArray),
+    Boolean(&'a BooleanArray),
+    Int64(&'a PrimitiveArray<i64>),
+    UInt64(&'a PrimitiveArray<u64>),
+}
+
+impl<'a> InputColumn<'a> {
+    fn from_arrow(array: &'a dyn Array) -> Option<Self> {
+        let values = array.as_any();
+        match array.dtype() {
+            ArrowDataType::Utf8View => values.downcast_ref().map(Self::Text),
+            ArrowDataType::Boolean => values.downcast_ref().map(Self::Boolean),
+            ArrowDataType::Int64 => values.downcast_ref().map(Self::Int64),
+            ArrowDataType::UInt64 => values.downcast_ref().map(Self::UInt64),
+            _ => None,
+        }
+    }
+
+    fn value(&self, row: usize) -> Option<InputValue<'_>> {
+        match self {
+            Self::Text(values) => values.get(row).map(InputValue::Text),
+            Self::Boolean(values) => values.get(row).map(InputValue::Boolean),
+            Self::Int64(values) => values.get(row).map(InputValue::Int64),
+            Self::UInt64(values) => values.get(row).map(InputValue::UInt64),
+        }
+    }
+}
+
+enum OutputColumn {
+    Text(Vec<Option<String>>),
+    Boolean(Vec<Option<bool>>),
+    Int64(Vec<Option<i64>>),
+    UInt64(Vec<Option<u64>>),
+}
+
+impl OutputColumn {
+    fn new(dtype: Option<AiColumnType>, rows: usize) -> Self {
+        match dtype {
+            None => Self::Text(Vec::with_capacity(rows)),
+            Some(AiColumnType::Boolean) => Self::Boolean(Vec::with_capacity(rows)),
+            Some(AiColumnType::Int64) => Self::Int64(Vec::with_capacity(rows)),
+            Some(AiColumnType::UInt64) => Self::UInt64(Vec::with_capacity(rows)),
+        }
+    }
+
+    fn push(&mut self, raw: &RawValue) -> Result<usize, ErrorCode> {
+        fn decode<T: serde::de::DeserializeOwned>(raw: &RawValue) -> Result<T, ErrorCode> {
+            serde_json::from_str(raw.get()).map_err(|_| ErrorCode::InvalidOutput)
+        }
+        match self {
+            Self::Text(values) => {
+                let text: String = decode(raw)?;
+                let bytes = text.len();
+                values.push(Some(text));
+                return Ok(bytes);
+            }
+            Self::Boolean(values) => values.push(decode(raw)?),
+            Self::Int64(values) => values.push(decode(raw)?),
+            Self::UInt64(values) => values.push(decode(raw)?),
+        }
+        Ok(0)
+    }
+
+    fn push_null(&mut self) {
+        match self {
+            Self::Text(values) => values.push(None),
+            Self::Boolean(values) => values.push(None),
+            Self::Int64(values) => values.push(None),
+            Self::UInt64(values) => values.push(None),
+        }
+    }
+
+    fn into_array(self) -> Box<dyn Array> {
+        match self {
+            Self::Text(values) => Box::new(Utf8ViewArray::from_slice(values)),
+            Self::Boolean(values) => Box::new(BooleanArray::from(values)),
+            Self::Int64(values) => Box::new(PrimitiveArray::from(values)),
+            Self::UInt64(values) => Box::new(PrimitiveArray::from(values)),
+        }
     }
 }
 

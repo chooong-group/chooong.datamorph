@@ -34,8 +34,10 @@ use crate::{
     },
 };
 
+#[cfg(feature = "ai-gate")]
+use crate::ai_gate::{AiColumnStep, AiTextStep, is_ai_file_step};
 #[cfg(all(unix, feature = "ai-gate"))]
-use crate::ai_gate::{AiIssueSinks, AiTextStep, IssueDestination};
+use crate::ai_gate::{AiIssueSinks, IssueDestination};
 
 #[derive(Clone)]
 pub enum FileSource {
@@ -694,7 +696,7 @@ impl ExecutionPorts for Ports<'_> {
     fn diagnostic(&mut self, event: DiagnosticEvent) -> Result<(), ExecutionError> {
         #[cfg(all(unix, feature = "ai-gate"))]
         let event = if let Some(issues) = &mut self.ai_issues
-            && event.plugin == AiTextStep::PLUGIN_ID
+            && is_ai_file_step(&event.plugin)
         {
             let Some(event) = issues.write(event)? else {
                 return Ok(());
@@ -947,22 +949,38 @@ impl FilePipeline {
     pub fn compile_with_ai(
         self,
         plugins: &NativePlugins,
-        mut bindings: std::collections::BTreeMap<String, crate::ai_gate::AiTextStep>,
+        bindings: std::collections::BTreeMap<String, AiTextStep>,
+    ) -> Result<FilePlan, ExecutionError> {
+        self.compile_with_ai_columns(
+            plugins,
+            bindings
+                .into_iter()
+                .map(|(id, binding)| (id, binding.into()))
+                .collect(),
+        )
+    }
+
+    /// Bind host-approved AI text and typed column steps by their configured step ID.
+    #[cfg(feature = "ai-gate")]
+    pub fn compile_with_ai_columns(
+        self,
+        plugins: &NativePlugins,
+        mut bindings: std::collections::BTreeMap<String, AiColumnStep>,
     ) -> Result<FilePlan, ExecutionError> {
         let ai_steps = self
             .steps
             .iter()
-            .filter(|step| step.plugin == crate::ai_gate::AiTextStep::PLUGIN_ID);
+            .filter(|step| is_ai_file_step(&step.plugin));
         if ai_steps
             .clone()
             .any(|step| !bindings.contains_key(&step.id))
         {
             return Err(ExecutionError::Configuration(
-                "AI text step requires an explicit host binding",
+                "AI file step requires an explicit host binding",
             ));
         }
         if ai_steps.count() != bindings.len() {
-            return Err(ExecutionError::Configuration("unused AI text step binding"));
+            return Err(ExecutionError::Configuration("unused AI file step binding"));
         }
         self.compile_with(plugins, |_, step, schema| {
             let Some(binding) = bindings.remove(&step.id) else {
@@ -1130,7 +1148,7 @@ impl FilePlan {
             || !self
                 .execution
                 .steps()
-                .any(|step| step.plugin == AiTextStep::PLUGIN_ID)
+                .any(|step| is_ai_file_step(step.plugin))
         {
             return Err(ExecutionError::Configuration(
                 "AI issue sinks require an AI step and row rejection",

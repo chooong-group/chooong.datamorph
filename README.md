@@ -95,8 +95,8 @@ memory checks on installed wheels.
 
 Rust hosts can enable the optional Core feature `ai-gate` and import the
 [AI Gate runtime](crates/datamorph-ai-runtime/README.md) as `rust::ai_gate`.
-The feature exposes host-managed provider calls, an opt-in text step for Rust
-file plans, POSIX checkpoint storage and review and quarantine artifacts.
+The feature exposes host-managed provider calls, text and scalar steps for
+Rust file plans, POSIX checkpoint storage and review and quarantine artifacts.
 Standard builds leave it disabled.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) ·
