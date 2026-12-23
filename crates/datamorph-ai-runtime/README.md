@@ -67,6 +67,20 @@ events contain the source row index and error code without the raw AI input
 or output. With POSIX generation publication, the file engine commits the
 result and its configured diagnostic file together.
 
+On POSIX, pass an `AiIssueSinks` policy to `FilePlan::with_ai_issue_sinks`
+to route AI diagnostics to the existing error file, a review NDJSON file or
+a quarantine NDJSON file. Use row rejection, an error sink and a generation
+manifest. Give the two additional files distinct names in the generation.
+The host selects a destination from the diagnostic metadata. Non-AI diagnostics
+still use the existing error sink. All three diagnostic files count toward
+the same error and output budgets.
+
+The generation contains the result and all three diagnostic files, including
+empty files. Its version 2 manifest covers all four files for recovery.
+Keep the approved source available and use the zero-based `record_index`
+to locate an original row. The additional files carry diagnostic metadata
+without source or provider payloads.
+
 ## Checkpoint storage on POSIX
 
 With Core's `ai-gate` feature, Rust hosts can pass

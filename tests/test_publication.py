@@ -1,10 +1,12 @@
 """Verify manifest commits, fault behavior and recovery through the public API."""
 
 import errno
+import json
 import os
 import signal
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
@@ -88,6 +90,27 @@ def test_recovery_rejects_replaced_artifact_entry(tmp_path: Path) -> None:
     with pytest.raises(OSError, match="result.parquet") as exc:
         recover_publication(report.manifest_file)
     assert exc.value.errno == errno.ELOOP
+
+
+def test_recovery_verifies_all_version_two_artifacts(tmp_path: Path) -> None:
+    report = compile_plan(tmp_path).run()
+    assert report.manifest_file is not None
+    manifest_path = report.manifest_file
+    manifest = json.loads(manifest_path.read_bytes())
+    assert manifest["schema_version"] == 1
+    assert "review" not in recover_publication(manifest_path).model_dump(mode="json")
+    manifest["schema_version"] = 2
+    generation = report.output_file.parent
+    for role in ("review", "quarantine"):
+        filename = f"{role}.ndjson"
+        data = b'{"record_index":1}\n'
+        (generation / filename).write_bytes(data)
+        manifest[role] = {"name": filename, "size": len(data), "sha256": sha256(data).hexdigest()}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert len(recover_publication(manifest_path).artifacts()) == 4
+    (generation / "review.ndjson").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="integrity verification"):
+        recover_publication(manifest_path)
 
 
 def interrupted_publish(parent: Path) -> None:

@@ -14,6 +14,8 @@
   AI Gate feature.
 - Bind an AI text step to a native Rust file plan through explicit host
   approval, with the existing result and diagnostic publication.
+- Publish AI review and quarantine diagnostics with results and errors in
+  POSIX file plans. Rust and Python recovery verify all four artifacts.
 - Run provider batches through the standalone Rust AI Gate to validate result
   schemas, writable fields and business rules before returning field updates.
 - Enforce batch deadlines while waiting for provider I/O and let Rust hosts

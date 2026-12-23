@@ -56,10 +56,14 @@ class PublicationManifest(BaseModel):
     """Versioned commit record for the result, optional diagnostics, and row counts."""
 
     model_config = ConfigDict(frozen=True, strict=True, extra="forbid", hide_input_in_errors=True)
-    schema_version: Literal[1]
+    schema_version: Literal[1, 2]
     run_id: UUID
     output: PublicationArtifact
     errors: PublicationArtifact | None
+    review: PublicationArtifact | None = Field(default=None, exclude_if=lambda value: value is None)
+    quarantine: PublicationArtifact | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     input_rows: Count
     output_rows: Count
     rejected_rows: Count
@@ -72,13 +76,29 @@ class PublicationManifest(BaseModel):
         """Return the generation directory name relative to the manifest's parent."""
         return f"datamorph-generation-{self.run_id.hex}"
 
+    def artifacts(self) -> tuple[PublicationArtifact, ...]:
+        """Return the files covered by this commit record."""
+        return tuple(
+            item
+            for item in (self.output, self.errors, self.review, self.quarantine)
+            if item is not None
+        )
+
     @model_validator(mode="after")
     def valid_counts(self) -> Self:
         if self.input_rows != self.output_rows + self.rejected_rows + self.duplicate_rows_removed:
             raise ValueError("publication row counts do not balance")
         if self.error_count != sum(self.error_counts_by_code.values()):
             raise ValueError("publication error counts do not balance")
-        if self.errors is not None and self.errors.name.casefold() == self.output.name.casefold():
+        if self.schema_version == 1:
+            if self.review is not None or self.quarantine is not None:
+                raise ValueError(
+                    "review and quarantine artifacts require publication schema version 2"
+                )
+        elif self.errors is None or self.review is None or self.quarantine is None:
+            raise ValueError("publication schema version 2 requires all three diagnostic artifacts")
+        artifacts = self.artifacts()
+        if len({item.name.casefold() for item in artifacts}) != len(artifacts):
             raise ValueError("publication output and diagnostics filenames must be distinct")
         return self
 
@@ -98,12 +118,11 @@ def recover_published_generation(manifest: Path) -> PublicationManifest:
             record = PublicationManifest.model_validate_json(parent.read_manifest(manifest.name))
         except ValidationError as cause:
             raise PublicationIntegrityError("invalid publication manifest") from cause
-        artifacts = (record.output,) if record.errors is None else (record.output, record.errors)
         parent.verify_generation(
             record.generation,
             [
                 (item.name, item.size if item.size <= 2**64 - 1 else None, item.sha256)
-                for item in artifacts
+                for item in record.artifacts()
             ],
         )
     except InvalidPublicationFile as cause:

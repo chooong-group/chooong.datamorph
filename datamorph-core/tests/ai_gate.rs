@@ -163,7 +163,7 @@ mod file_pipeline {
         Capabilities, CheckpointProvider, ErrorCode, MockProvider, ProtocolVersion,
         RecordedExchange, RecordingProvider,
     };
-    use rust::ai_gate::{AiTextStep, FileCheckpointStore};
+    use rust::ai_gate::{AiIssueSinks, AiTextStep, FileCheckpointStore, IssueDestination};
     use rust::execution::{FilePipeline, FilePlan, FileReport, PublicationManifest};
     use rust::native_plugins::NativePlugins;
     use serde_json::{Value, json};
@@ -213,6 +213,14 @@ mod file_pipeline {
         manifest: &str,
         record_call: impl Fn(&RecordedExchange) -> Result<(), ErrorCode> + Send + Sync + 'static,
     ) -> FilePlan {
+        bind_pipeline(folder, pipeline(folder, batch_rows, manifest), record_call)
+    }
+
+    fn bind_pipeline(
+        folder: &Path,
+        pipeline: FilePipeline,
+        record_call: impl Fn(&RecordedExchange) -> Result<(), ErrorCode> + Send + Sync + 'static,
+    ) -> FilePlan {
         let limits = Limits {
             max_request_bytes: WIRE_BYTES,
             max_response_bytes: WIRE_BYTES,
@@ -253,12 +261,96 @@ mod file_pipeline {
             timeout: Duration::from_secs(5),
             business_rules: Box::new(|id, _| id == 0),
         };
-        pipeline(folder, batch_rows, manifest)
+        pipeline
             .compile_with_ai(
                 &NativePlugins::default(),
                 [("classify".to_owned(), step)].into(),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn file_plan_routes_and_verifies_all_ai_issue_artifacts() {
+        let root = fixture_directory();
+        let folder = root.path().canonicalize().unwrap();
+        let source = folder.join("input.ndjson");
+        fs::write(
+            &source,
+            concat!(
+                "{\"name\":\"first\",\"private\":\"retained\"}\n",
+                "{\"name\":\"second\",\"private\":\"review-original\"}\n",
+                "{\"name\":\"third\",\"private\":\"quarantine-original\"}\n",
+                "{\"name\":\"fourth\",\"private\":\"error-original\"}\n",
+            ),
+        )
+        .unwrap();
+        let issue_sinks = |review: &str| AiIssueSinks {
+            review: review.to_owned(),
+            quarantine: "quarantine.ndjson".to_owned(),
+            select: Box::new(|event| match event.record_index {
+                1 => IssueDestination::Review,
+                2 => IssueDestination::Quarantine,
+                _ => IssueDestination::Error,
+            }),
+        };
+        assert!(
+            bind(&folder, 2, "latest.json", |_| Ok(()))
+                .with_ai_issue_sinks(issue_sinks("ERRORS.NDJSON"))
+                .is_err()
+        );
+        let plan = bind(&folder, 2, "latest.json", |_| Ok(()))
+            .with_ai_issue_sinks(issue_sinks("review.ndjson"))
+            .unwrap();
+        let report = plan.run_published().unwrap();
+        assert_eq!(
+            (report.report.output_rows, report.report.rejected_rows),
+            (1, 3)
+        );
+        let manifest_path = report.manifest_file.unwrap();
+        let manifest = PublicationManifest::recover(&manifest_path).unwrap();
+        assert_eq!(manifest.schema_version, 2);
+        assert_eq!(manifest.report.error_count, 3);
+        let review = report.review_file.unwrap();
+        let quarantine = report.quarantine_file.unwrap();
+        let errors = report.error_file.unwrap();
+        let output = report.output_file;
+        let originals: Vec<Value> = fs::read_to_string(source)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for (path, expected_index, expected_original) in [
+            (&review, 1, "review-original"),
+            (&quarantine, 2, "quarantine-original"),
+            (&errors, 3, "error-original"),
+        ] {
+            assert_eq!(path.parent(), output.parent());
+            let line = fs::read_to_string(path).unwrap();
+            let event: Value = serde_json::from_str(&line).unwrap();
+            let index = usize::try_from(event["record_index"].as_u64().unwrap()).unwrap();
+            assert_eq!(index, expected_index);
+            assert_eq!(event["code"], "AI_BUSINESS_RULE_VIOLATION");
+            assert_eq!(originals[index]["private"], expected_original);
+            assert!(!line.contains(expected_original));
+            assert!(event["raw_value"].is_null());
+        }
+
+        let mut bounded = pipeline(&folder, 2, "bounded.json");
+        bounded.limits.output_bytes = Some(
+            u128::from(fs::metadata(output).unwrap().len())
+                + u128::from(fs::metadata(errors).unwrap().len()),
+        );
+        let bounded = bind_pipeline(&folder, bounded, |_| Ok(()))
+            .with_ai_issue_sinks(issue_sinks("review.ndjson"))
+            .unwrap();
+        assert!(matches!(
+            bounded.run_published(),
+            Err(rust::execution::ExecutionError::Component(error))
+                if error.is::<rust::run_budget::RunBudgetError>()
+        ));
+        assert!(!folder.join("bounded.json").exists());
+        fs::write(quarantine, b"tampered").unwrap();
+        assert!(PublicationManifest::recover(&manifest_path).is_err());
     }
 
     fn check_publication(report: FileReport, expected_error: ErrorCode) {

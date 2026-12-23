@@ -819,6 +819,9 @@ the result, error sink and manifest in the same directory. The sink filenames
 are used inside each generation directory. Read the manifest once per run.
 `recover_publication(Path("latest.json"))` checks the manifest, file sizes and
 SHA-256 digests. The execution report gives the artifact and manifest paths.
+Rust hosts can add review and quarantine files through the optional AI
+Gate. Those generations use manifest version 2. Recovery in Rust and Python
+verifies both additional artifacts. Standard file plans use version 1.
 
 The manifest is the commit point. If the last directory sync fails,
 `PublicationDurabilityError` gives the visible manifest path for verification.

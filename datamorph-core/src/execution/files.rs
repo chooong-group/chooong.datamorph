@@ -34,6 +34,9 @@ use crate::{
     },
 };
 
+#[cfg(all(unix, feature = "ai-gate"))]
+use crate::ai_gate::{AiIssueSinks, AiTextStep, IssueDestination};
+
 #[derive(Clone)]
 pub enum FileSource {
     Parquet(ParquetSourceLimits),
@@ -129,6 +132,10 @@ pub struct FileReport {
     pub report: Report,
     pub output_file: PathBuf,
     pub error_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quarantine_file: Option<PathBuf>,
     pub manifest_file: Option<PathBuf>,
 }
 
@@ -143,6 +150,8 @@ pub struct FilePlan {
     sink: FileTarget,
     errors: Option<FileTarget>,
     publication: Option<GenerationTarget>,
+    #[cfg(all(unix, feature = "ai-gate"))]
+    ai_issues: Option<AiIssueSinks>,
     scratch_directory: Option<PathBuf>,
     diagnostics: Diagnostics,
     action: ErrorAction,
@@ -599,11 +608,40 @@ struct Ports<'a> {
     result: Sink,
     errors: Option<Sink>,
     pending: Vec<DiagnosticEvent>,
+    #[cfg(all(unix, feature = "ai-gate"))]
+    ai_issues: Option<AiIssueWriters<'a>>,
     source_checks: &'a SourceChecks,
     batch_rows: usize,
     batch_bytes: usize,
     record_limit: Option<usize>,
     input_rows: u64,
+}
+
+#[cfg(all(unix, feature = "ai-gate"))]
+struct AiIssueWriters<'a> {
+    policy: &'a AiIssueSinks,
+    review: BufWriter<File>,
+    quarantine: BufWriter<File>,
+}
+
+#[cfg(all(unix, feature = "ai-gate"))]
+impl AiIssueWriters<'_> {
+    fn write(&mut self, event: DiagnosticEvent) -> Result<Option<DiagnosticEvent>, ExecutionError> {
+        let output = match (self.policy.select)(&event) {
+            IssueDestination::Error => return Ok(Some(event)),
+            IssueDestination::Review => &mut self.review,
+            IssueDestination::Quarantine => &mut self.quarantine,
+        };
+        serde_json::to_writer(&mut *output, &event).map_err(component)?;
+        std::io::Write::write_all(output, b"\n")?;
+        Ok(None)
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        use std::io::Write;
+        self.review.flush()?;
+        self.quarantine.flush()
+    }
 }
 
 impl Ports<'_> {
@@ -654,6 +692,17 @@ impl ExecutionPorts for Ports<'_> {
     }
 
     fn diagnostic(&mut self, event: DiagnosticEvent) -> Result<(), ExecutionError> {
+        #[cfg(all(unix, feature = "ai-gate"))]
+        let event = if let Some(issues) = &mut self.ai_issues
+            && event.plugin == AiTextStep::PLUGIN_ID
+        {
+            let Some(event) = issues.write(event)? else {
+                return Ok(());
+            };
+            event
+        } else {
+            event
+        };
         if self.errors.is_some() {
             self.pending.push(event);
             if self.pending.len() >= ROW_GROUP_ROWS {
@@ -1034,8 +1083,7 @@ impl FilePipeline {
             .map(|mut generation| {
                 generation.manifest = Generation::validate(
                     &generation.manifest,
-                    &result_key,
-                    error_key.as_deref(),
+                    std::iter::once(result_key.as_path()).chain(error_key.as_deref()),
                     &source_key,
                 )?;
                 Ok::<_, ExecutionError>(generation)
@@ -1051,6 +1099,8 @@ impl FilePipeline {
             sink: self.sink,
             errors: self.errors,
             publication,
+            #[cfg(all(unix, feature = "ai-gate"))]
+            ai_issues: None,
             scratch_directory,
             diagnostics: self.diagnostics,
             action: self.action,
@@ -1068,6 +1118,34 @@ impl FilePipeline {
 }
 
 impl FilePlan {
+    /// Route AI diagnostics to the existing error sink or one of two generation artifacts.
+    #[cfg(all(unix, feature = "ai-gate"))]
+    pub fn with_ai_issue_sinks(mut self, sinks: AiIssueSinks) -> Result<Self, ExecutionError> {
+        let (Some(publication), Some(errors)) = (&self.publication, &self.errors) else {
+            return Err(ExecutionError::Configuration(
+                "AI issue sinks require generation publication and an error sink",
+            ));
+        };
+        if self.action != ErrorAction::RejectRow
+            || !self
+                .execution
+                .steps()
+                .any(|step| step.plugin == AiTextStep::PLUGIN_ID)
+        {
+            return Err(ExecutionError::Configuration(
+                "AI issue sinks require an AI step and row rejection",
+            ));
+        }
+        let extra = ai_issue_paths(publication, &sinks)?;
+        Generation::validate(
+            &publication.manifest,
+            [&self.sink.path, &errors.path, &extra[0], &extra[1]].map(PathBuf::as_path),
+            &self.source,
+        )?;
+        self.ai_issues = Some(sinks);
+        Ok(self)
+    }
+
     fn merges_reject_steps(&self) -> bool {
         // Parquet sources do not emit source diagnostics. Steps that can emit
         // diagnostics still end a stage so output stays ordered by step.
@@ -1151,6 +1229,11 @@ impl FilePlan {
                 errors.path.display()
             ));
         }
+        #[cfg(all(unix, feature = "ai-gate"))]
+        if let Some(sinks) = &self.ai_issues {
+            lines.push(format!("NDJSON AI review: {}", sinks.review));
+            lines.push(format!("NDJSON AI quarantine: {}", sinks.quarantine));
+        }
         lines.join("\n")
     }
 
@@ -1215,9 +1298,24 @@ impl FilePlan {
         }
         let results = &sink.path;
         let error_path = errors.as_ref().map(|target| target.path.as_path());
+        #[cfg(all(unix, feature = "ai-gate"))]
+        let extra_paths = self
+            .publication
+            .as_ref()
+            .zip(self.ai_issues.as_ref())
+            .map(|(publication, sinks)| ai_issue_paths(publication, sinks))
+            .transpose()?;
+        #[cfg(not(all(unix, feature = "ai-gate")))]
+        let extra_paths: Option<[PathBuf; 2]> = None;
         validate_destinations(&self.source, self.source_identity, results, error_path)?;
         if let Some(target) = &self.publication {
-            Generation::validate(&target.manifest, results, error_path, &self.source)?;
+            Generation::validate(
+                &target.manifest,
+                std::iter::once(results.as_path())
+                    .chain(error_path)
+                    .chain(extra_paths.iter().flatten().map(PathBuf::as_path)),
+                &self.source,
+            )?;
         } else if let Some(errors) = error_path
             && results
                 .symlink_metadata()
@@ -1295,6 +1393,34 @@ impl FilePlan {
             .transpose()?;
         let (errors, error_sink) =
             error_files.map_or((None, None), |(path, sink)| (Some(path), Some(sink)));
+        let extra_targets = extra_paths
+            .map(|[review, quarantine]| {
+                Ok::<_, ExecutionError>([
+                    prepare_target(review, false, true)?,
+                    prepare_target(quarantine, false, true)?,
+                ])
+            })
+            .transpose()?;
+        #[cfg(all(unix, feature = "ai-gate"))]
+        let ai_issues = self
+            .ai_issues
+            .as_ref()
+            .zip(extra_targets.as_ref())
+            .map(|(policy, [review, quarantine])| {
+                let open = |target: &StagedTarget| {
+                    File::options()
+                        .write(true)
+                        .create_new(true)
+                        .open(target.staged())
+                        .map(BufWriter::new)
+                };
+                Ok::<_, io::Error>(AiIssueWriters {
+                    policy,
+                    review: open(review)?,
+                    quarantine: open(quarantine)?,
+                })
+            })
+            .transpose()?;
         let mut ports = Ports {
             reader,
             result: Sink::open(
@@ -1305,6 +1431,8 @@ impl FilePlan {
             )?,
             errors: error_sink,
             pending: Vec::new(),
+            #[cfg(all(unix, feature = "ai-gate"))]
+            ai_issues,
             source_checks: &self.checks,
             batch_rows: self.batch_rows,
             batch_bytes: self.batch_bytes,
@@ -1328,8 +1456,13 @@ impl FilePlan {
         if let Some(sink) = ports.errors {
             sink.finish()?;
         }
+        #[cfg(all(unix, feature = "ai-gate"))]
+        if let Some(sinks) = ports.ai_issues {
+            sinks.finish()?;
+        }
         let paths = std::iter::once(target.staged())
             .chain(errors.iter().map(StagedTarget::staged))
+            .chain(extra_targets.iter().flatten().map(StagedTarget::staged))
             .collect::<Vec<_>>();
         budget.outputs(&paths).map_err(component)?;
         if !same_version(&self.source_metadata, &self.source.metadata()?)
@@ -1342,7 +1475,13 @@ impl FilePlan {
         if let Some(generation) = generation {
             let path = generation.path().to_owned();
             return generation
-                .publish(&target, errors.as_ref(), report, &budget)
+                .publish(
+                    &target,
+                    errors.as_ref(),
+                    extra_targets.as_ref(),
+                    report,
+                    &budget,
+                )
                 .map_err(|error| publish_error(&path, error));
         }
         target
@@ -1362,9 +1501,23 @@ impl FilePlan {
             report,
             output_file: target.destination,
             error_file: errors.map(|target| target.destination),
+            review_file: None,
+            quarantine_file: None,
             manifest_file: None,
         })
     }
+}
+
+#[cfg(all(unix, feature = "ai-gate"))]
+fn ai_issue_paths(
+    publication: &GenerationTarget,
+    sinks: &AiIssueSinks,
+) -> Result<[PathBuf; 2], ExecutionError> {
+    for name in [&sinks.review, &sinks.quarantine] {
+        crate::config_file::validate_artifact_name(name).map_err(component)?;
+    }
+    let folder = parent(&publication.manifest);
+    Ok([folder.join(&sinks.review), folder.join(&sinks.quarantine)])
 }
 
 fn publish_error(path: &Path, cause: ExecutionError) -> ExecutionError {
@@ -1553,10 +1706,9 @@ impl Generation {
     }
 
     #[cfg(unix)]
-    fn validate(
+    fn validate<'a>(
         path: &Path,
-        result: &Path,
-        errors: Option<&Path>,
+        artifacts: impl IntoIterator<Item = &'a Path>,
         source: &Path,
     ) -> Result<PathBuf, ExecutionError> {
         let folder = parent(path).canonicalize()?;
@@ -1571,10 +1723,13 @@ impl Generation {
             ));
         }
         let mut names = std::collections::BTreeSet::from([name.to_lowercase()]);
-        for path in std::iter::once(result).chain(errors) {
+        for path in artifacts {
+            let identity = file_identity(path)?;
             if parent(path) != folder
                 || !names.insert(artifact_name(path)?.to_lowercase())
-                || manifest_identity.is_some() && file_identity(path)? == manifest_identity
+                || manifest_identity.is_some() && identity == manifest_identity
+                || path == source
+                || source_identity.is_some() && identity == source_identity
             {
                 return Err(ExecutionError::Configuration(
                     "publication requires distinct paths in a shared output directory",
@@ -1585,7 +1740,11 @@ impl Generation {
     }
 
     #[cfg(not(unix))]
-    fn validate(_: &Path, _: &Path, _: Option<&Path>, _: &Path) -> Result<PathBuf, ExecutionError> {
+    fn validate<'a>(
+        _: &Path,
+        _: impl IntoIterator<Item = &'a Path>,
+        _: &Path,
+    ) -> Result<PathBuf, ExecutionError> {
         Err(ExecutionError::Configuration(
             "generation publication requires POSIX file descriptors",
         ))
@@ -1610,6 +1769,7 @@ impl Generation {
         self,
         target: &StagedTarget,
         errors: Option<&StagedTarget>,
+        ai_issues: Option<&[StagedTarget; 2]>,
         report: Report,
         budget: &RunBudget,
     ) -> Result<FileReport, ExecutionError> {
@@ -1629,27 +1789,22 @@ impl Generation {
         let folder = parent(&self.manifest.destination);
         let artifacts = self.manifest.temporary.path().join("artifacts");
         fs::create_dir(&artifacts)?;
-        let stage = |target: &'_ StagedTarget| -> Result<_, ExecutionError> {
+        let stage = |target: &StagedTarget| -> Result<PublicationArtifact, ExecutionError> {
             let name = artifact_name(&target.destination)?;
             let fingerprint = stage_artifact(&target.staged(), &artifacts, name)?;
-            Ok((fingerprint.size, fingerprint.sha256))
-        };
-        let (size, sha256) = stage(target)?;
-        let output = PublicationArtifact {
-            name: artifact_name(&target.destination)?.to_owned(),
-            size,
-            sha256,
-        };
-        let errors = errors
-            .map(|target| {
-                let (size, sha256) = stage(target)?;
-                Ok::<_, ExecutionError>(PublicationArtifact {
-                    name: artifact_name(&target.destination)?.to_owned(),
-                    size,
-                    sha256,
-                })
+            Ok(PublicationArtifact {
+                name: name.to_owned(),
+                size: fingerprint.size,
+                sha256: fingerprint.sha256,
             })
-            .transpose()?;
+        };
+        let output = stage(target)?;
+        let errors = errors.map(&stage).transpose()?;
+        let (review, quarantine) = if let Some([review, quarantine]) = ai_issues {
+            (Some(stage(review)?), Some(stage(quarantine)?))
+        } else {
+            (None, None)
+        };
         sync_directory(&artifacts)?;
         let run_id = format!(
             "{}-{}-{}-{}-{}",
@@ -1660,10 +1815,12 @@ impl Generation {
             &id[20..]
         );
         let manifest = PublicationManifest {
-            schema_version: 1,
+            schema_version: if review.is_some() { 2 } else { 1 },
             run_id,
             output,
             errors,
+            review,
+            quarantine,
             report,
         };
         let pending_manifest = self.manifest.staged();
@@ -1697,6 +1854,10 @@ impl Generation {
             report: manifest.report,
             output_file: generation.join(manifest.output.name),
             error_file: manifest.errors.map(|error| generation.join(error.name)),
+            review_file: manifest.review.map(|review| generation.join(review.name)),
+            quarantine_file: manifest
+                .quarantine
+                .map(|quarantine| generation.join(quarantine.name)),
             manifest_file: Some(self.manifest.destination),
         })
     }
@@ -1706,6 +1867,7 @@ impl Generation {
         self,
         _: &StagedTarget,
         _: Option<&StagedTarget>,
+        _: Option<&[StagedTarget; 2]>,
         _: Report,
         _: &RunBudget,
     ) -> Result<FileReport, ExecutionError> {
@@ -1743,15 +1905,32 @@ pub struct PublicationManifest {
     pub run_id: String,
     pub output: PublicationArtifact,
     pub errors: Option<PublicationArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<PublicationArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine: Option<PublicationArtifact>,
     #[serde(flatten)]
     pub report: Report,
 }
 
 #[cfg(unix)]
 impl PublicationManifest {
+    fn artifacts(&self) -> impl Iterator<Item = &PublicationArtifact> {
+        std::iter::once(&self.output)
+            .chain(self.errors.as_ref())
+            .chain(self.review.as_ref())
+            .chain(self.quarantine.as_ref())
+    }
+
     fn generation(&self) -> Result<String, ExecutionError> {
         let invalid = || ExecutionError::Configuration("invalid publication manifest");
-        if self.schema_version != 1
+        let mut names = std::collections::BTreeSet::new();
+        let version_matches = match self.schema_version {
+            1 => self.review.is_none() && self.quarantine.is_none(),
+            2 => self.errors.is_some() && self.review.is_some() && self.quarantine.is_some(),
+            _ => false,
+        };
+        if !version_matches
             || self.run_id.len() != 36
             || !self.run_id.bytes().enumerate().all(|(index, ch)| {
                 if matches!(index, 8 | 13 | 18 | 23) {
@@ -1773,9 +1952,8 @@ impl PublicationManifest {
                 .try_fold(0_u64, |sum, &count| sum.checked_add(count))
                 != Some(self.report.error_count)
             || self
-                .errors
-                .as_ref()
-                .is_some_and(|errors| self.output.name.to_lowercase() == errors.name.to_lowercase())
+                .artifacts()
+                .any(|artifact| !names.insert(artifact.name.to_lowercase()))
         {
             return Err(invalid());
         }
@@ -1793,13 +1971,11 @@ impl PublicationManifest {
         let data = folder.read_manifest(name.as_ref())?;
         let manifest: Self = serde_json::from_slice(&data)
             .map_err(|_| ExecutionError::Configuration("invalid publication manifest"))?;
-        let artifacts = std::iter::once(&manifest.output)
-            .chain(manifest.errors.as_ref())
-            .map(|item| RecoveryArtifact {
-                name: &item.name,
-                size: Some(item.size),
-                sha256: &item.sha256,
-            });
+        let artifacts = manifest.artifacts().map(|item| RecoveryArtifact {
+            name: &item.name,
+            size: Some(item.size),
+            sha256: &item.sha256,
+        });
         folder
             .verify_generation(manifest.generation()?.as_ref(), artifacts)
             .map_err(component)?;
