@@ -151,42 +151,42 @@ fn file_checkpoints_resume_a_gate_and_preserve_pending_claims() {
 }
 
 #[cfg(unix)]
-#[test]
-fn file_plan_publishes_ai_updates_and_diagnostics_and_resumes_provider_calls() {
+mod file_pipeline {
     use std::fs;
+    use std::os::unix::process::ExitStatusExt;
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use rust::ai_gate::contract::{
-        Capabilities, CheckpointProvider, MockProvider, ProtocolVersion, RecordedExchange,
-        RecordingProvider,
+        Capabilities, CheckpointProvider, ErrorCode, MockProvider, ProtocolVersion,
+        RecordedExchange, RecordingProvider,
     };
     use rust::ai_gate::{AiTextStep, FileCheckpointStore};
-    use rust::execution::{FilePipeline, PublicationManifest};
+    use rust::execution::{FilePipeline, FilePlan, FileReport, PublicationManifest};
     use rust::native_plugins::NativePlugins;
     use serde_json::{Value, json};
 
-    let root = tempfile::tempdir().unwrap();
-    let folder = root.path().canonicalize().unwrap();
-    let checkpoints = folder.join("checkpoints");
-    fs::create_dir(&checkpoints).unwrap();
-    rust::publication::secure_staging_directory(&checkpoints).unwrap();
-    fs::write(
-        folder.join("input.ndjson"),
-        concat!(
-            "{\"name\":\"first\",\"private\":\"local-only\"}\n",
-            "{\"name\":\"second\",\"private\":\"local-only\"}\n"
-        ),
-    )
-    .unwrap();
-    let bytes = NonZeroU32::new(1_024).unwrap();
-    let limits = Limits {
-        max_request_bytes: bytes,
-        max_response_bytes: bytes,
-        max_records: NonZeroU32::MIN,
-    };
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let plugins = NativePlugins::default();
-    let pipeline = |batch_rows, manifest| {
+    use super::{Duration, Limits, NonZeroU32, Operation, OutputSchema, RawValue, Registry};
+
+    fn fixture_directory() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let checkpoints = root.path().join("checkpoints");
+        fs::create_dir(&checkpoints).unwrap();
+        rust::publication::secure_staging_directory(&checkpoints).unwrap();
+        fs::write(
+            root.path().join("input.ndjson"),
+            concat!(
+                "{\"name\":\"first\",\"private\":\"local-only\"}\n",
+                "{\"name\":\"second\",\"private\":\"local-only\"}\n"
+            ),
+        )
+        .unwrap();
+        root
+    }
+
+    fn pipeline(folder: &Path, batch_rows: usize, manifest: &str) -> FilePipeline {
         let config = json!({
             "schema_version": 1,
             "source": {"format": "ndjson", "path": "input.ndjson", "schema": [
@@ -202,10 +202,22 @@ fn file_plan_publishes_ai_updates_and_diagnostics_and_resumes_provider_calls() {
             "publication": {"manifest": manifest},
             "execution": {"budgets": {"max_batch_rows": batch_rows}}
         });
-        FilePipeline::from_json(&serde_json::to_vec(&config).unwrap(), &folder, None).unwrap()
-    };
-    assert!(pipeline(1, "unused.json").compile(&plugins).is_err());
-    for (batch_rows, manifest) in [(1, "first.json"), (2, "resume.json")] {
+        FilePipeline::from_json(&serde_json::to_vec(&config).unwrap(), folder, None).unwrap()
+    }
+
+    const WIRE_BYTES: NonZeroU32 = NonZeroU32::new(1_024).unwrap();
+
+    fn bind(
+        folder: &Path,
+        batch_rows: usize,
+        manifest: &str,
+        record_call: impl Fn(&RecordedExchange) -> Result<(), ErrorCode> + Send + Sync + 'static,
+    ) -> FilePlan {
+        let limits = Limits {
+            max_request_bytes: WIRE_BYTES,
+            max_response_bytes: WIRE_BYTES,
+            max_records: NonZeroU32::MIN,
+        };
         let provider = MockProvider::new(
             Capabilities {
                 version: ProtocolVersion::V1,
@@ -215,23 +227,15 @@ fn file_plan_publishes_ai_updates_and_diagnostics_and_resumes_provider_calls() {
             RawValue::from_string(r#"{"category":"approved"}"#.to_owned()).unwrap(),
         )
         .unwrap();
-        let captured = Arc::clone(&calls);
-        let provider = RecordingProvider::new(provider, move |exchange: &RecordedExchange| {
-            let mut wire = Vec::new();
-            exchange.write_to(&mut wire, bytes)?;
-            captured
-                .lock()
-                .unwrap()
-                .push(serde_json::from_slice::<Value>(&wire).unwrap());
-            Ok(())
-        });
+        let provider = RecordingProvider::new(provider, record_call);
         let mut registry = Registry::default();
         registry
             .register(
                 "offline".to_owned(),
                 Box::new(CheckpointProvider::new(
                     provider,
-                    FileCheckpointStore::open(&checkpoints, limits, bytes).unwrap(),
+                    FileCheckpointStore::open(&folder.join("checkpoints"), limits, WIRE_BYTES)
+                        .unwrap(),
                 )),
             )
             .unwrap();
@@ -241,7 +245,7 @@ fn file_plan_publishes_ai_updates_and_diagnostics_and_resumes_provider_calls() {
             operation: Operation::Classify,
             schema: OutputSchema::compile(
                 RawValue::from_string(r#"{"type":"object","required":["category"],"properties":{"category":{"type":"string"}}}"#.to_owned()).unwrap(),
-                bytes,
+                WIRE_BYTES,
             ).unwrap(),
             input_column: "name".to_owned(),
             output_column: "category".to_owned(),
@@ -249,11 +253,15 @@ fn file_plan_publishes_ai_updates_and_diagnostics_and_resumes_provider_calls() {
             timeout: Duration::from_secs(5),
             business_rules: Box::new(|id, _| id == 0),
         };
-        let plan = pipeline(batch_rows, manifest)
-            .compile_with_ai(&plugins, [("classify".to_owned(), step)].into())
-            .unwrap();
-        assert!(!folder.join(manifest).exists());
-        let report = plan.run_published().unwrap();
+        pipeline(folder, batch_rows, manifest)
+            .compile_with_ai(
+                &NativePlugins::default(),
+                [("classify".to_owned(), step)].into(),
+            )
+            .unwrap()
+    }
+
+    fn check_publication(report: FileReport, expected_error: ErrorCode) {
         assert_eq!(report.report.output_rows, 1);
         assert_eq!(report.report.rejected_rows, 1);
         let result: Value =
@@ -265,19 +273,105 @@ fn file_plan_publishes_ai_updates_and_diagnostics_and_resumes_provider_calls() {
         let error: Value =
             serde_json::from_str(&fs::read_to_string(report.error_file.unwrap()).unwrap()).unwrap();
         assert_eq!(error["record_index"], 1);
-        assert_eq!(error["code"], "AI_BUSINESS_RULE_VIOLATION");
+        assert_eq!(error["code"], json!(expected_error));
         assert!(error["raw_value"].is_null());
         PublicationManifest::recover(&report.manifest_file.unwrap()).unwrap();
     }
 
-    let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    for (id, name) in ["FIRST", "SECOND"].into_iter().enumerate() {
-        let request = &calls[id]["request"];
-        assert_eq!(request["batch_id"], id);
-        assert_eq!(
-            request["records"],
-            json!([{"id": id, "input": {"name": name}}])
+    #[test]
+    fn file_plan_publishes_ai_updates_and_diagnostics_and_resumes_provider_calls() {
+        let root = fixture_directory();
+        let folder = root.path().canonicalize().unwrap();
+        assert!(
+            pipeline(&folder, 1, "unused.json")
+                .compile(&NativePlugins::default())
+                .is_err()
         );
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        for (batch_rows, manifest) in [(1, "first.json"), (2, "resume.json")] {
+            let captured = Arc::clone(&calls);
+            let plan = bind(&folder, batch_rows, manifest, move |exchange| {
+                let mut wire = Vec::new();
+                exchange.write_to(&mut wire, WIRE_BYTES)?;
+                captured
+                    .lock()
+                    .unwrap()
+                    .push(serde_json::from_slice::<Value>(&wire).unwrap());
+                Ok(())
+            });
+            assert!(!folder.join(manifest).exists());
+            check_publication(
+                plan.run_published().unwrap(),
+                ErrorCode::BusinessRuleViolation,
+            );
+        }
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for (id, name) in ["FIRST", "SECOND"].into_iter().enumerate() {
+            let request = &calls[id]["request"];
+            assert_eq!(request["batch_id"], id);
+            assert_eq!(
+                request["records"],
+                json!([{"id": id, "input": {"name": name}}])
+            );
+        }
+    }
+
+    const CRASH_FIXTURE: &str = "DATAMORPH_TEST_AI_CHECKPOINT_CRASH";
+
+    #[test]
+    fn file_plan_recovers_after_sigkill_between_provider_calls_and_publication() {
+        let root = fixture_directory();
+        let folder = root.path().canonicalize().unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "file_pipeline::interrupted_file_plan",
+                "--ignored",
+            ])
+            .current_dir(&folder)
+            .env(CRASH_FIXTURE, "1")
+            .output()
+            .unwrap();
+        assert_eq!(
+            child.status.signal(),
+            Some(libc::SIGKILL),
+            "{}\n{}",
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr),
+        );
+        for name in ["manifest.json", "result.ndjson", "errors.ndjson"] {
+            assert_eq!(
+                folder.join(name).symlink_metadata().unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+        let resumed = bind(&folder, 2, "manifest.json", |_| {
+            panic!("resuming a completed or pending request must not invoke the provider")
+        });
+        check_publication(resumed.run_published().unwrap(), ErrorCode::AmbiguousResult);
+    }
+
+    #[test]
+    #[ignore = "child process for the checkpoint interruption test"]
+    fn interrupted_file_plan() {
+        if std::env::var_os(CRASH_FIXTURE).as_deref() != Some(std::ffi::OsStr::new("1")) {
+            return;
+        }
+        let first = AtomicBool::new(true);
+        let folder = std::env::current_dir().unwrap();
+        let plan = bind(&folder, 1, "manifest.json", move |_| {
+            if first.swap(false, Ordering::Relaxed) {
+                return Ok(());
+            }
+            // The first checkpoint is committed. The second provider has produced
+            // an answer but has not returned it to the checkpoint adapter yet.
+            // SAFETY: raise sends SIGKILL to this disposable test process only.
+            unsafe { libc::raise(libc::SIGKILL) };
+            panic!("SIGKILL did not terminate the child process");
+        });
+        let result = plan.run_published();
+        panic!("child reached the end of the run without being killed: {result:?}");
     }
 }
