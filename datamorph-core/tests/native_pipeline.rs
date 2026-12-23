@@ -26,6 +26,18 @@ fn error_code(output: &std::process::Output) -> Value {
     serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"].clone()
 }
 
+#[cfg(not(feature = "ai-gate"))]
+#[test]
+fn native_cli_without_ai_feature_rejects_the_host_flag() {
+    let directory = tempfile::tempdir().unwrap();
+    let result = invoke(
+        directory.path(),
+        &["run", "pipeline.json", "--ai-config", "host.json"],
+    );
+    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(error_code(&result)["code"], "USAGE_ERROR");
+}
+
 #[test]
 fn external_parquet_preserves_rows_across_checkpoints_and_bounds_scratch() {
     let dir = tempfile::tempdir().unwrap();

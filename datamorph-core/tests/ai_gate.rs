@@ -10,6 +10,72 @@ use rust::ai_gate::{Gate, GateOutcome};
 use serde_json::value::RawValue;
 
 #[test]
+fn native_cli_binds_offline_ai_steps_only_with_matching_host_approval() {
+    use std::{fs, process::Command};
+
+    use serde_json::{Value, json};
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path();
+    let pipeline = include_bytes!("../../examples/native-ai/pipeline.json");
+    let host = include_bytes!("../../examples/native-ai/host.json");
+    fs::write(directory.join("pipeline.json"), pipeline).unwrap();
+    fs::write(directory.join("host.json"), host).unwrap();
+    fs::write(
+        directory.join("input.ndjson"),
+        include_bytes!("../../examples/native-ai/input.ndjson"),
+    )
+    .unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_datamorph-native"))
+            .current_dir(directory)
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let invoke_host = |command| invoke(&[command, "pipeline.json", "--ai-config", "host.json"]);
+    assert!(!invoke(&["run", "pipeline.json"]).status.success());
+
+    let mut unapproved: Value = serde_json::from_slice(pipeline).unwrap();
+    unapproved["steps"][0]["inputs"]["value"] = json!("internal_note");
+    fs::write(directory.join("pipeline.json"), unapproved.to_string()).unwrap();
+    assert!(!invoke_host("run").status.success());
+    assert!(!directory.join("result.ndjson").exists());
+    fs::write(directory.join("pipeline.json"), pipeline).unwrap();
+
+    let mut invalid_host: Value = serde_json::from_slice(host).unwrap();
+    invalid_host["steps"][0]["unknown"] = json!("redacted-fixture");
+    fs::write(directory.join("host.json"), invalid_host.to_string()).unwrap();
+    let denied = invoke_host("run");
+    assert_eq!(denied.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&denied.stderr);
+    assert!(stderr.contains("CONFIGURATION_ERROR"));
+    assert!(!stderr.contains("redacted-fixture"));
+    assert!(!directory.join("result.ndjson").exists());
+    fs::write(directory.join("host.json"), host).unwrap();
+
+    let validation = invoke_host("validate");
+    assert!(validation.status.success(), "{:?}", validation);
+    let schema: Value = serde_json::from_slice(&validation.stdout).unwrap();
+    assert_eq!(schema["output_schema"]["category"], "String");
+    assert_eq!(schema["output_schema"]["quantity"], "UInt64");
+    let explained = invoke_host("explain");
+    assert!(explained.status.success(), "{:?}", explained);
+    let explanation: Value = serde_json::from_slice(&explained.stdout).unwrap();
+    assert!(explanation["plan"].as_str().unwrap().contains("ai.column"));
+    assert!(!directory.join("result.ndjson").exists());
+
+    let result = invoke_host("run");
+    assert!(result.status.success(), "{:?}", result);
+    let row: Value =
+        serde_json::from_slice(&fs::read(directory.join("result.ndjson")).unwrap()).unwrap();
+    assert_eq!(row["category"], "sample");
+    assert_eq!(row["quantity"], u64::MAX);
+    assert_eq!(row["internal_note"], "Kept in the file pipeline");
+}
+
+#[test]
 fn core_rust_host_can_run_an_offline_gate_with_the_feature_enabled() {
     let records = NonZeroU32::MIN;
     let bytes = NonZeroU32::new(1_024).unwrap();

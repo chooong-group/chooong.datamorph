@@ -66,7 +66,8 @@ result schema. Missing members, values outside the integer range and
 values of the wrong type become row diagnostics.
 
 Compilation checks the binding and computes the Arrow schema before
-provider dispatch. Only a trusted Rust host can activate these steps.
+provider dispatch. The feature-enabled native CLI can bind the same steps
+with a trusted `--ai-config` file. See the [offline CLI example](../../examples/README.md#run-offline-ai-steps).
 
 The original zero-based source row index is both the batch and record ID.
 Calls run sequentially inside the synchronous file executor. For resumption

@@ -58,6 +58,15 @@ using bundled plugins and approved row-preserving, streamable Python
 expressions or batch plugins run through the Rust file plan.
 Commands without `--allow-plugin` start no Python process.
 
+For offline AI file steps, add `--features ai-gate` to the native build
+and pass `--ai-config PATH` to `run`, `validate` or `explain`. The
+separate versioned host file binds each step ID to a provider, its approved
+columns, result schema and limits. Use `String` for `ai.text`, or
+`Boolean`, `Int64` or `UInt64` for `ai.column`. The native CLI loads
+mock providers and checks the declared result schema at runtime. Use
+`--ai-config` with native steps only.
+[Offline AI example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#run-offline-ai-steps).
+
 `datamorph-native schema` exports the v1 configuration JSON Schema.
 `run` reports row counts and the paths it published. Failures are JSON on
 stderr. On POSIX, `recover` verifies a committed generation and `cleanup`

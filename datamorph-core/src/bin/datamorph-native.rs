@@ -17,6 +17,10 @@ use rust::{
     run_budget::RunCancellation,
 };
 
+#[cfg(feature = "ai-gate")]
+#[path = "datamorph_native/ai_config.rs"]
+mod ai_config;
+
 const HELP: &str = "usage: datamorph-native <run|validate|explain> CONFIG [HOST OPTIONS]
        datamorph-native plugins list [PLUGIN OPTIONS]
        datamorph-native plugins inspect ID [PLUGIN OPTIONS]
@@ -52,6 +56,8 @@ struct Options {
     edifact: Option<PathBuf>,
     edifact_version: Option<OsString>,
     diagnostic: Option<PathBuf>,
+    #[cfg(feature = "ai-gate")]
+    ai_config: Option<PathBuf>,
     roots: [Vec<PathBuf>; 3],
     allowed: Vec<OsString>,
     trusted_distributions: Vec<Vec<u8>>,
@@ -146,6 +152,10 @@ fn options<'a>(
             (Scope::Pipeline, "--output-root") => result.roots[1].push(value.into()),
             (Scope::Pipeline, "--scratch-root") => result.roots[2].push(value.into()),
             (Scope::Pipeline, "--diagnostic-key-file") => result.diagnostic = Some(value.into()),
+            #[cfg(feature = "ai-gate")]
+            (Scope::Pipeline, "--ai-config") if result.ai_config.is_none() => {
+                result.ai_config = Some(value.into());
+            }
             (Scope::Plugins | Scope::Pipeline, "--pseudonymization-key-file") => {
                 result.pseudonymization = Some(value.into())
             }
@@ -288,6 +298,10 @@ fn pipeline(command: PipelineCommand, name: &OsStr, args: &[OsString]) -> CliRes
         Exit::Configuration
     };
     if options.uses_python(exit)? {
+        #[cfg(feature = "ai-gate")]
+        if options.ai_config.is_some() {
+            return Err(Failure::configuration());
+        }
         return python_cli(name, args);
     }
     let data = load(ConfigurationFile::Pipeline, Path::new(file), exit)?;
@@ -325,9 +339,17 @@ fn pipeline(command: PipelineCommand, name: &OsStr, args: &[OsString]) -> CliRes
         ));
     }
     let plugins = options.registry(exit)?;
-    let plan = pipeline
-        .compile(&plugins)
-        .map_err(|error| Failure::execution(error, Operation::Compile, exit))?;
+    #[cfg(feature = "ai-gate")]
+    let plan = match options.ai_config.as_deref() {
+        Some(path) => {
+            let config = load(ConfigurationFile::Pipeline, path, Exit::Configuration)?;
+            pipeline.compile_with_ai_columns(&plugins, ai_config::bindings(&config)?)
+        }
+        None => pipeline.compile(&plugins),
+    };
+    #[cfg(not(feature = "ai-gate"))]
+    let plan = pipeline.compile(&plugins);
+    let plan = plan.map_err(|error| Failure::execution(error, Operation::Compile, exit))?;
     match command {
         PipelineCommand::Run => {
             let report = plan
@@ -402,6 +424,8 @@ fn run() -> CliResult<ExitCode> {
             .any(|arg| arg == "--help" || arg == "-h")
     {
         println!("{HELP}");
+        #[cfg(feature = "ai-gate")]
+        println!("Offline AI host option: --ai-config PATH");
         return Ok(ExitCode::SUCCESS);
     }
     match (command.to_str(), args) {

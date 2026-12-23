@@ -16,6 +16,8 @@
   approval, with the existing result and diagnostic publication.
 - Bind Boolean, Int64 and UInt64 AI output columns with explicit host types,
   and pass approved scalar input columns without converting them to text.
+- Enable offline AI file steps in feature-enabled native CLI builds with
+  an explicit versioned host configuration.
 - Publish AI review and quarantine diagnostics with results and errors in
   POSIX file plans. Rust and Python recovery verify all four artifacts.
 - Run provider batches through the standalone Rust AI Gate to validate result
