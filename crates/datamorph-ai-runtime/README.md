@@ -1,0 +1,340 @@
+# DataMorph AI Gate runtime
+
+The standalone Rust gate validates a batch of AI results before exposing field
+updates. Build and test it without Python, a model server or credentials.
+
+```sh
+cargo test --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml
+```
+
+Create a `Gate` with a trusted registry, provider ID, operation, compiled
+result schema, set of writable fields and invocation limits. Call `run` with
+an opaque batch ID, records containing only host-approved input fields,
+the caller deadline and a deterministic business rule check.
+
+The gate uses the same schema document in the request and in local validation.
+It checks response correlation through the registry. A successful provider
+outcome must pass schema validation, top-level write authorization and the
+host business rules before the gate returns its field updates. Authorizing a
+field permits replacement of its entire value. Use the schema and business
+rules to constrain a nested value. An absent field leaves it untouched and
+explicit `null` is an update. Exact number representations survive validation.
+
+Outcomes retain the provider's correlated record IDs and order. Invalid rows
+return a stable error code without their raw outputs. Valid rows in the same
+batch can still return updates. A provider call, correlation, deadline or
+whole-response contract failure fails the batch. Usage remains optional.
+Replay results pass the same checks as live results.
+
+The gate enforces the monotonic deadline even while provider I/O is pending
+and returns `AI_TIMEOUT` for the whole batch. Use `run_cancellable` with a
+host signal that wakes the task on completion to receive `AI_CANCELLED`.
+The gate forwards the same deadline to the provider and drops its future on
+timeout or cancellation. This stops local waiting. Remote providers are
+responsible for cancelling upstream work where their transport supports it.
+Business rule callbacks must be synchronous and bounded. The gate checks
+the deadline and cancellation before returning any updates.
+
+The caller applies accepted updates and decides how to handle rejected rows. See
+[the gate tests](tests/gate.rs) for mock and replay calls and
+[the provider contract](../datamorph-ai-contract/README.md) for registry setup.
+
+## AI steps in a Rust file plan
+
+When Core is built with `ai-gate`, use `FilePipeline::compile_with_ai` with
+an `AiTextStep` binding keyed by the configured step ID. The binding
+provides the registry, provider ID, operation, schema, approved input and
+output columns, limits, timeout and business rules. For example, the
+matching pipeline step can be:
+
+```json
+{"id":"classify","plugin":"ai.text","inputs":{"value":"name"},"output":"category"}
+```
+
+Both steps send one JSON object per source row with just the approved
+String, Boolean, Int64 or UInt64 input column. They keep its JSON type,
+including an explicit null for a null input. The `ai.text` output must
+contain a JSON string under the bound output column name.
+
+For a typed output, use `"plugin":"ai.column"` in the step and call
+`binding.with_output_type(AiColumnType::UInt64)` on its host binding.
+Pass the bindings to `FilePipeline::compile_with_ai_columns`. This method
+also accepts text bindings converted with `AiColumnStep::from(binding)`.
+The available output types are Boolean, Int64 and UInt64. The provider
+must send a value of the declared type or an explicit null allowed by the
+result schema. Missing members, values outside the integer range and
+values of the wrong type become row diagnostics.
+
+Compilation checks the binding and computes the Arrow schema before
+provider dispatch. The feature-enabled native CLI can bind the same steps
+with a trusted `--ai-config` file. See the [offline CLI example](../../examples/README.md#run-offline-ai-steps).
+
+The original zero-based source row index is both the batch and record ID.
+Calls run sequentially inside the synchronous file executor. For resumption
+with a checkpointed provider, keep the same source, logical plan and
+approved provider configuration. Provider and validation errors follow the
+file pipeline's configured abort or row rejection policy. Diagnostic
+events contain the source row index and error code without the raw AI input
+or output. With POSIX generation publication, the file engine commits the
+result and its configured diagnostic file together.
+
+On POSIX, pass an `AiIssueSinks` policy to `FilePlan::with_ai_issue_sinks`
+to route AI diagnostics to the existing error file, a review NDJSON file or
+a quarantine NDJSON file. Use row rejection, an error sink and a generation
+manifest. Give the two additional files distinct names in the generation.
+The host selects a destination from the diagnostic metadata. Non-AI diagnostics
+still use the existing error sink. All three diagnostic files count toward
+the same error and output budgets.
+
+The generation contains the result and all three diagnostic files, including
+empty files. Its version 2 manifest covers all four files for recovery.
+Keep the approved source available and use the zero-based `record_index`
+to locate an original row. The additional files carry diagnostic metadata
+without source or provider payloads.
+
+## Checkpoint storage on POSIX
+
+With Core's `ai-gate` feature, Rust hosts can pass
+`rust::ai_gate::FileCheckpointStore::open(directory, limits, maximum_exchange_bytes)`
+to `contract::CheckpointProvider::new` with their provider. Open a private
+directory (mode 0700, owned by the service) on a local filesystem that
+supports atomic rename and directory syncing. Provision a separate directory
+per tenant, run, gate and provider configuration. Keep it stable and retain
+it for as long as the run can be resumed. Reuse the same batch IDs and request
+payloads after a restart.
+
+The store syncs an exclusive pending marker before dispatch and atomically
+replaces it with a synced response. Pending entries require reconciliation
+before another provider call can be considered. Checkpoints may contain
+disclosed inputs and raw provider output. Budget disk space and manage access,
+encryption and retention for the directory at the host. This adapter stores
+provider exchanges. The caller still applies updates and publishes outputs.
+
+## Concurrent batches
+
+Pass a stream of prepared `BatchInput` values to `Gate::run_batches`. The host
+assigns distinct batch IDs and supplies each batch's absolute deadline and
+bounded record list. The positive concurrency limit applies to one output
+stream. The gate only pulls upstream as capacity becomes available. It keeps
+a slot occupied while a provider call is pending or an ordered result is
+waiting for an earlier batch. Dropping the output stream drops its active
+provider calls.
+
+`OutputOrder::Input` emits batches and records in input order.
+`OutputOrder::Completion` emits ready batches first and keeps the provider's
+record order within them. Each completion includes its batch ID, including
+failures, so unrelated batches can still finish. The single-batch methods
+retain provider record order.
+
+## Form batches from records
+
+`Gate::run_records` forms batches from an asynchronous stream of records.
+Use opaque record IDs that are unique within the stream. The first record
+ID is also the batch ID. Each batch closes when it reaches the smallest
+record limit set by the host, gate or provider, when `max_wait_ms` has elapsed
+since the first record, or when the input ends. A wait of zero sends each
+record separately. A sparse source can remain pending while the gate flushes
+the records it already holds.
+
+`timeout_ms` starts when the batch closes. The gate counts the compact JSON
+request, including schema, IDs and separators, before adding a record. If the
+next record would exceed the request byte limit, it starts the next batch.
+A record that exceeds the limit on its own produces `AI_BUDGET_EXCEEDED`
+under its record ID. Subsequent records continue through the stream.
+The assembler holds at most one lookahead record within the request byte limit.
+Completed batches use the same concurrency limit, upstream backpressure and
+output order as `run_batches`.
+
+## Conditional routing
+
+Pass a stream of records and a deterministic host selector to
+`route_records`. The selector can return `Route::Skip`, select one of the
+host's prebound gates with `Route::Invoke`, or return a stable error.
+Only selected records reach a provider. The caller retains the original
+record for skipped rows. Each completion includes the original record ID.
+
+The selected gate controls the provider, operation, schema, write policy and
+limits. The routing stream executes one record per selected call. It shares
+one concurrency limit across all selected gates and supports input or
+completion order. Supply a bounded local selector, host-authorized inputs
+and per-provider field disclosure as needed.
+
+## Graceful shutdown
+
+Use `StreamExt::take_until` from `futures-util` on the **input** passed to
+`run_batches` or `run_records`. The host supplies a shutdown future that
+wakes the task when it completes. On shutdown the input closes, the gate
+flushes any records it already holds, and admitted batches finish under
+their usual deadlines. Keep consuming completions until the output ends.
+
+```rust
+use futures_util::StreamExt;
+
+let completions = gate.run_batches(
+    batches.take_until(shutdown),
+    max_in_flight,
+    order,
+    &business_rules,
+);
+```
+
+Use the same input wrapper for `run_records`. Dropping the output stream
+immediately releases pending local provider calls.
+
+## Retry before provider execution
+
+Register a provider wrapped in `RetryProvider` to opt in to retries. Use
+the wrapper only for adapters whose batch-level `AI_RATE_LIMIT` guarantees
+that the request was rejected before execution. The wrapper retries that
+error with the same request, limits and deadline. It passes through other
+failures and responses, including responses with per-record errors.
+
+`RetryPolicy::max_attempts` includes the first call. Backoff ceilings double
+from `initial_backoff_ms` up to `max_backoff_ms`, and the delay is randomly
+selected from the upper half of the current ceiling. Exhausted attempts or
+an interval that would use the remaining deadline return
+`AI_RETRY_EXHAUSTED`. An elapsed deadline returns `AI_TIMEOUT`.
+Cancellation drops pending backoff along with the provider future.
+
+## Circuit breaker
+
+Register a provider wrapped in `CircuitBreakerProvider` to isolate availability
+failures. Each registration starts closed with its own failure count and
+cooldown. Create separate registrations where circuit state must be isolated
+between tenants or endpoints.
+
+Batch-level `AI_PROVIDER_UNAVAILABLE` and `AI_TIMEOUT` count toward
+`failure_threshold`. A returned batch response resets the count while the
+circuit is closed. Other failures, including rate limits and caller
+cancellation before the deadline, leave that count alone. After the threshold
+is reached the circuit responds with `AI_PROVIDER_UNAVAILABLE` until
+`cooldown_ms` has passed. The next eligible caller makes a single probe.
+If it returns a batch response, ordinary calls resume. If it fails or is
+dropped, the cooldown restarts. Results from calls admitted before recovery
+cannot change the recovered circuit.
+
+## Rate limiting
+
+Register a provider wrapped in `RateLimitedProvider` to cap invocation
+starts. `RateLimitPolicy` allows up to `max_requests` in a rolling
+`window_ms` per registration. A call rejected by the limiter returns
+`AI_RATE_LIMIT` immediately, before invoking the provider. Each admitted
+invocation uses its window slot even if it fails or is cancelled.
+
+Put the limiter inside `RetryProvider` to apply the cap to every attempt.
+Independent registrations have separate limits. Use one shared registration
+for calls that must consume the same quota.
+
+## Token and cost budgets
+
+Share an `Arc<ProviderBudget>` between the registrations that draw from one
+allowance. Each `BudgetedProvider` reserves its input and output token
+ceilings and their maximum cost before dispatch. The host sets each
+registration's prices in the budget's currency. Prices are integer millionths
+of a currency unit per million tokens, and the allowance is measured in
+trillionths of a currency unit. Multiplication and refunding are exact.
+
+A trusted adapter must enforce both ceilings for the whole invocation and
+report all billable tokens. Put the budget inside `RetryProvider` to reserve
+for every attempt. A valid response with reported usage refunds the unused
+portion. Missing usage, any failed call, and cancellation retain the entire
+reservation. Reported usage above either ceiling blocks further invocations
+under the shared budget. Failed admission and ceiling violations return
+`AI_BUDGET_EXCEEDED`.
+
+The allowance lives in the host process for the lifetime of the shared
+budget. Use a separate allowance for each tenant that has its own budget.
+
+## Result caching
+
+`CachedProvider` is opt-in. The host creates a private in-memory instance for
+each tenant and provider, model, prompt, validation and inference-settings
+revision. Replace the instance when any of those settings changes. Enable
+caching only for adapters that use batch and record IDs for correlation.
+
+The cache matches the operation, protocol version, exact output schema and
+ordered input payloads. It stores only wire-valid responses with a success
+for every record. Cache hits are correlated to the current IDs and incur
+zero provider tokens. The gate still validates the current schema, write
+policy and business rules. Put the cache outside wrappers that charge
+provider attempts or their usage.
+
+Set a TTL, entry count and serialized byte limit. Insertion evicts the
+oldest entries to make room. Expired entries are removed on lookup or
+insertion. The cache holds disclosed inputs and provider results in process
+memory. It has no persistent storage.
+
+## Deduplicate active calls
+
+`DeduplicatingProvider` shares a running call when the operation, protocol,
+schema, ordered inputs and request limits match. Enable it per tenant and
+provider configuration, and only for adapters that treat IDs as correlation
+metadata. Each waiter gets its own batch and record IDs back, including for
+partial failures. For a combined cache and deduplication setup, put the
+deduplicator outside the cache. Put both outside provider-attempt charging.
+
+The first call's deadline bounds the shared provider work. Each waiter can
+stop earlier. Dropping the last waiter drops the provider future. An upstream
+failure is shared with current waiters. Later calls may start a new attempt.
+Only one successful waiter receives the upstream token report. Other waiters
+report zero additional tokens. The positive in-flight limit caps distinct
+requests per registration. Additional distinct requests receive
+`AI_BUDGET_EXCEEDED` while the registration is at capacity.
+
+## Field disclosure
+
+Register `FieldDisclosureProvider` as the outermost provider wrapper to
+apply an explicit allowlist before cache, recording, retry or transport.
+The host sets the allowed top-level field names for that registration.
+Names match literally, including dots. A listed field discloses its entire
+value, including any nested members. Use the host to prepare a narrower
+value when only part of an object is approved.
+
+Missing fields stay absent, null stays explicit and an empty allowlist sends
+an empty object per record. The wrapper validates the source and projected
+requests under the same request limits. Invalid inputs fail the batch before
+any provider call. The gate's output schema and write policy apply separately.
+
+## Error, review and quarantine diagnostics
+
+`IssueOutputs` writes diagnostic metadata as NDJSON to three host-owned
+sinks. Pass each batch or routing completion to the writer and choose a
+destination from its stable error code and location. The writer emits one
+entry for each rejected record and one entry for a batch-level failure.
+An error from the single-record routing path carries the original record ID.
+Accepted updates and skipped records produce no diagnostic entries.
+
+Entries contain the scope, applicable IDs and error code. Use these IDs to
+locate original records in host storage if authorized. The host owns sink
+publication and recovery from write errors. The writer propagates I/O
+errors and leaves already written entries in the sink.
+
+## Streamed provider responses
+
+Transport adapters can pass decoded body chunks to `decode_response_stream`.
+The decoder checks the cumulative length before appending each chunk. It
+stops reading and returns `AI_BUDGET_EXCEEDED` on overflow. A complete body
+goes through the provider contract's normal JSON, size and correlation checks.
+The cap applies to buffered response bytes. The transport owns its chunk size,
+decompression limits and I/O cancellation. When the decoder runs inside an
+invocation, the gate's deadline also covers reading the body.
+
+## HTTP transport
+
+The optional `provider-http` feature provides `http::HttpTransport` for Rust
+provider adapters. Create one transport per trusted endpoint and reuse it
+across calls. Clones share a pool with at most eight idle sockets and a
+30-second idle timeout. Run `post_json` on a Tokio runtime with I/O and time
+enabled. Pass the encoded request, invocation limits and absolute deadline.
+
+The transport accepts HTTPS with certificate validation and HTTP at literal
+loopback addresses for local services. The host owns endpoint authorization,
+DNS and egress policy. Redirects, proxies, automatic retries and response
+decompression are disabled. Non-success responses expose only the HTTP status.
+The adapter interprets statuses and decodes and validates the provider's JSON.
+A transport failure after possible dispatch returns `AI_AMBIGUOUS_RESULT`.
+Dropping the future ends local waiting.
+
+```sh
+cargo test --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml --features provider-http
+```

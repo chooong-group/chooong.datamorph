@@ -1,36 +1,74 @@
-//! Native module for the DataMorph package.
+//! Native DataMorph components and optional CPython bindings.
 
-use icu_calendar::Date;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
-use pyo3::prelude::*;
+#[cfg(feature = "ai-gate")]
+pub mod ai_gate;
 
+pub mod business_days;
+pub mod calendar;
+pub mod cgroup;
+#[doc(hidden)]
+pub mod cli_failure;
+pub mod column_concat;
+pub mod column_split;
+pub mod comparison;
+pub mod conditional;
+pub mod config;
+pub mod config_file;
+mod contact;
+mod country;
+pub mod csv;
+pub mod csv_output;
+pub mod currency;
+pub mod date_arithmetic;
+pub mod date_text;
+mod datetime;
+pub mod diagnostics;
+pub mod dtypes;
+pub mod edifact_native;
+pub mod exchange;
+pub mod execution;
+pub mod file_digest;
+pub mod filesystem;
+mod gtin;
+mod iban;
+pub mod issue_masks;
+pub mod json_record;
+pub mod json_structure;
+pub mod mapping;
+pub mod math;
+pub mod minor_units;
+pub mod money;
+pub mod native_plugins;
+pub mod ndjson;
+pub mod nulls;
+pub mod numeric_range;
+pub mod numeric_text;
+pub mod parquet;
+#[cfg(unix)]
+pub mod path_policy;
+pub mod planning;
+pub mod plugin_contract;
+pub mod projection;
+#[cfg(unix)]
+pub mod publication;
+pub mod reference;
+pub mod regional_decimal;
+pub mod registry;
+pub mod run_budget;
+pub mod scalar_text;
+mod sku;
+pub mod temporal;
+pub mod text;
+pub mod text_transform;
+mod ubl;
+mod units;
+#[cfg(unix)]
+pub mod workspace;
+
+#[cfg(feature = "python")]
 mod expression;
-mod parquet;
-mod text;
+#[cfg(feature = "python")]
+mod python;
 
-/// Return Persian New Year boundaries as Polars Date physical values.
-#[pyfunction]
-fn persian_year_starts(first_year: u16, last_year: u16) -> PyResult<Vec<i32>> {
-    if first_year == 0 || first_year > last_year || last_year > 9_377 {
-        return Err(PyValueError::new_err("invalid Persian year range"));
-    }
-    let epoch = Date::try_new_gregorian(1970, 1, 1)
-        .map_err(|error| PyRuntimeError::new_err(error.to_string()))?
-        .to_rata_die();
-    // Include the start of the following year to bound the final supported year.
-    (i32::from(first_year)..=i32::from(last_year) + 1)
-        .map(|year| {
-            let day = Date::try_new_persian(year, 1, 1)
-                .map_err(|error| PyRuntimeError::new_err(error.to_string()))?;
-            i32::try_from(day.to_rata_die() - epoch)
-                .map_err(|error| PyRuntimeError::new_err(error.to_string()))
-        })
-        .collect()
-}
-
-#[pymodule]
-fn rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(persian_year_starts, module)?)?;
-    module.add_class::<parquet::ParquetParts>()?;
-    module.add_class::<text::FlatTextReader>()
-}
+#[cfg(windows)]
+pub mod windows_acl;

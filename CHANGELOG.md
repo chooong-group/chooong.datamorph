@@ -2,6 +2,152 @@
 
 ## Unreleased
 
+### Added
+
+- Validate provider results offline in the standalone Rust AI contract
+  using host-supplied Draft 2020-12 JSON Schemas.
+- Configure mock and host-approved replay providers from versioned JSON
+  in the standalone Rust AI contract.
+- Resume completed provider batches using host-managed checkpoints and
+  suppress redispatch while the prior outcome is unknown.
+- Provide durable POSIX checkpoint storage for Rust hosts using the optional
+  AI Gate feature.
+- Bind an AI text step to a native Rust file plan through explicit host
+  approval, with the existing result and diagnostic publication.
+- Bind Boolean, Int64 and UInt64 AI output columns with explicit host types,
+  and pass approved scalar input columns without converting them to text.
+- Enable offline AI file steps in feature-enabled native CLI builds with
+  an explicit versioned host configuration.
+- Add an optional asynchronous HTTP transport for Rust provider adapters with
+  connection reuse, invocation deadlines and bounded response reads.
+- Publish AI review and quarantine diagnostics with results and errors in
+  POSIX file plans. Rust and Python recovery verify all four artifacts.
+- Run provider batches through the standalone Rust AI Gate to validate result
+  schemas, writable fields and business rules before returning field updates.
+- Enforce batch deadlines while waiting for provider I/O and let Rust hosts
+  cancel an in-flight batch without exposing partial updates.
+- Stream AI Gate batches with bounded concurrency, upstream backpressure
+  and a choice of input or completion order.
+- Form AI Gate batches from streaming records and flush by record count,
+  maximum wait or end of input.
+- Document and verify graceful shutdown of the standalone Rust AI Gate.
+  Input admission stops while accepted batches and buffered records drain.
+- Offer opt-in provider retries for pre-execution rate-limit rejections,
+  with exponential backoff, jitter and a shared batch deadline.
+- Offer a per-provider circuit breaker with a failure threshold, cooldown
+  and a single recovery probe.
+- Limit invocation starts in a rolling window per AI provider registration,
+  including individual retry attempts.
+- Reserve shared token and cost allowances before invoking budgeted Rust AI
+  providers and refund unused capacity from validated usage.
+- Reuse successful AI provider results within a bounded, expiring in-memory
+  cache while preserving current record correlation and gate validation.
+- Share concurrent equivalent AI requests with independent waiter cancellation
+  and a limit on distinct active requests.
+- Restrict disclosed AI inputs to explicitly approved top-level fields before
+  caching, recording or dispatch.
+- Split streamed AI batches at the request byte limit and report oversized
+  records without interrupting subsequent records.
+- Route or skip AI records through host-selected gates with shared concurrency
+  and record-level results.
+- Write redacted AI diagnostics to host-selected error, review and quarantine
+  NDJSON sinks.
+- Decode streamed AI provider responses under the configured byte limit and
+  stop reading as soon as a chunk would exceed it.
+- Expose the Rust AI Gate to Core hosts through the optional `ai-gate` feature.
+
+- Run version 1 file pipelines without Python using `datamorph-native`.
+  The native runner supports external Parquet files, typed text sources,
+  checkpointed processing, diagnostic sinks and POSIX generation recovery.
+- Check the native output schema with `datamorph-native validate` and inspect
+  the plan with `datamorph-native explain` before running a pipeline.
+- List active native plugin IDs with `datamorph-native plugins list` and read
+  validated plugin manifests from the Rust registry.
+- Export configuration and parameter schemas, inspect native plugins, and clean
+  up expired POSIX workspaces from the native CLI. File runs report published
+  paths and return structured JSON errors with command exit codes.
+- Use `--allow-plugin` and `--trust-distribution` with `datamorph-native` to
+  run or inspect explicitly approved Python plugins through the installed
+  Python CLI. Set `DATAMORPH_PYTHON` to its interpreter.
+- Select the shared Rust file executor from Python with
+  `Pipeline.compile_native()` for bundled plugins. The plan reports its schema
+  and supports repeated runs while the source is unchanged.
+- Run approved Python batch plugins in the shared Rust file plan through
+  `Pipeline.compile_native()` and `datamorph-native`. The bridge checks row
+  order, output types and masks before Rust processes diagnostics or
+  publishes results.
+- Run registered Python expression plugins in the Rust file plan, including
+  their issue masks and configured raw-value diagnostics.
+- Preserve cross-batch Python expressions and explicitly registered
+  replacements of bundled plugin IDs in the Rust file plan. Row-local
+  expressions can opt into bounded batch execution.
+- Preserve text error details in Python runs backed by Rust, including
+  record positions, invalid column types and CSV null-marker collisions.
+- Report native text record limits, invalid JSON values, timestamp ranges
+  and plugin parameter failures through the corresponding Python errors.
+- Bind and execute all bundled plugin IDs from Rust on Arrow batches, including
+  optional EDIFACT transformations and keyed pseudonymization. Native UBL
+  validation uses the bundled OASIS schemas and the host's libxml2 library.
+
+### Changed
+
+- Use one Rust file engine for all supported Python and standalone CLI
+  pipelines. Existing version 1 configurations, public Python entry points
+  and approved Python plugins keep their configuration and admission rules.
+- Compile CSV and NDJSON conversions without steps directly for Rust in
+  abort mode, without constructing a Polars plan.
+- Use the Rust executor from `Pipeline.compile()` for file pipelines with
+  bundled or supported registered plugins, including text inputs in abort
+  mode. The public `ExecutionPlan` type and compilation checks remain
+  available.
+- Avoid intermediate Parquet checkpoints between row-preserving native steps
+  without issue rules in Parquet reject pipelines that have no scratch limit.
+- Stream Rust-only abort pipelines that preserve rows without intermediate
+  Parquet files when no scratch limit is configured.
+- Serialize CSV and NDJSON results in Rust with the existing file formats and
+  record limits. Decode more flat text records directly into Arrow batches,
+  including fixed-point and nanosecond values.
+- Decode nested NDJSON records and JSON cells in CSV directly into typed
+  Arrow batches in Rust, preserving large integers, fixed-point values and
+  the existing diagnostic behavior.
+- Encode typed CSV and NDJSON output batches, and read and write Parquet
+  checkpoints and their ordered diagnostic events in Rust.
+- Apply POSIX output permissions and Windows staging and replacement ACLs in Rust.
+- Apply raw diagnostic value policies in the Rust text reader.
+
+### Fixed
+
+- Reuse a registered Python expression and its issue rules in the Rust
+  executor when both planners see the same input schema.
+- Enforce Parquet source row counts during execution, with an early upper-bound
+  check when compiling stateful steps.
+- Bind registered Python plugin parameters once per compilation when
+  `Pipeline.compile()` delegates execution to Rust.
+- Check a configured source digest once per Rust-backed run before staging
+  output. Compilation does not read the entire source to check the digest.
+- Preserve conventional Windows paths in Python file errors and use the
+  approved Python UBL adapter when the system libxml2 is unavailable.
+- Preserve the operating-system error as the cause of a partial publication
+  or a post-commit durability failure in the Rust-backed Python plan.
+- Report invalid currency snapshots, exchange rates and minor-unit settings
+  as well as invalid date formats and calendar settings with their configuration
+  context in the Rust-backed Python plan.
+- Identify invalid column selections, patterns and snapshot parameters when
+  binding bundled plugins through the Rust-backed Python plan.
+- Keep Python batch opt-in checks for bundled plugins in the Rust-backed
+  Python plan. Report source changes, incompatible input columns and path
+  aliases through the existing Python errors.
+- List the Rust plan's checkpoint reads and writes in `explain()`.
+- Identify the invalid replacement or numeric range bound when compiling
+  `core.fill_null` and `core.validate.range` through the Rust-backed Python plan.
+- Report CSV encoding failures in headers and rows as `UnicodeEncodeError`
+  in both Python execution routes, with the original character span and
+  redacted input. Consumers that caught the previous row-level `TypeError`
+  should catch `UnicodeEncodeError`.
+- Clean up the staged generation when a competing publication wins.
+- Prevent a late Parquet partition writer from recreating the staging directory
+  after a pipeline aborts.
+
 ## 0.1.0
 
 ### Added

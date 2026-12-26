@@ -7,7 +7,7 @@ from secrets import token_bytes
 import polars as pl
 import pytest
 
-from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig
+from chooong.datamorph import Pipeline, PipelineAbort, PipelineConfig, ResourceLimitError
 from chooong.datamorph.plugins import PluginRegistry, StepValidationError
 
 IBAN_FORMATS: dict[str, object] = {
@@ -137,12 +137,30 @@ def test_units(tmp_path: Path, source: str, target: str, number: float, expected
     assert values == [pytest.approx(expected), None]
 
 
-def test_units_reject_cross_dimension_parameters_at_compile(tmp_path: Path) -> None:
+def test_native_units_preserves_non_finite_diagnostics(tmp_path: Path) -> None:
+    pl.DataFrame({"value": [1.0, float("inf"), float("-inf"), float("nan")]}).write_parquet(
+        tmp_path / "source.parquet"
+    )
+    step = make_step("units.convert", {"from_unit": "km", "to_unit": "m"})
+    pipeline = Pipeline(make_config(tmp_path, [step]))
+    expected = pipeline.compile().run()
+    assert expected.error_file is not None
+    expected_issues = pl.read_parquet(expected.error_file)
+    native = pipeline.compile_native().run()
+    assert native.error_file is not None
+    assert native.error_counts_by_code == {"UNIT_NON_FINITE": 3}
+    assert pl.read_parquet(native.error_file).equals(expected_issues)
+    assert pl.read_parquet(native.output_file)["value"].to_list() == [1000.0]
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_units_reject_cross_dimension_parameters_at_compile(tmp_path: Path, native: bool) -> None:
     pl.DataFrame({"value": [1.0]}).write_parquet(tmp_path / "source.parquet")
+    pipeline = Pipeline(
+        make_config(tmp_path, [make_step("units.convert", {"from_unit": "m", "to_unit": "kg"})])
+    )
     with pytest.raises(StepValidationError, match="same dimension"):
-        Pipeline(
-            make_config(tmp_path, [make_step("units.convert", {"from_unit": "m", "to_unit": "kg"})])
-        ).compile()
+        pipeline.compile_native() if native else pipeline.compile()
 
 
 def test_country_names_codes_and_aliases(tmp_path: Path) -> None:
@@ -257,6 +275,14 @@ def test_deduplicate_empty_and_invalid_columns(tmp_path: Path) -> None:
         Pipeline(make_config(tmp_path, [remove("first")])).compile()
 
 
+def test_native_deduplicate_checks_parquet_row_budget_at_compile(tmp_path: Path) -> None:
+    pl.DataFrame({"key": list(range(101))}).write_parquet(tmp_path / "source.parquet")
+    pipeline = Pipeline(make_config(tmp_path, [remove("first")]))
+    with pytest.raises(ResourceLimitError, match="budget of 100"):
+        pipeline.compile_native()
+    assert not (tmp_path / "result.parquet").exists()
+
+
 def test_privacy_transformations(tmp_path: Path) -> None:
     pl.DataFrame({"value": ["A\n📞Z", "AB", None, "A\n📞Z", ""]}).write_parquet(
         tmp_path / "source.parquet"
@@ -275,18 +301,20 @@ def test_privacy_transformations(tmp_path: Path) -> None:
         key, b"chooong.datamorph/privacy.pseudonymize/v1\0orders\0" + "A\n📞Z".encode(), "sha256"
     ).hexdigest()
     results = []
-    for size in (1, 64):
+    for size, native in ((1, False), (64, False), (1, True)):
         config = make_config(
             tmp_path, [mask, anonymize, other, pseudonym], batch=True, batch_size=size
         )
-        result = pl.read_parquet(Pipeline(config, registry).compile().run().output_file)
+        pipeline = Pipeline(config, registry)
+        plan = pipeline.compile_native() if native else pipeline.compile()
+        result = pl.read_parquet(plan.run().output_file)
         assert result["masked"].to_list() == ["**📞Z", "**", None, "**📞Z", ""]
         assert result["suppressed"].to_list() == [None] * 5
         assert result["value"][0] == result["value"][3] == expected
         assert result["value"][0] != result["other"][0]
         assert result["value"][2] is None
         results.append(result)
-    assert results[0].equals(results[1])
+    assert all(results[0].equals(result) for result in results[1:])
 
 
 def test_iban_pipeline_checks_snapshot_and_redacts_values(

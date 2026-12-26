@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cache, lru_cache
-from importlib.resources import files
+from io import BytesIO
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final
 from zipfile import ZipFile
 
 from lxml import etree
 
+from chooong.datamorph.rust import _ubl_schema_archive
 from chooong.datamorph_specialized.xml_validation import xml_parser
 
 if TYPE_CHECKING:
@@ -21,7 +22,6 @@ _DOCUMENT_TYPE_COUNT: Final = 65
 CBC: Final = "{urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2}"
 _ORDER: Final = "{urn:oasis:names:specification:ubl:schema:xsd:Order-2}Order"
 _SCHEMA_BASE: Final = "https://schemas.datamorph.invalid/ubl-2.1/"
-_ARCHIVE = files("chooong.datamorph_specialized").joinpath("ubl_2_1.zip")
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +35,7 @@ class UblDocumentType:
 @cache
 def ubl_document_types() -> tuple[UblDocumentType, ...]:
     """List the supported UBL 2.1 document types by expanded root name."""
-    with _ARCHIVE.open("rb") as stream, ZipFile(stream) as archive:
+    with ZipFile(BytesIO(_ubl_schema_archive())) as archive:
         paths = sorted(
             name for name in archive.namelist() if PurePosixPath(name).match("xsd/maindoc/*.xsd")
         )
@@ -75,7 +75,7 @@ def _schema_paths() -> dict[str, str]:
 
 @lru_cache(maxsize=8)
 def _load_schema(path: str) -> etree.XMLSchema:
-    with _ARCHIVE.open("rb") as stream, ZipFile(stream) as archive:
+    with ZipFile(BytesIO(_ubl_schema_archive())) as archive:
         root = etree.fromstring(
             archive.read(path),
             parser=xml_parser(resolver=_SchemaResolver(archive)),

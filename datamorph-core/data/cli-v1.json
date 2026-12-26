@@ -1,0 +1,997 @@
+{
+  "pipeline": {
+    "$defs": {
+      "Action": {
+        "enum": [
+          "abort",
+          "reject_row"
+        ],
+        "title": "Action",
+        "type": "string"
+      },
+      "CsvEncoding": {
+        "enum": [
+          "utf-8",
+          "windows-1252",
+          "iso-8859-1"
+        ],
+        "title": "CsvEncoding",
+        "type": "string"
+      },
+      "CsvNested": {
+        "enum": [
+          "reject",
+          "json"
+        ],
+        "title": "CsvNested",
+        "type": "string"
+      },
+      "CsvSink": {
+        "additionalProperties": false,
+        "properties": {
+          "bom": {
+            "default": false,
+            "title": "Bom",
+            "type": "boolean"
+          },
+          "delimiter": {
+            "default": ",",
+            "maxLength": 1,
+            "minLength": 1,
+            "pattern": "^[\\x20-\\x7e\\t]$",
+            "title": "Delimiter",
+            "type": "string"
+          },
+          "encoding": {
+            "$ref": "#/$defs/CsvEncoding",
+            "default": "utf-8"
+          },
+          "format": {
+            "const": "csv",
+            "title": "Format",
+            "type": "string"
+          },
+          "nested": {
+            "$ref": "#/$defs/CsvNested",
+            "default": "reject"
+          },
+          "null_marker": {
+            "default": "\\N",
+            "minLength": 1,
+            "title": "Null Marker",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "spreadsheet_safe": {
+            "default": false,
+            "title": "Spreadsheet Safe",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "format",
+          "path"
+        ],
+        "title": "CsvSink",
+        "type": "object"
+      },
+      "CsvSource": {
+        "additionalProperties": false,
+        "properties": {
+          "delimiter": {
+            "default": ",",
+            "maxLength": 1,
+            "minLength": 1,
+            "pattern": "^[\\x20-\\x7e\\t]$",
+            "title": "Delimiter",
+            "type": "string"
+          },
+          "encoding": {
+            "$ref": "#/$defs/CsvEncoding",
+            "default": "utf-8"
+          },
+          "format": {
+            "const": "csv",
+            "title": "Format",
+            "type": "string"
+          },
+          "max_rows": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Rows"
+          },
+          "min_rows": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Min Rows",
+            "type": "integer"
+          },
+          "nested": {
+            "$ref": "#/$defs/CsvNested",
+            "default": "reject"
+          },
+          "null_marker": {
+            "default": "\\N",
+            "minLength": 1,
+            "title": "Null Marker",
+            "type": "string"
+          },
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "schema": {
+            "items": {
+              "$ref": "#/$defs/TextColumn"
+            },
+            "minItems": 1,
+            "title": "Schema",
+            "type": "array"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sha256"
+          }
+        },
+        "required": [
+          "path",
+          "schema",
+          "format"
+        ],
+        "title": "CsvSource",
+        "type": "object"
+      },
+      "DiagnosticAction": {
+        "description": "Representation of a rejected field in the diagnostic output.",
+        "enum": [
+          "exclude",
+          "mask",
+          "pseudonymize"
+        ],
+        "title": "DiagnosticAction",
+        "type": "string"
+      },
+      "DiagnosticRule": {
+        "additionalProperties": false,
+        "description": "Select a diagnostic value policy by the field named by the issue.",
+        "properties": {
+          "action": {
+            "$ref": "#/$defs/DiagnosticAction"
+          },
+          "domain": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Domain"
+          },
+          "field": {
+            "minLength": 1,
+            "pattern": "^[^\\x00]+$",
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "action"
+        ],
+        "title": "DiagnosticRule",
+        "type": "object"
+      },
+      "ErrorFormat": {
+        "enum": [
+          "ndjson",
+          "parquet"
+        ],
+        "title": "ErrorFormat",
+        "type": "string"
+      },
+      "ErrorHandling": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/$defs/Action",
+            "default": "abort"
+          },
+          "include_raw_value": {
+            "default": false,
+            "title": "Include Raw Value",
+            "type": "boolean"
+          },
+          "raw_value_rules": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/DiagnosticRule"
+            },
+            "title": "Raw Value Rules",
+            "type": "array"
+          },
+          "sink": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ErrorSink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "ErrorHandling",
+        "type": "object"
+      },
+      "ErrorSink": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "$ref": "#/$defs/ErrorFormat"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "path"
+        ],
+        "title": "ErrorSink",
+        "type": "object"
+      },
+      "Execution": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_python_batch": {
+            "default": false,
+            "title": "Allow Python Batch",
+            "type": "boolean"
+          },
+          "budgets": {
+            "$ref": "#/$defs/ResourceBudget"
+          },
+          "python_batch_size": {
+            "default": 16384,
+            "maximum": 65536,
+            "minimum": 1,
+            "title": "Python Batch Size",
+            "type": "integer"
+          },
+          "scratch_directory": {
+            "anyOf": [
+              {
+                "format": "path",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scratch Directory"
+          }
+        },
+        "title": "Execution",
+        "type": "object"
+      },
+      "JsonValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "items": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "array"
+          },
+          {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "MissingFields": {
+        "enum": [
+          "null",
+          "error"
+        ],
+        "title": "MissingFields",
+        "type": "string"
+      },
+      "NdjsonSink": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "const": "ndjson",
+            "title": "Format",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "path"
+        ],
+        "title": "NdjsonSink",
+        "type": "object"
+      },
+      "NdjsonSource": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "const": "ndjson",
+            "title": "Format",
+            "type": "string"
+          },
+          "max_rows": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Rows"
+          },
+          "min_rows": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Min Rows",
+            "type": "integer"
+          },
+          "missing_fields": {
+            "$ref": "#/$defs/MissingFields",
+            "default": "null"
+          },
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "schema": {
+            "items": {
+              "$ref": "#/$defs/TextColumn"
+            },
+            "minItems": 1,
+            "title": "Schema",
+            "type": "array"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sha256"
+          },
+          "unknown_fields": {
+            "$ref": "#/$defs/UnknownFields",
+            "default": "error"
+          }
+        },
+        "required": [
+          "path",
+          "schema",
+          "format"
+        ],
+        "title": "NdjsonSource",
+        "type": "object"
+      },
+      "ParquetSink": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "const": "parquet",
+            "title": "Format",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "wide_integers": {
+            "$ref": "#/$defs/WideIntegers",
+            "default": "reject"
+          }
+        },
+        "required": [
+          "format",
+          "path"
+        ],
+        "title": "ParquetSink",
+        "type": "object"
+      },
+      "ParquetSource": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "const": "parquet",
+            "title": "Format",
+            "type": "string"
+          },
+          "max_rows": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Rows"
+          },
+          "min_rows": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Min Rows",
+            "type": "integer"
+          },
+          "path": {
+            "format": "path",
+            "title": "Path",
+            "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sha256"
+          }
+        },
+        "required": [
+          "format",
+          "path"
+        ],
+        "title": "ParquetSource",
+        "type": "object"
+      },
+      "Positive": {
+        "exclusiveMinimum": 0,
+        "type": "integer"
+      },
+      "PublicationConfig": {
+        "additionalProperties": false,
+        "description": "Commit a complete result generation through one manifest in the sink directory.",
+        "properties": {
+          "manifest": {
+            "format": "path",
+            "title": "Manifest",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "manifest"
+        ],
+        "title": "PublicationConfig",
+        "type": "object"
+      },
+      "ResourceBudget": {
+        "additionalProperties": false,
+        "description": "Limits checked on the actual pipeline, including its private staging files.",
+        "properties": {
+          "cpu_millicores": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_batch_bytes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_batch_rows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_config_bytes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_errors": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Errors"
+          },
+          "max_json_depth": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_json_nodes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_output_bytes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_parameter_items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_record_bytes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_scratch_bytes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_steps": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "max_tasks": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "memory_bytes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "wall_seconds": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Positive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "ResourceBudget",
+        "type": "object"
+      },
+      "Step": {
+        "additionalProperties": false,
+        "description": "JSON-compatible step configuration, before plugin-specific validation.",
+        "properties": {
+          "id": {
+            "pattern": "\\S",
+            "title": "Id",
+            "type": "string"
+          },
+          "inputs": {
+            "patternProperties": {
+              "\\S": {
+                "pattern": "\\S",
+                "type": "string"
+              }
+            },
+            "title": "Inputs",
+            "type": "object"
+          },
+          "output": {
+            "anyOf": [
+              {
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Output"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/$defs/JsonValue"
+            },
+            "title": "Params",
+            "type": "object"
+          },
+          "plugin": {
+            "pattern": "\\S",
+            "title": "Plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "plugin"
+        ],
+        "title": "Step",
+        "type": "object"
+      },
+      "TextColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "dtype": {
+            "minLength": 1,
+            "title": "Dtype",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "dtype"
+        ],
+        "title": "TextColumn",
+        "type": "object"
+      },
+      "UnknownFields": {
+        "enum": [
+          "error",
+          "ignore"
+        ],
+        "title": "UnknownFields",
+        "type": "string"
+      },
+      "WideIntegers": {
+        "enum": [
+          "reject",
+          "string"
+        ],
+        "title": "WideIntegers",
+        "type": "string"
+      }
+    },
+    "$id": "urn:chooong:datamorph:pipeline:1",
+    "additionalProperties": false,
+    "description": "Version 1 of the JSON pipeline configuration.",
+    "properties": {
+      "error_handling": {
+        "$ref": "#/$defs/ErrorHandling"
+      },
+      "execution": {
+        "$ref": "#/$defs/Execution"
+      },
+      "publication": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PublicationConfig"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "schema_version": {
+        "maximum": 1,
+        "minimum": 1,
+        "title": "Schema Version",
+        "type": "integer"
+      },
+      "sink": {
+        "discriminator": {
+          "mapping": {
+            "csv": "#/$defs/CsvSink",
+            "ndjson": "#/$defs/NdjsonSink",
+            "parquet": "#/$defs/ParquetSink"
+          },
+          "propertyName": "format"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ParquetSink"
+          },
+          {
+            "$ref": "#/$defs/CsvSink"
+          },
+          {
+            "$ref": "#/$defs/NdjsonSink"
+          }
+        ],
+        "title": "Sink"
+      },
+      "source": {
+        "discriminator": {
+          "mapping": {
+            "csv": "#/$defs/CsvSource",
+            "ndjson": "#/$defs/NdjsonSource",
+            "parquet": "#/$defs/ParquetSource"
+          },
+          "propertyName": "format"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ParquetSource"
+          },
+          {
+            "$ref": "#/$defs/CsvSource"
+          },
+          {
+            "$ref": "#/$defs/NdjsonSource"
+          }
+        ],
+        "title": "Source"
+      },
+      "steps": {
+        "items": {
+          "$ref": "#/$defs/Step"
+        },
+        "title": "Steps",
+        "type": "array"
+      }
+    },
+    "required": [
+      "schema_version",
+      "source",
+      "steps",
+      "sink"
+    ],
+    "title": "PipelineConfig",
+    "type": "object"
+  },
+  "parameters": {
+    "automotive.odometer.compare": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "automotive.odometer.convert": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "automotive.vin.normalize": {"$defs": {"Separator": {"enum": ["none", "space", "hyphen"], "title": "Separator", "type": "string"}}, "additionalProperties": false, "properties": {"separator": {"$ref": "#/$defs/Separator", "default": "none"}}, "title": "NormalizeParams", "type": "object"},
+    "automotive.vin.validate": {"$defs": {"VinProfile": {"enum": ["format", "us"], "title": "VinProfile", "type": "string"}}, "additionalProperties": false, "properties": {"profile": {"$ref": "#/$defs/VinProfile"}}, "required": ["profile"], "title": "ValidateParams", "type": "object"},
+    "banking.bic.validate": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "banking.iban.normalize": {"$defs": {"Spacing": {"enum": ["ascii", "common"], "title": "Spacing", "type": "string"}}, "additionalProperties": false, "properties": {"spaces": {"$ref": "#/$defs/Spacing", "default": "common"}}, "title": "NormalizeParams", "type": "object"},
+    "banking.iban.validate": {"$defs": {"CountryFormat": {"additionalProperties": false, "properties": {"bban": {"maxLength": 90, "pattern": "\\A(?:[1-9][0-9]?![anc])+\\z", "title": "Bban", "type": "string"}, "country": {"pattern": "\\A[A-Z]{2}\\z", "title": "Country", "type": "string"}}, "required": ["country", "bban"], "title": "CountryFormat", "type": "object"}}, "additionalProperties": false, "properties": {"formats": {"items": {"$ref": "#/$defs/CountryFormat"}, "maxItems": 676, "minItems": 1, "title": "Formats", "type": "array"}, "registry_version": {"maxLength": 128, "minLength": 1, "pattern": "\\S", "title": "Registry Version", "type": "string"}}, "required": ["registry_version", "formats"], "title": "ValidateParams", "type": "object"},
+    "commerce.gtin.normalize": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "commerce.gtin.validate": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "commerce.sku.lookup": {"$defs": {"CatalogEntry": {"additionalProperties": false, "properties": {"product": {"maxLength": 1024, "minLength": 1, "pattern": "\\A[^\\x00]+\\z", "title": "Product", "type": "string"}, "sku": {"maxLength": 1024, "minLength": 1, "pattern": "\\A[^\\x00]+\\z", "title": "Sku", "type": "string"}, "supplier": {"maxLength": 1024, "minLength": 1, "pattern": "\\A[^\\x00]+\\z", "title": "Supplier", "type": "string"}}, "required": ["supplier", "sku", "product"], "title": "CatalogEntry", "type": "object"}}, "additionalProperties": false, "properties": {"catalog_version": {"maxLength": 128, "minLength": 1, "pattern": "\\S", "title": "Catalog Version", "type": "string"}, "entries": {"items": {"$ref": "#/$defs/CatalogEntry"}, "maxItems": 10000, "minItems": 1, "title": "Entries", "type": "array"}}, "required": ["catalog_version", "entries"], "title": "LookupParams", "type": "object"},
+    "contact.email.normalize": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "contact.phone.normalize": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "core.cast": {"$defs": {"FloatRounding": {"enum": ["exact", "nearest"], "title": "FloatRounding", "type": "string"}}, "additionalProperties": false, "properties": {"dtype": {"minLength": 1, "title": "Dtype", "type": "string"}, "float_rounding": {"$ref": "#/$defs/FloatRounding", "default": "exact"}, "strict": {"default": true, "title": "Strict", "type": "boolean"}}, "required": ["dtype"], "title": "CastParams", "type": "object"},
+    "core.columns.rename": {"additionalProperties": false, "properties": {"mapping": {"minProperties": 1, "patternProperties": {"\\S": {"pattern": "\\S", "type": "string"}}, "title": "Mapping", "type": "object"}}, "required": ["mapping"], "title": "RenameParams", "type": "object"},
+    "core.columns.select": {"additionalProperties": false, "properties": {"columns": {"items": {"pattern": "\\S", "type": "string"}, "minItems": 1, "title": "Columns", "type": "array"}}, "required": ["columns"], "title": "ColumnsParams", "type": "object"},
+    "core.columns.split": {"additionalProperties": false, "properties": {"fields": {"items": {"pattern": "\\S", "type": "string"}, "maxItems": 256, "minItems": 2, "title": "Fields", "type": "array"}, "separator": {"minLength": 1, "title": "Separator", "type": "string"}}, "required": ["separator", "fields"], "title": "SplitParams", "type": "object"},
+    "core.conditional.when": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "core.currency.convert": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}, "CurrencyEntry": {"additionalProperties": false, "properties": {"code": {"$ref": "#/$defs/CurrencyCode"}, "exponent": {"anyOf": [{"maximum": 4, "minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Exponent"}}, "required": ["code", "exponent"], "title": "CurrencyEntry", "type": "object"}, "CurrencySnapshot": {"additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/CurrencyEntry"}, "maxItems": 17576, "minItems": 1, "title": "Entries", "type": "array"}, "source": {"pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "CurrencySnapshot", "type": "object"}, "IsoDate": {"format": "date", "type": "string"}, "Precision": {"maximum": 38, "minimum": 1, "type": "integer"}, "RateQuote": {"additionalProperties": false, "properties": {"rate": {"maxLength": 128, "pattern": "\\A[0-9]+(?:\\.[0-9]+)?\\z", "title": "Rate", "type": "string"}, "source_currency": {"$ref": "#/$defs/CurrencyCode"}, "target_currency": {"$ref": "#/$defs/CurrencyCode"}}, "required": ["source_currency", "target_currency", "rate"], "title": "RateQuote", "type": "object"}, "RateSnapshot": {"additionalProperties": false, "properties": {"as_of": {"$ref": "#/$defs/IsoDate"}, "entries": {"items": {"$ref": "#/$defs/RateQuote"}, "title": "Entries", "type": "array"}, "source": {"pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["source", "version", "as_of", "entries"], "title": "RateSnapshot", "type": "object"}, "Rounding": {"enum": ["half_to_even", "half_away_from_zero"], "title": "Rounding", "type": "string"}}, "additionalProperties": false, "properties": {"currencies": {"$ref": "#/$defs/CurrencySnapshot"}, "mode": {"$ref": "#/$defs/Rounding"}, "precision": {"$ref": "#/$defs/Precision"}, "rates": {"$ref": "#/$defs/RateSnapshot"}, "target_currency": {"$ref": "#/$defs/CurrencyCode"}}, "required": ["target_currency", "precision", "mode", "currencies", "rates"], "title": "ConvertParams", "type": "object"},
+    "core.currency.minor_units": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}, "CurrencyEntry": {"additionalProperties": false, "properties": {"code": {"$ref": "#/$defs/CurrencyCode"}, "exponent": {"anyOf": [{"maximum": 4, "minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Exponent"}}, "required": ["code", "exponent"], "title": "CurrencyEntry", "type": "object"}, "CurrencySnapshot": {"additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/CurrencyEntry"}, "maxItems": 17576, "minItems": 1, "title": "Entries", "type": "array"}, "source": {"pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "CurrencySnapshot", "type": "object"}, "Direction": {"enum": ["to_minor", "to_major"], "title": "Direction", "type": "string"}, "Precision": {"maximum": 38, "minimum": 1, "type": "integer"}}, "additionalProperties": false, "properties": {"currencies": {"$ref": "#/$defs/CurrencySnapshot"}, "currency": {"$ref": "#/$defs/CurrencyCode"}, "direction": {"$ref": "#/$defs/Direction"}, "precision": {"anyOf": [{"$ref": "#/$defs/Precision"}, {"type": "null"}], "default": null}}, "required": ["currency", "direction", "currencies"], "title": "MinorParams", "type": "object"},
+    "core.currency.normalize": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}}, "additionalProperties": false, "properties": {"aliases": {"additionalProperties": {"$ref": "#/$defs/CurrencyCode"}, "minProperties": 1, "title": "Aliases", "type": "object"}}, "required": ["aliases"], "title": "CurrencyParams", "type": "object"},
+    "core.date.add": {"additionalProperties": false, "properties": {"days": {"default": 0, "maximum": 3652059, "minimum": -3652059, "title": "Days", "type": "integer"}, "months": {"default": 0, "maximum": 120000, "minimum": -120000, "title": "Months", "type": "integer"}}, "title": "AddParams", "type": "object"},
+    "core.date.business_days": {"$defs": {"IsoDate": {"format": "date", "type": "string"}}, "additionalProperties": false, "properties": {"holidays": {"items": {"$ref": "#/$defs/IsoDate"}, "title": "Holidays", "type": "array"}, "weekend": {"items": {"maximum": 7, "minimum": 1, "type": "integer"}, "maxItems": 7, "title": "Weekend", "type": "array"}}, "title": "BusinessDaysParams", "type": "object"},
+    "core.date.convert_calendar": {"$defs": {"Calendar": {"enum": ["gregorian", "persian"], "title": "Calendar", "type": "string"}}, "additionalProperties": false, "properties": {"source_calendar": {"$ref": "#/$defs/Calendar"}, "target_calendar": {"$ref": "#/$defs/Calendar"}}, "required": ["source_calendar", "target_calendar"], "title": "CalendarParams", "type": "object"},
+    "core.date.diff": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "core.date.extract": {"$defs": {"DatePart": {"enum": ["year", "month", "day", "quarter", "iso_year", "iso_week", "weekday"], "title": "DatePart", "type": "string"}}, "additionalProperties": false, "properties": {"part": {"$ref": "#/$defs/DatePart"}}, "required": ["part"], "title": "ExtractParams", "type": "object"},
+    "core.date.fiscal_period": {"$defs": {"YearLabel": {"enum": ["start", "end"], "title": "YearLabel", "type": "string"}}, "additionalProperties": false, "properties": {"start_month": {"maximum": 12, "minimum": 1, "title": "Start Month", "type": "integer"}, "year_label": {"$ref": "#/$defs/YearLabel"}}, "required": ["start_month", "year_label"], "title": "FiscalPeriodParams", "type": "object"},
+    "core.date.format": {"additionalProperties": false, "properties": {"format": {"maxLength": 128, "minLength": 1, "title": "Format", "type": "string"}}, "required": ["format"], "title": "FormatParams", "type": "object"},
+    "core.date.parse": {"additionalProperties": false, "properties": {"format": {"maxLength": 128, "minLength": 1, "title": "Format", "type": "string"}}, "required": ["format"], "title": "FormatParams", "type": "object"},
+    "core.datetime.parse": {"additionalProperties": false, "properties": {"format": {"maxLength": 128, "minLength": 1, "title": "Format", "type": "string"}}, "required": ["format"], "title": "FormatParams", "type": "object"},
+    "core.fill_null": {"additionalProperties": false, "properties": {"value": {"anyOf": [{"type": "string"}, {"type": "boolean"}, {"type": "integer"}, {"type": "number"}], "title": "Value"}}, "required": ["value"], "title": "FillParams", "type": "object"},
+    "core.lookup": {"additionalProperties": false, "properties": {"mapping": {"additionalProperties": {"type": "string"}, "minProperties": 1, "title": "Mapping", "type": "object"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["mapping", "version"], "title": "LookupParams", "type": "object"},
+    "core.mapping.replace": {"additionalProperties": false, "properties": {"mapping": {"additionalProperties": {"type": "string"}, "minProperties": 1, "title": "Mapping", "type": "object"}}, "required": ["mapping"], "title": "MappingParams", "type": "object"},
+    "core.money.format": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}, "DecimalMark": {"enum": [".", ","], "title": "DecimalMark", "type": "string"}, "GroupingMark": {"enum": [".", ",", " ", "\u00a0", "\u202f", "'"], "title": "GroupingMark", "type": "string"}, "Placement": {"enum": ["prefix", "suffix"], "title": "Placement", "type": "string"}}, "additionalProperties": false, "properties": {"currency": {"$ref": "#/$defs/CurrencyCode"}, "decimal_separator": {"$ref": "#/$defs/DecimalMark"}, "grouping_separator": {"anyOf": [{"$ref": "#/$defs/GroupingMark"}, {"type": "null"}], "default": null}, "placement": {"$ref": "#/$defs/Placement"}, "separator": {"default": " ", "pattern": "\\A[ \\x{00A0}\\x{202F}]*\\z", "title": "Separator", "type": "string"}, "symbol": {"anyOf": [{"minLength": 1, "type": "string"}, {"type": "null"}], "default": null, "title": "Symbol"}}, "required": ["decimal_separator", "currency", "placement"], "title": "MoneyFormatParams", "type": "object"},
+    "core.money.parse": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}, "DecimalMark": {"enum": [".", ","], "title": "DecimalMark", "type": "string"}, "GroupingMark": {"enum": [".", ",", " ", "\u00a0", "\u202f", "'"], "title": "GroupingMark", "type": "string"}, "Placement": {"enum": ["prefix", "suffix"], "title": "Placement", "type": "string"}, "Scale": {"maximum": 38, "minimum": 0, "type": "integer"}}, "additionalProperties": false, "properties": {"currency": {"$ref": "#/$defs/CurrencyCode"}, "decimal_separator": {"$ref": "#/$defs/DecimalMark"}, "grouping_separator": {"anyOf": [{"$ref": "#/$defs/GroupingMark"}, {"type": "null"}], "default": null}, "placement": {"$ref": "#/$defs/Placement"}, "precision": {"maximum": 38, "minimum": 1, "title": "Precision", "type": "integer"}, "scale": {"$ref": "#/$defs/Scale"}, "separator": {"default": " ", "pattern": "\\A[ \\x{00A0}\\x{202F}]*\\z", "title": "Separator", "type": "string"}, "symbol": {"anyOf": [{"minLength": 1, "type": "string"}, {"type": "null"}], "default": null, "title": "Symbol"}}, "required": ["decimal_separator", "currency", "placement", "precision", "scale"], "title": "MoneyParseParams", "type": "object"},
+    "core.money.round": {"$defs": {"Rounding": {"enum": ["half_to_even", "half_away_from_zero"], "title": "Rounding", "type": "string"}, "Scale": {"maximum": 38, "minimum": 0, "type": "integer"}}, "additionalProperties": false, "properties": {"mode": {"$ref": "#/$defs/Rounding"}, "scale": {"$ref": "#/$defs/Scale"}}, "required": ["scale", "mode"], "title": "RoundParams", "type": "object"},
+    "core.null.normalize": {"additionalProperties": false, "properties": {"values": {"items": {"type": "string"}, "minItems": 1, "title": "Values", "type": "array"}}, "required": ["values"], "title": "NullParams", "type": "object"},
+    "core.number.parse_decimal": {"$defs": {"DecimalMark": {"enum": [".", ","], "title": "DecimalMark", "type": "string"}, "GroupingMark": {"enum": [".", ",", " ", "\u00a0", "\u202f", "'"], "title": "GroupingMark", "type": "string"}, "Scale": {"maximum": 38, "minimum": 0, "type": "integer"}}, "additionalProperties": false, "properties": {"decimal_separator": {"$ref": "#/$defs/DecimalMark"}, "grouping_separator": {"anyOf": [{"$ref": "#/$defs/GroupingMark"}, {"type": "null"}], "default": null}, "precision": {"maximum": 38, "minimum": 1, "title": "Precision", "type": "integer"}, "scale": {"$ref": "#/$defs/Scale"}}, "required": ["decimal_separator", "precision", "scale"], "title": "DecimalParams", "type": "object"},
+    "core.struct.field": {"additionalProperties": false, "properties": {"field": {"pattern": "\\S", "title": "Field", "type": "string"}}, "required": ["field"], "title": "FieldParams", "type": "object"},
+    "core.text.concat": {"additionalProperties": false, "properties": {"columns": {"items": {"pattern": "\\S", "type": "string"}, "minItems": 1, "title": "Columns", "type": "array"}, "separator": {"default": "", "title": "Separator", "type": "string"}}, "required": ["columns"], "title": "ConcatParams", "type": "object"},
+    "core.text.lower": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "core.text.normalize": {"$defs": {"UnicodeForm": {"enum": ["NFC", "NFD", "NFKC", "NFKD"], "title": "UnicodeForm", "type": "string"}}, "additionalProperties": false, "properties": {"form": {"$ref": "#/$defs/UnicodeForm", "default": "NFC"}}, "title": "NormalizeParams", "type": "object"},
+    "core.text.replace": {"additionalProperties": false, "properties": {"pattern": {"minLength": 1, "title": "Pattern", "type": "string"}, "regex": {"default": false, "title": "Regex", "type": "boolean"}, "replacement": {"title": "Replacement", "type": "string"}}, "required": ["pattern", "replacement"], "title": "ReplaceParams", "type": "object"},
+    "core.text.strip": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "core.text.upper": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "core.timezone.convert": {"additionalProperties": false, "properties": {"timezone": {"pattern": "\\A[A-Za-z][A-Za-z0-9_+/-]*\\z", "title": "Timezone", "type": "string"}}, "required": ["timezone"], "title": "ZoneParams", "type": "object"},
+    "core.timezone.localize": {"$defs": {"Ambiguous": {"enum": ["error", "null", "earliest", "latest"], "title": "Ambiguous", "type": "string"}, "Nonexistent": {"enum": ["error", "null"], "title": "Nonexistent", "type": "string"}}, "additionalProperties": false, "properties": {"ambiguous": {"$ref": "#/$defs/Ambiguous"}, "nonexistent": {"$ref": "#/$defs/Nonexistent"}, "timezone": {"pattern": "\\A[A-Za-z][A-Za-z0-9_+/-]*\\z", "title": "Timezone", "type": "string"}}, "required": ["timezone", "ambiguous", "nonexistent"], "title": "LocalizeParams", "type": "object"},
+    "core.validate.compare": {"$defs": {"Comparison": {"enum": ["eq", "ne", "lt", "le", "gt", "ge"], "title": "Comparison", "type": "string"}}, "additionalProperties": false, "properties": {"operator": {"$ref": "#/$defs/Comparison"}}, "required": ["operator"], "title": "CompareParams", "type": "object"},
+    "core.validate.range": {"additionalProperties": false, "properties": {"maximum": {"anyOf": [{"type": "integer"}, {"type": "number"}, {"type": "string"}, {"type": "null"}], "default": null, "title": "Maximum"}, "minimum": {"anyOf": [{"type": "integer"}, {"type": "number"}, {"type": "string"}, {"type": "null"}], "default": null, "title": "Minimum"}}, "title": "RangeParams", "type": "object"},
+    "core.validate.regex": {"additionalProperties": false, "properties": {"pattern": {"minLength": 1, "title": "Pattern", "type": "string"}}, "required": ["pattern"], "title": "PatternParams", "type": "object"},
+    "core.validate.required": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "country.normalize": {"$defs": {"Alias": {"additionalProperties": false, "properties": {"alpha2": {"pattern": "\\A[A-Z]{2}\\z", "title": "Alpha2", "type": "string"}, "name": {"maxLength": 128, "minLength": 1, "title": "Name", "type": "string"}}, "required": ["name", "alpha2"], "title": "Alias", "type": "object"}, "CodeFormat": {"enum": ["alpha2", "alpha3", "numeric"], "title": "CodeFormat", "type": "string"}}, "additionalProperties": false, "properties": {"aliases": {"items": {"$ref": "#/$defs/Alias"}, "maxItems": 1000, "title": "Aliases", "type": "array"}, "output_code": {"$ref": "#/$defs/CodeFormat", "default": "alpha2"}}, "title": "CountryParams", "type": "object"},
+    "dedup.mark": {"additionalProperties": false, "properties": {"columns": {"items": {"pattern": "\\S", "type": "string"}, "minItems": 1, "title": "Columns", "type": "array"}, "output": {"pattern": "\\S", "title": "Output", "type": "string"}}, "required": ["columns", "output"], "title": "MarkParams", "type": "object"},
+    "electronics.bom.lookup": {"$defs": {"Part": {"additionalProperties": false, "properties": {"manufacturer_id": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Manufacturer Id", "type": "string"}, "mpn": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Mpn", "type": "string"}, "package_code": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Package Code", "type": "string"}, "product_id": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Product Id", "type": "string"}}, "required": ["manufacturer_id", "mpn", "product_id", "package_code"], "title": "Part", "type": "object"}}, "additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/Part"}, "maxItems": 16384, "title": "Entries", "type": "array"}, "source": {"maxLength": 128, "pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "BomParams", "type": "object"},
+    "electronics.component_value.parse": {"$defs": {"Family": {"enum": ["resistance", "capacitance"], "title": "Family", "type": "string"}}, "additionalProperties": false, "properties": {"allow_embedded_marker": {"default": false, "title": "Allow Embedded Marker", "type": "boolean"}, "allow_implicit_unit": {"default": false, "title": "Allow Implicit Unit", "type": "boolean"}, "family": {"$ref": "#/$defs/Family"}}, "required": ["family"], "title": "ComponentParams", "type": "object"},
+    "electronics.declaration.validate_metadata": {"additionalProperties": false, "properties": {"source": {"maxLength": 128, "pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Version", "type": "string"}}, "required": ["source", "version"], "title": "Versioned", "type": "object"},
+    "electronics.mpn.normalize": {"$defs": {"Manufacturer": {"additionalProperties": false, "properties": {"manufacturer_id": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Manufacturer Id", "type": "string"}, "pattern": {"maxLength": 128, "minLength": 1, "title": "Pattern", "type": "string"}, "trim": {"default": false, "title": "Trim", "type": "boolean"}, "uppercase": {"default": false, "title": "Uppercase", "type": "boolean"}}, "required": ["manufacturer_id", "pattern"], "title": "Manufacturer", "type": "object"}}, "additionalProperties": false, "properties": {"profiles": {"items": {"$ref": "#/$defs/Manufacturer"}, "maxItems": 32, "minItems": 1, "title": "Profiles", "type": "array"}, "source": {"maxLength": 128, "pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Version", "type": "string"}}, "required": ["source", "version", "profiles"], "title": "MpnParams", "type": "object"},
+    "electronics.package.normalize": {"$defs": {"Alias": {"additionalProperties": false, "properties": {"label": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Label", "type": "string"}, "measurement_system": {"anyOf": [{"$ref": "#/$defs/System"}, {"type": "null"}], "default": null}, "package_code": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Package Code", "type": "string"}}, "required": ["label", "package_code"], "title": "Alias", "type": "object"}, "System": {"enum": ["metric", "imperial"], "title": "System", "type": "string"}}, "additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/Alias"}, "maxItems": 16384, "minItems": 1, "title": "Entries", "type": "array"}, "measurement_system": {"anyOf": [{"$ref": "#/$defs/System"}, {"type": "null"}], "default": null}, "source": {"maxLength": 128, "pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\A[\\x21-\\x7e](?:[\\x20-\\x7e]{0,126}[\\x21-\\x7e])?\\z", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "PackageParams", "type": "object"},
+    "finance.amount.validate_scale": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}, "CurrencyEntry": {"additionalProperties": false, "properties": {"code": {"$ref": "#/$defs/CurrencyCode"}, "exponent": {"anyOf": [{"maximum": 4, "minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Exponent"}}, "required": ["code", "exponent"], "title": "CurrencyEntry", "type": "object"}, "CurrencySnapshot": {"additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/CurrencyEntry"}, "maxItems": 17576, "minItems": 1, "title": "Entries", "type": "array"}, "source": {"pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "CurrencySnapshot", "type": "object"}}, "additionalProperties": false, "properties": {"currencies": {"$ref": "#/$defs/CurrencySnapshot"}}, "required": ["currencies"], "title": "CurrencyParams", "type": "object"},
+    "finance.currency.minor_units": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}, "CurrencyEntry": {"additionalProperties": false, "properties": {"code": {"$ref": "#/$defs/CurrencyCode"}, "exponent": {"anyOf": [{"maximum": 4, "minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Exponent"}}, "required": ["code", "exponent"], "title": "CurrencyEntry", "type": "object"}, "CurrencySnapshot": {"additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/CurrencyEntry"}, "maxItems": 17576, "minItems": 1, "title": "Entries", "type": "array"}, "source": {"pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "CurrencySnapshot", "type": "object"}}, "additionalProperties": false, "properties": {"currencies": {"$ref": "#/$defs/CurrencySnapshot"}}, "required": ["currencies"], "title": "CurrencyParams", "type": "object"},
+    "finance.fx.convert": {"$defs": {"CurrencyCode": {"pattern": "\\A[A-Z]{3}\\z", "type": "string"}, "CurrencyEntry": {"additionalProperties": false, "properties": {"code": {"$ref": "#/$defs/CurrencyCode"}, "exponent": {"anyOf": [{"maximum": 4, "minimum": 0, "type": "integer"}, {"type": "null"}], "title": "Exponent"}}, "required": ["code", "exponent"], "title": "CurrencyEntry", "type": "object"}, "CurrencySnapshot": {"additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/CurrencyEntry"}, "maxItems": 17576, "minItems": 1, "title": "Entries", "type": "array"}, "source": {"pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "CurrencySnapshot", "type": "object"}, "HistoricalRate": {"additionalProperties": false, "properties": {"rate": {"maxLength": 128, "pattern": "\\A[0-9]+(?:\\.[0-9]+)?\\z", "title": "Rate", "type": "string"}, "rate_date": {"$ref": "#/$defs/IsoDate"}, "source_currency": {"$ref": "#/$defs/CurrencyCode"}, "target_currency": {"$ref": "#/$defs/CurrencyCode"}}, "required": ["source_currency", "target_currency", "rate", "rate_date"], "title": "HistoricalRate", "type": "object"}, "IsoDate": {"format": "date", "type": "string"}, "RateSnapshot": {"additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/HistoricalRate"}, "maxItems": 16384, "title": "Entries", "type": "array"}, "rate_type": {"pattern": "\\S", "title": "Rate Type", "type": "string"}, "source": {"pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\S", "title": "Version", "type": "string"}}, "required": ["source", "version", "rate_type", "entries"], "title": "RateSnapshot", "type": "object"}, "Rounding": {"enum": ["half_to_even", "half_away_from_zero"], "title": "Rounding", "type": "string"}}, "additionalProperties": false, "properties": {"currencies": {"$ref": "#/$defs/CurrencySnapshot"}, "mode": {"$ref": "#/$defs/Rounding"}, "rates": {"$ref": "#/$defs/RateSnapshot"}, "target_currency": {"$ref": "#/$defs/CurrencyCode"}}, "required": ["target_currency", "mode", "currencies", "rates"], "title": "FxParams", "type": "object"},
+    "geo.coordinates.transform": {"$defs": {"Axes": {"enum": ["longitude_latitude", "latitude_longitude", "easting_northing", "northing_easting"], "title": "Axes", "type": "string"}, "CoordinateSystem": {"additionalProperties": false, "properties": {"axis_order": {"$ref": "#/$defs/Axes"}, "crs": {"$ref": "#/$defs/Crs"}, "unit": {"$ref": "#/$defs/Unit"}}, "required": ["crs", "axis_order", "unit"], "title": "CoordinateSystem", "type": "object"}, "Crs": {"enum": ["EPSG:4326", "EPSG:3857"], "title": "Crs", "type": "string"}, "Unit": {"enum": ["degree", "metre"], "title": "Unit", "type": "string"}}, "additionalProperties": false, "properties": {"source": {"$ref": "#/$defs/CoordinateSystem"}, "target": {"$ref": "#/$defs/CoordinateSystem"}}, "required": ["source", "target"], "title": "TransformParams", "type": "object"},
+    "geo.coordinates.validate": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "geo.distance.haversine": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "geo.geojson.point": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "industry.edifact.extract": {"$defs": {"Code": {"maxLength": 512, "minLength": 1, "type": "string"}, "FieldRef": {"additionalProperties": false, "properties": {"component": {"$ref": "#/$defs/Position", "default": 1}, "element": {"$ref": "#/$defs/Position", "default": 1}, "equals": {"anyOf": [{"$ref": "#/$defs/Code"}, {"type": "null"}], "default": null}, "qualifier": {"anyOf": [{"$ref": "#/$defs/Code"}, {"type": "null"}], "default": null}, "qualifier_component": {"$ref": "#/$defs/Position", "default": 1}, "segment": {"pattern": "^[A-Z]{3}$", "title": "Segment", "type": "string"}}, "required": ["segment"], "title": "FieldRef", "type": "object"}, "Position": {"maximum": 99, "minimum": 1, "type": "integer"}}, "additionalProperties": false, "properties": {"field": {"$ref": "#/$defs/FieldRef"}, "max_message_bytes": {"default": 65536, "maximum": 65536, "minimum": 1, "title": "Max Message Bytes", "type": "integer"}}, "required": ["field"], "title": "ExtractParams", "type": "object"},
+    "industry.edifact.orders.parse": {"$defs": {"Profile": {"enum": ["d96a_basic"], "title": "Profile", "type": "string"}}, "additionalProperties": false, "properties": {"max_lines": {"default": 500, "maximum": 500, "minimum": 1, "title": "Max Lines", "type": "integer"}, "max_message_bytes": {"default": 65536, "maximum": 65536, "minimum": 1, "title": "Max Message Bytes", "type": "integer"}, "profile": {"$ref": "#/$defs/Profile"}}, "required": ["profile"], "title": "OrdersParams", "type": "object"},
+    "industry.edifact.transform": {"$defs": {"Code": {"maxLength": 512, "minLength": 1, "type": "string"}, "FieldRef": {"additionalProperties": false, "properties": {"component": {"$ref": "#/$defs/Position", "default": 1}, "element": {"$ref": "#/$defs/Position", "default": 1}, "equals": {"anyOf": [{"$ref": "#/$defs/Code"}, {"type": "null"}], "default": null}, "qualifier": {"anyOf": [{"$ref": "#/$defs/Code"}, {"type": "null"}], "default": null}, "qualifier_component": {"$ref": "#/$defs/Position", "default": 1}, "segment": {"pattern": "^[A-Z]{3}$", "title": "Segment", "type": "string"}}, "required": ["segment"], "title": "FieldRef", "type": "object"}, "Position": {"maximum": 99, "minimum": 1, "type": "integer"}, "Replacement": {"additionalProperties": false, "properties": {"field": {"$ref": "#/$defs/FieldRef"}, "value": {"$ref": "#/$defs/Code"}}, "required": ["field", "value"], "title": "Replacement", "type": "object"}}, "additionalProperties": false, "properties": {"max_message_bytes": {"default": 65536, "maximum": 65536, "minimum": 1, "title": "Max Message Bytes", "type": "integer"}, "replacements": {"items": {"$ref": "#/$defs/Replacement"}, "maxItems": 32, "minItems": 1, "title": "Replacements", "type": "array"}}, "required": ["replacements"], "title": "TransformParams", "type": "object"},
+    "industry.xml.extract": {"$defs": {"OrderProfile": {"enum": ["ubl_order_2_1"], "title": "OrderProfile", "type": "string"}}, "additionalProperties": false, "properties": {"max_depth": {"default": 32, "maximum": 32, "minimum": 1, "title": "Max Depth", "type": "integer"}, "max_document_bytes": {"default": 65536, "maximum": 65536, "minimum": 1, "title": "Max Document Bytes", "type": "integer"}, "max_elements": {"default": 4096, "maximum": 4096, "minimum": 1, "title": "Max Elements", "type": "integer"}, "max_lines": {"default": 500, "maximum": 500, "minimum": 1, "title": "Max Lines", "type": "integer"}, "profile": {"$ref": "#/$defs/OrderProfile"}}, "required": ["profile"], "title": "OrderParams", "type": "object"},
+    "industry.xml.validate": {"$defs": {"ValidationProfile": {"enum": ["ubl_order_2_1", "ubl_2_1"], "title": "ValidationProfile", "type": "string"}}, "additionalProperties": false, "properties": {"max_depth": {"default": 32, "maximum": 32, "minimum": 1, "title": "Max Depth", "type": "integer"}, "max_document_bytes": {"default": 65536, "maximum": 65536, "minimum": 1, "title": "Max Document Bytes", "type": "integer"}, "max_elements": {"default": 4096, "maximum": 4096, "minimum": 1, "title": "Max Elements", "type": "integer"}, "max_lines": {"default": 500, "maximum": 500, "minimum": 1, "title": "Max Lines", "type": "integer"}, "profile": {"$ref": "#/$defs/ValidationProfile"}}, "required": ["profile"], "title": "ValidationParams", "type": "object"},
+    "insurance.claim.dates.validate": {"additionalProperties": false, "properties": {"end_inclusive": {"title": "End Inclusive", "type": "boolean"}}, "required": ["end_inclusive"], "title": "EndConvention", "type": "object"},
+    "insurance.policy.id.normalize": {"$defs": {"IdProfile": {"additionalProperties": false, "properties": {"insurer_id": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "title": "Insurer Id", "type": "string"}, "pattern": {"anyOf": [{"maxLength": 128, "minLength": 1, "type": "string"}, {"type": "null"}], "default": null, "title": "Pattern"}, "prefix": {"anyOf": [{"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "type": "string"}, {"type": "null"}], "default": null, "title": "Prefix"}, "reference_ids": {"items": {"maxLength": 256, "minLength": 1, "type": "string"}, "maxItems": 16384, "title": "Reference Ids", "type": "array"}, "remove_hyphens": {"default": false, "title": "Remove Hyphens", "type": "boolean"}, "trim": {"default": false, "title": "Trim", "type": "boolean"}, "uppercase": {"default": false, "title": "Uppercase", "type": "boolean"}, "version": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "title": "Version", "type": "string"}}, "required": ["insurer_id", "version"], "title": "IdProfile", "type": "object"}}, "additionalProperties": false, "properties": {"profile": {"$ref": "#/$defs/IdProfile"}}, "required": ["profile"], "title": "IdParams", "type": "object"},
+    "insurance.policy.lookup": {"$defs": {"IsoDate": {"format": "date", "type": "string"}, "Revision": {"additionalProperties": false, "properties": {"insurer_id": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "title": "Insurer Id", "type": "string"}, "policy_id": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "title": "Policy Id", "type": "string"}, "policy_key": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "title": "Policy Key", "type": "string"}, "revision": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "title": "Revision", "type": "string"}, "valid_from": {"$ref": "#/$defs/IsoDate"}, "valid_until": {"anyOf": [{"$ref": "#/$defs/IsoDate"}, {"type": "null"}], "default": null}}, "required": ["insurer_id", "policy_id", "policy_key", "revision", "valid_from"], "title": "Revision", "type": "object"}, "Snapshot": {"additionalProperties": false, "properties": {"entries": {"items": {"$ref": "#/$defs/Revision"}, "maxItems": 16384, "title": "Entries", "type": "array"}, "source": {"maxLength": 128, "pattern": "\\S", "title": "Source", "type": "string"}, "version": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\\z", "title": "Version", "type": "string"}}, "required": ["source", "version", "entries"], "title": "Snapshot", "type": "object"}}, "additionalProperties": false, "properties": {"end_inclusive": {"title": "End Inclusive", "type": "boolean"}, "snapshot": {"$ref": "#/$defs/Snapshot"}}, "required": ["end_inclusive", "snapshot"], "title": "LookupParams", "type": "object"},
+    "insurance.policy.period.validate": {"additionalProperties": false, "properties": {"allow_open_end": {"title": "Allow Open End", "type": "boolean"}, "end_inclusive": {"title": "End Inclusive", "type": "boolean"}}, "required": ["end_inclusive", "allow_open_end"], "title": "PeriodParams", "type": "object"},
+    "math.calculate": {"$defs": {"Operation": {"enum": ["add", "subtract", "multiply", "divide", "modulo", "power"], "title": "Operation", "type": "string"}}, "additionalProperties": false, "properties": {"operation": {"$ref": "#/$defs/Operation"}}, "required": ["operation"], "title": "CalculateParams", "type": "object"},
+    "privacy.anonymize": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "privacy.mask": {"additionalProperties": false, "properties": {"keep_last": {"default": 0, "maximum": 128, "minimum": 0, "title": "Keep Last", "type": "integer"}}, "title": "MaskParams", "type": "object"},
+    "privacy.pseudonymize": {"additionalProperties": false, "properties": {"scope": {"pattern": "\\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}\\z", "title": "Scope", "type": "string"}}, "required": ["scope"], "title": "PseudonymizeParams", "type": "object"},
+    "records.deduplicate": {"$defs": {"Keep": {"enum": ["first", "last"], "title": "Keep", "type": "string"}}, "additionalProperties": false, "properties": {"columns": {"items": {"pattern": "\\S", "type": "string"}, "minItems": 1, "title": "Columns", "type": "array"}, "keep": {"$ref": "#/$defs/Keep", "default": "first"}}, "required": ["columns"], "title": "RemoveParams", "type": "object"},
+    "reference.rust.increment": {"properties": {}, "title": "IncrementParams", "type": "object"},
+    "tax.vat.validate": {"additionalProperties": false, "properties": {}, "title": "NoParams", "type": "object"},
+    "tax.vat.vies.validate": {"$defs": {"Entry": {"additionalProperties": false, "properties": {"request_date": {"anyOf": [{"format": "date", "type": "string"}, {"type": "null"}], "default": null, "title": "Request Date"}, "status": {"$ref": "#/$defs/ViesStatus"}, "value": {"maxLength": 15, "minLength": 4, "title": "Value", "type": "string"}}, "required": ["value", "status"], "title": "Entry", "type": "object"}, "ViesEnvironment": {"enum": ["production", "test"], "title": "ViesEnvironment", "type": "string"}, "ViesSnapshot": {"additionalProperties": false, "properties": {"captured_on": {"anyOf": [{"format": "date", "type": "string"}, {"type": "null"}], "default": null, "title": "Captured On"}, "entries": {"items": {"$ref": "#/$defs/Entry"}, "maxItems": 16384, "title": "Entries", "type": "array"}, "environment": {"$ref": "#/$defs/ViesEnvironment"}, "source": {"anyOf": [{"$ref": "#/$defs/ViesSnapshotSource"}, {"type": "null"}], "default": null}, "version": {"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$", "title": "Version", "type": "string"}}, "required": ["version", "environment", "entries"], "title": "ViesSnapshot", "type": "object"}, "ViesSnapshotSource": {"enum": ["european_commission_vies", "synthetic"], "title": "ViesSnapshotSource", "type": "string"}, "ViesStatus": {"enum": ["valid", "invalid", "unavailable"], "title": "ViesStatus", "type": "string"}}, "additionalProperties": false, "properties": {"snapshot": {"$ref": "#/$defs/ViesSnapshot"}}, "required": ["snapshot"], "title": "ReplayParams", "type": "object"},
+    "units.convert": {"$defs": {"Unit": {"enum": ["mm", "cm", "m", "km", "in", "ft", "yd", "mi", "mg", "g", "kg", "t", "oz", "lb", "mL", "L", "m3", "gal_us", "degC", "degF", "K"], "title": "Unit", "type": "string"}}, "additionalProperties": false, "properties": {"from_unit": {"$ref": "#/$defs/Unit"}, "to_unit": {"$ref": "#/$defs/Unit"}}, "required": ["from_unit", "to_unit"], "title": "ConvertParams", "type": "object"}
+  }
+}

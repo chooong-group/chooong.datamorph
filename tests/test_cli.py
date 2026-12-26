@@ -4,15 +4,24 @@ import json
 import os
 import subprocess
 import sys
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import pytest
 
+from chooong.datamorph import Pipeline, PipelineConfig
+from chooong.datamorph.plugins import PluginRegistry
+
 
 def cli(path: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    binary = os.environ.get("DATAMORPH_TEST_CLI")
+    command = (
+        [str(Path(binary).resolve(strict=True))]
+        if binary
+        else [sys.executable, "-I", "-m", "chooong.datamorph"]
+    )
     return subprocess.run(
-        [sys.executable, "-I", "-m", "chooong.datamorph", *args],
+        [*command, *args],
         cwd=path,
         capture_output=True,
         text=True,
@@ -106,9 +115,27 @@ def test_schema_version_and_plugin_discovery_report_public_contracts(tmp_path: P
     assert (manifest["id"], manifest["input_roles"], manifest["backend"]) == (
         "core.cast",
         ["value"],
-        "polars",
+        "rust" if os.environ.get("DATAMORPH_TEST_CLI") else "polars",
     )
     assert "dtype" in manifest["parameters_schema"]["required"]
+
+
+def test_embedded_native_schema_matches_the_public_models() -> None:
+    from chooong.datamorph_specialized.edifact_directory import load_d96a
+
+    contract = Path(__file__).resolve().parents[1] / "datamorph-core/data/cli-v1.json"
+    snapshot = json.loads(contract.read_text(encoding="utf-8"))
+    archive = os.environ.get("DATAMORPH_EDIFACT_TEST_D96A")
+    registry = PluginRegistry.with_core(
+        pseudonymization_key=bytes(range(32)),
+        edifact_directory=load_d96a(Path(archive)) if archive else None,
+    )
+    assert snapshot["pipeline"] == PipelineConfig.model_json_schema()
+    for plugin_id in registry.plugin_ids:
+        if plugin_id == "reference.python_batch.increment":
+            continue
+        model = registry.manifest(plugin_id).params_model
+        assert snapshot["parameters"][plugin_id] == model.model_json_schema()
 
 
 def test_configuration_errors_do_not_echo_input_values(orders: Path) -> None:
@@ -139,6 +166,28 @@ def test_configuration_errors_do_not_echo_input_values(orders: Path) -> None:
     assert json.loads(missing.stderr)["error"]["code"] == "FILE_NOT_FOUND"
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX named pipes")
+def test_cli_rejects_configuration_fifo_without_waiting_for_a_writer(tmp_path: Path) -> None:
+    config = tmp_path / "pipeline.json"
+    os.mkfifo(config)
+    result = cli(tmp_path, "validate", config.name)
+    assert result.returncode == 2
+    error = json.loads(result.stderr)["error"]
+    assert error["code"] == "CONFIGURATION_ERROR"
+    assert error["message"] == "the configuration or command could not be used"
+
+
+def test_cli_rejects_an_oversized_key_before_loading_plugins(tmp_path: Path) -> None:
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 4097)
+    result = cli(
+        tmp_path, "plugins", "inspect", "core.cast", "--pseudonymization-key-file", key.name
+    )
+    assert result.returncode == 2
+    assert json.loads(result.stderr)["error"]["code"] == "RESOURCE_LIMIT"
+    assert "xxxxx" not in result.stderr
+
+
 @pytest.mark.parametrize(
     ("override", "code", "location", "plugin"),
     [
@@ -149,6 +198,7 @@ def test_configuration_errors_do_not_echo_input_values(orders: Path) -> None:
             ["params", "dtype"],
             "core.cast",
         ),
+        ({"params": {}}, "STEP_VALIDATION_ERROR", ["params", "dtype"], "core.cast"),
         (
             {"inputs": {"value": ["private-column"]}},
             "CONFIGURATION_ERROR",
@@ -178,6 +228,54 @@ def test_cli_filesystem_options_require_a_linux_policy_with_all_roots(orders: Pa
     assert incomplete.returncode == 2
     assert json.loads(incomplete.stderr)["error"]["code"] == "PATH_POLICY_ERROR"
     assert not (root / "output.ndjson").exists()
+
+
+def test_cli_source_errors_keep_the_same_context_in_run_and_validate(orders: Path) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    missing = orders.parent.resolve() / "missing.ndjson"
+    config["source"]["path"] = str(missing)
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    for command, status in (("run", 1), ("validate", 2)):
+        failed = cli(orders.parent, command, orders.name)
+        assert failed.returncode == status
+        assert failed.stdout == ""
+        error = json.loads(failed.stderr)["error"]
+        assert (error["code"], error["operation"], error["path"]) == (
+            "FILE_NOT_FOUND",
+            "read_source",
+            str(missing),
+        )
+
+
+def test_cli_validates_the_schema_before_output_directories_exist(orders: Path) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["sink"]["path"] = "missing/output.ndjson"
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    valid = cli(orders.parent, "validate", orders.name)
+    assert valid.returncode == 0, valid.stderr
+    assert json.loads(valid.stdout)["output_schema"] == {"amount": "Int64"}
+    failed = cli(orders.parent, "run", orders.name)
+    assert failed.returncode == 1
+    error = json.loads(failed.stderr)["error"]
+    assert (error["code"], error["operation"]) == ("FILE_NOT_FOUND", "run")
+    assert not (orders.parent / "missing").exists()
+
+
+def test_source_digest_is_checked_by_run_before_publishing(orders: Path) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["source"]["sha256"] = "0" * 64
+    config["sink"]["overwrite"] = True
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    output = orders.parent / "output.ndjson"
+    output.write_bytes(b'{"amount":42}\n')
+
+    validated = cli(orders.parent, "validate", orders.name)
+    assert validated.returncode == 0, validated.stderr
+    failed = cli(orders.parent, "run", orders.name)
+    assert failed.returncode == 1, failed.stderr
+    error = json.loads(failed.stderr)["error"]
+    assert (error["code"], error["operation"]) == ("SOURCE_ERROR", "read_source")
+    assert output.read_bytes() == b'{"amount":42}\n'
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux filesystem policy")
@@ -215,15 +313,45 @@ def test_cli_applies_host_roots_to_plan_and_run(orders: Path) -> None:
     assert (output / "result.ndjson").read_text(encoding="utf-8") == '{"amount":12}\n'
 
 
-def test_cli_runs_only_an_explicitly_approved_external_distribution(tmp_path: Path) -> None:
-    from importlib.metadata import PackageNotFoundError
+@pytest.mark.skipif(not os.environ.get("DATAMORPH_TEST_CLI"), reason="native interpreter option")
+def test_native_cli_requires_an_explicit_python_runtime(
+    orders: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tmp_path = orders.parent
+    monkeypatch.setenv("DATAMORPH_PYTHON", "untrusted-relative-python")
+    monkeypatch.setenv("PATH", str(tmp_path))
+    (tmp_path / "input.ndjson").write_text('{"amount":"12"}\n', encoding="utf-8")
+    run = cli(tmp_path, "run", orders.name)
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "output.ndjson").read_bytes() == b'{"amount":12}\n'
 
+    pin = ("--trust-distribution", "datamorph-batch-example==0.1.0")
+    native = cli(tmp_path, "plugins", "list", *pin)
+    assert native.returncode == 0, native.stderr
+    assert "reference.python_batch.increment" not in json.loads(native.stdout)["plugins"]
+    unavailable = cli(
+        tmp_path, "plugins", "list", "--allow-plugin", "reference.python_batch.increment", *pin
+    )
+    assert unavailable.returncode == 2
+    assert json.loads(unavailable.stderr)["error"]["code"] == "PYTHON_RUNTIME_UNAVAILABLE"
+    assert "untrusted-relative-python" not in unavailable.stderr
+
+
+@pytest.fixture
+def batch_version() -> str:
     try:
-        installed = version("datamorph-batch-example")
+        return version("datamorph-batch-example")
     except PackageNotFoundError:
         pytest.skip("install the external batch fixture wheel first")
+
+
+@pytest.fixture
+def batch_config(tmp_path: Path, batch_version: str) -> Path:
     source = tmp_path / "source.ndjson"
-    source.write_text('{"quantity":41}\n', encoding="utf-8")
+    source.write_text(
+        '{"quantity":40}\n{"quantity":9223372036854775807}\n{"quantity":null}\n',
+        encoding="utf-8",
+    )
     config = tmp_path / "pipeline.json"
     config.write_text(
         json.dumps(
@@ -241,23 +369,121 @@ def test_cli_runs_only_an_explicitly_approved_external_distribution(tmp_path: Pa
                         "inputs": {"value": "quantity"},
                         "output": "quantity",
                     },
+                    {
+                        "id": "native_increment",
+                        "plugin": "reference.rust.increment",
+                        "inputs": {"value": "quantity"},
+                        "output": "quantity",
+                    },
                 ],
                 "sink": {"format": "ndjson", "path": "result.ndjson"},
-                "execution": {"allow_python_batch": True},
+                "error_handling": {
+                    "action": "reject_row",
+                    "sink": {"format": "ndjson", "path": "rejects.ndjson"},
+                },
+                "execution": {"allow_python_batch": True, "python_batch_size": 1},
             }
         ),
         encoding="utf-8",
     )
-    args = ("run", config.name, "--allow-plugin", "reference.python_batch.increment")
+    return config
+
+
+@pytest.fixture
+def batch_cli_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.environ.get("DATAMORPH_TEST_CLI"):
+        monkeypatch.setenv("DATAMORPH_PYTHON", sys.executable)
+
+
+def test_cli_runs_only_an_explicitly_approved_external_distribution(
+    batch_config: Path, batch_version: str, batch_cli_runtime: None
+) -> None:
+    tmp_path = batch_config.parent
+    plugin = "reference.python_batch.increment"
+    pin = ("--trust-distribution", f"datamorph-batch-example=={batch_version}")
+    args = ("run", batch_config.name, "--allow-plugin", plugin)
+    pin_only = cli(tmp_path, "plugins", "list", *pin)
+    assert pin_only.returncode == 0, pin_only.stderr
+    assert plugin not in json.loads(pin_only.stdout)["plugins"]
+    no_approval = cli(tmp_path, "run", batch_config.name, *pin)
+    assert no_approval.returncode == 1
+    assert json.loads(no_approval.stderr)["error"]["code"] == "STEP_VALIDATION_ERROR"
     without_pin = cli(tmp_path, *args)
     assert without_pin.returncode == 1
     assert json.loads(without_pin.stderr)["error"]["code"] == "PLUGIN_REGISTRATION_ERROR"
     wrong_version = cli(tmp_path, *args, "--trust-distribution", "datamorph-batch-example==0")
     assert wrong_version.returncode == 1
     assert json.loads(wrong_version.stderr)["error"]["code"] == "PLUGIN_REGISTRATION_ERROR"
-    approved = cli(tmp_path, *args, "--trust-distribution", f"datamorph-batch-example=={installed}")
+    assert not (tmp_path / "result.ndjson").exists()
+
+    approval = (*args[2:], *pin)
+    listing = cli(tmp_path, "plugins", "list", *approval)
+    assert listing.returncode == 0, listing.stderr
+    assert plugin in json.loads(listing.stdout)["plugins"]
+    inspecting = cli(tmp_path, "plugins", "inspect", plugin, *approval)
+    assert inspecting.returncode == 0, inspecting.stderr
+    manifest = json.loads(inspecting.stdout)
+    assert manifest["backend"] == "python_batch"
+    assert manifest["distribution"] == {"name": "datamorph-batch-example", "version": batch_version}
+    valid = cli(tmp_path, "validate", batch_config.name, *approval)
+    assert valid.returncode == 0, valid.stderr
+    assert json.loads(valid.stdout) == {"valid": True, "output_schema": {"quantity": "Int64"}}
+    explained = cli(tmp_path, "explain", batch_config.name, *approval)
+    assert explained.returncode == 0, explained.stderr
+    plan = json.loads(explained.stdout)["plan"]
+    assert f"increment: {plugin} -> quantity" in plan
+    assert "Mode: native Rust" in plan
+    assert not (tmp_path / "result.ndjson").exists()
+
+
+def test_cli_and_python_publish_the_same_external_plugin_results(
+    batch_config: Path,
+    batch_version: str,
+    batch_cli_runtime: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tmp_path = batch_config.parent
+    plugin = "reference.python_batch.increment"
+    approved = cli(
+        tmp_path,
+        "run",
+        batch_config.name,
+        "--allow-plugin",
+        plugin,
+        "--trust-distribution",
+        f"datamorph-batch-example=={batch_version}",
+    )
     assert approved.returncode == 0, approved.stderr
-    assert json.loads((tmp_path / "result.ndjson").read_text(encoding="utf-8")) == {"quantity": 42}
+    report = json.loads(approved.stdout)
+    assert (report["input_rows"], report["output_rows"], report["rejected_rows"]) == (3, 2, 1)
+    assert report["error_counts_by_code"] == {"INT64_OVERFLOW": 1}
+    output = tmp_path / "result.ndjson"
+    rejects = tmp_path / "rejects.ndjson"
+    expected_output = output.read_bytes()
+    expected_rejects = rejects.read_bytes()
+    assert expected_output == b'{"quantity":42}\n{"quantity":null}\n'
+    rejected = json.loads(expected_rejects)
+    assert (rejected["record_index"], rejected["step_id"], rejected["code"]) == (
+        1,
+        "increment",
+        "INT64_OVERFLOW",
+    )
+    assert rejected["raw_value"] is None
+    output.unlink()
+    rejects.unlink()
+
+    monkeypatch.chdir(tmp_path)
+    registry = PluginRegistry.with_core(
+        allowed_external_ids={plugin},
+        trusted_distributions={"datamorph-batch-example": batch_version},
+    )
+    api_plan = Pipeline(PipelineConfig.from_json(batch_config.read_bytes()), registry).compile()
+    assert "Mode: native Rust" in api_plan.explain()
+    api_report = api_plan.run()
+    assert (api_report.input_rows, api_report.output_rows, api_report.rejected_rows) == (3, 2, 1)
+    assert api_report.error_counts_by_code == report["error_counts_by_code"]
+    assert output.read_bytes() == expected_output
+    assert rejects.read_bytes() == expected_rejects
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
@@ -277,6 +503,10 @@ def test_recover_checks_published_artifacts_and_cleanup_keeps_foreign_files(orde
     failed = cli(path, "recover", "latest.json")
     assert failed.returncode == 4
     assert json.loads(failed.stderr)["error"]["code"] == "PUBLICATION_INTEGRITY_ERROR"
+    missing = cli(path, "cleanup", str(path.resolve() / "missing"))
+    assert missing.returncode == 1
+    error = json.loads(missing.stderr)["error"]
+    assert (error["code"], error["message"]) == ("IO_ERROR", "local file operation failed")
     foreign = path / ".datamorph-run-foreign0"
     foreign.mkdir()
     cleared = cli(path, "cleanup", str(path), "--min-age-seconds", "0")

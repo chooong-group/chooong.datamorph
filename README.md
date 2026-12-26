@@ -1,6 +1,6 @@
 # chooong.datamorph
 
-DataMorph transforms local CSV, NDJSON and Parquet files in Python. A pipeline
+DataMorph transforms local CSV, NDJSON and Parquet files. A pipeline
 reads a source file, runs configured plugins and writes the result. It can
 reject individual rows and write separate diagnostics. Prepare or extract
 the source data before running DataMorph.
@@ -35,6 +35,39 @@ Plugins with the Python batch backend require
 | Insurance | [Policy revisions and claim dates](integrations/insurance/README.md) |
 | Tax, geo and industry | [VAT, coordinates, EDIFACT, UBL 2.1 and offline invoice profiles](integrations/tax-geo-industry/README.md) |
 
+## Run without Python
+
+Build the standalone runner with Rust 1.95 and run a version 1 configuration
+from the directory its relative paths refer to.
+
+```sh
+cargo build --manifest-path datamorph-core/Cargo.toml --release --locked --no-default-features --bin datamorph-native
+datamorph-core/target/release/datamorph-native validate pipeline.json
+datamorph-core/target/release/datamorph-native run pipeline.json
+```
+
+`validate` reports the output schema. `explain` shows the planned steps and
+file destinations. Both commands leave the result files untouched.
+`schema` exports the v1 JSON Schema. `plugins list` shows available native
+plugin IDs, and `plugins inspect ID` reports a plugin's manifest and parameters. Pass
+`--pseudonymization-key-file` or `--edifact-archive` to enable the matching
+plugins for a command.
+`run` loads native plugins and writes the row counts as JSON. It supports
+CSV, NDJSON and Parquet inputs and outputs, and NDJSON and Parquet diagnostics.
+On POSIX, use `datamorph-native recover MANIFEST` to verify a published
+generation and `datamorph-native cleanup DIRECTORY` to remove expired scratch workspaces. Linux also supports the file root options described in the
+[CLI guide](docs/cli.md#host-options). This runner is built from the checkout.
+The wheel provides the Python API and the `datamorph` CLI.
+In Python, `Pipeline(config).compile_native()` selects the same Rust file
+executor for bundled plugins and registered Python expressions and batch plugins.
+See the [Python API](docs/python-api.md#native-file-execution).
+For explicitly approved Python plugins, set `DATAMORPH_PYTHON` to an interpreter
+with the wheel and plugin installed. See the [CLI guide](docs/cli.md#native-cli)
+for the exact approval options.
+The native Parquet reader limits footers to 64 MiB and row groups to 256 MiB
+and 1,048,576 rows. For stateful duplicate processing, configure
+`source.max_rows` or a hard Linux memory budget.
+
 ## Python API and development
 
 Import `PipelineConfig` and `Pipeline` from `chooong.datamorph`.
@@ -46,12 +79,31 @@ an `ExecutionReport` with row counts and output paths. The
 To use generic EDIFACT pipeline steps offline, supply a local UNECE directory
 to the registry. See the [EDIFACT setup](integrations/tax-geo-industry/README.md#edifact-pipeline-steps).
 
-The core defines typed configuration and plugin contracts. The pipeline
-connects them to local file and process adapters.
+The Python API compiles file pipelines to an `ExecutionPlan`. The Python CLI
+and standalone CLI use the same Rust engine for file execution and publication.
+Registered Python plugins run through an adapter inside the Rust plan.
+Rust hosts can bind the bundled plugins through `native_plugins::NativePlugins`
+and apply them to Arrow batches without Python. Its `manifest(id)` method
+reports the active plugin's input roles, types and execution capabilities. EDIFACT extraction and
+transformation require the original D.96A archive at registration.
+Native UBL validation and extraction use the bundled schemas and require
+libxml2 from the host. On Windows, install the DLL in a trusted loader directory.
 [Plugin authoring](docs/plugins.md) covers registration, third-party approval
 and execution backends. [Contributing](CONTRIBUTING.md) covers the checkout,
 build tools and checks. [Benchmarks](docs/benchmarks.md) cover throughput and
 memory checks on installed wheels.
+
+Rust hosts can enable the optional Core feature `ai-gate` and import the
+[AI Gate runtime](crates/datamorph-ai-runtime/README.md) as `rust::ai_gate`.
+The feature exposes host-managed provider calls, text and scalar steps for
+Rust file plans, POSIX checkpoint storage and review and quarantine artifacts.
+The native CLI can bind offline AI steps from an explicit host file.
+See the [offline AI example](examples/README.md#run-offline-ai-steps).
+Standard builds leave it disabled.
+
+Rust provider adapters can enable the standalone runtime's optional
+[`provider-http` transport](crates/datamorph-ai-runtime/README.md#http-transport)
+to share an asynchronous connection pool for an approved endpoint.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) ·
 [Third-party notices](THIRD_PARTY_NOTICES.txt)

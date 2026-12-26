@@ -423,14 +423,18 @@ def test_fx_explicit_direction_and_bound_snapshot(tmp_path: Path, finance: Plugi
         (fx([], target="XXX"), "absent"),
     ],
 )
+@pytest.mark.parametrize("native", [False, True])
 def test_fx_rejects_bad_reference_data_at_compile(
-    tmp_path: Path, finance: PluginRegistry, step: Step, message: str
+    tmp_path: Path, finance: PluginRegistry, step: Step, message: str, native: bool
 ) -> None:
     pl.DataFrame(
         schema={"amount": pl.Decimal(38, 4), "code": pl.String, "date": pl.Date}
     ).write_parquet(tmp_path / "input.parquet")
-    with pytest.raises(StepValidationError, match=message):
-        Pipeline(make_config(tmp_path, [step]), finance).compile()
+    pipeline = Pipeline(make_config(tmp_path, [step]), finance)
+    with pytest.raises(StepValidationError, match=message) as error:
+        (pipeline.compile_native if native else pipeline.compile)()
+    assert error.value.context is not None
+    assert error.value.context.plugin_id == "finance.fx.convert"
 
 
 def test_empty_source_and_wrong_input_types(tmp_path: Path, finance: PluginRegistry) -> None:

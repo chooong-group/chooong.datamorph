@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Self
 
@@ -24,6 +24,7 @@ from chooong.datamorph.core.plugin_api import (
     step_label,
 )
 from chooong.datamorph.integrations.entry_points import PluginDistribution, approved_entries
+from chooong.datamorph.rust import PluginCatalog
 
 if TYPE_CHECKING:
     from chooong.datamorph_specialized.edifact_directory import EdifactDirectory
@@ -55,6 +56,7 @@ class PluginRegistry:
 
     registered_plugins: Mapping[str, Plugin]
     origins: Mapping[str, PluginDistribution]
+    _catalog: PluginCatalog = field(repr=False, compare=False)
 
     def __init__(
         self,
@@ -68,29 +70,33 @@ class PluginRegistry:
         allowed = frozenset(allowed_external_ids)
         if not all(has_text(name) for name in allowed):
             raise PluginRegistrationError("allowed_external_ids must contain non-empty IDs")
-        registered: dict[str, Plugin] = {}
+        catalog = PluginCatalog()
         for candidate in tuple(plugins):
             plugin = register(candidate)
             name = plugin.describe().name
-            if name in registered:
+            if not catalog.register(name.encode("utf-8", "surrogatepass"), plugin):
                 raise PluginRegistrationError(f"plugin {name!r}: duplicate registered ID")
-            registered[name] = plugin
 
         origins: dict[str, PluginDistribution] = {}
-        for entry, origin in approved_entries(
-            set(registered), allowed, trusted_distributions or {}
-        ):
+        occupied = {name.decode("utf-8", "surrogatepass") for name in catalog.ids()}
+        for entry, origin in approved_entries(occupied, allowed, trusted_distributions or {}):
             try:
                 candidate_object: object = entry.load()
             except Exception as exc:
                 raise PluginRegistrationError(
                     f"plugin {entry.name!r}: entry point load failed"
                 ) from exc
-            registered[entry.name] = register(candidate_object, entry.name)
+            plugin = register(candidate_object, entry.name)
+            if not catalog.register(entry.name.encode("utf-8", "surrogatepass"), plugin):
+                raise PluginRegistrationError(f"plugin {entry.name!r}: duplicate registered ID")
             origins[entry.name] = origin
 
+        registered = {
+            name.decode("utf-8", "surrogatepass"): plugin for name, plugin in catalog.seal()
+        }
         object.__setattr__(self, "registered_plugins", MappingProxyType(registered))
         object.__setattr__(self, "origins", MappingProxyType(origins))
+        object.__setattr__(self, "_catalog", catalog)
 
     @classmethod
     def with_core(
@@ -128,7 +134,10 @@ class PluginRegistry:
 
     def manifest(self, plugin_id: str) -> PluginManifest[BaseModel]:
         """Return the versioned contract and advertised execution capabilities."""
-        return self.registered_plugins[plugin_id].describe()
+        plugin = self._catalog.get(plugin_id.encode("utf-8", "surrogatepass"))
+        if plugin is None:
+            raise KeyError(plugin_id)
+        return plugin.describe()
 
     def distribution(self, plugin_id: str) -> PluginDistribution | None:
         """Return the approved entry-point origin, or None for explicit registrations."""
@@ -139,7 +148,7 @@ class PluginRegistry:
     def resolve(self, step: Step) -> ResolvedStep:
         """Validate plugin-specific fields and bind a step without executing data."""
         step = Step.model_validate(step)
-        plugin = self.registered_plugins.get(step.plugin)
+        plugin = self._catalog.get(step.plugin.encode("utf-8", "surrogatepass"))
         if plugin is None:
             raise StepValidationError(
                 f"{step_label(step.id, step.plugin)}: unknown plugin",

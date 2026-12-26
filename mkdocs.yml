@@ -69,4 +69,5 @@ nav:
       - Plugin authoring API: plugins.md
   - Development:
       - Contributing: https://github.com/chooong-group/chooong.datamorph/blob/main/CONTRIBUTING.md
+      - Architecture decision: adr/0001-rust-engine-and-optional-ai.md
       - Benchmarks: benchmarks.md

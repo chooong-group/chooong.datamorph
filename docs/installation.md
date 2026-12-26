@@ -34,6 +34,15 @@ Then [run the quickstart](quickstart.md). For building from a checkout or
 validating release artifacts, see the
 [developer instructions](https://github.com/chooong-group/chooong.datamorph/blob/main/CONTRIBUTING.md).
 
+## Upgrade to the shared Rust engine
+
+Install the updated wheel in your application's virtual environment. Keep your
+version 1 pipeline files and recompile plans created through the Python API.
+Run `datamorph validate pipeline.json` from the directory your relative paths
+refer to before running the upgraded pipeline. The wheel already contains the
+engine. To install the standalone runner for use without Python, follow the
+[native CLI build instructions](cli.md#native-cli).
+
 ## Upgrade from separate integration wheels
 
 Create a fresh virtual environment for the unified wheel. If you reuse an

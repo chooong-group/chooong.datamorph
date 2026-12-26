@@ -155,6 +155,10 @@ constraints against the input schema of each step. It accepts row-preserving,
 streamable expressions and evaluates their Boolean issue masks on the same
 step input as the value, including when a step replaces a column.
 `reject_row` also requires the manifest to declare `deterministic=True`.
+For native file plans, set `batch_independent=True` on an expression plugin
+only when splitting the input into batches leaves all output values and
+issue masks unchanged. Existing expression plugins default to processing
+the complete step input within a byte limit.
 When building a schema-aware Core expression directly, pass the visible
 input schema to `ResolvedExpression.build(schema)`. The engine supplies
 this schema during compilation. Third-party expression builders keep their

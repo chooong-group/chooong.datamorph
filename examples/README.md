@@ -19,6 +19,8 @@ python -I -X utf8 /path/to/parse.py
 Install the fixture package before running the
 [Python batch example](#run-rust-and-python-batch-plugins).
 
+[Run the native `ai.text` and `ai.column` steps offline](#run-offline-ai-steps).
+
 | Plugin ID | Example |
 | --- | --- |
 | `core.cast` | [cast.py](plugins/cast.py) |
@@ -145,6 +147,23 @@ The domain guides list the parameters and expected output. [Insurance](../integr
 [vehicle_claim.py](integrations/insurance/vehicle_claim.py) uses the
 Insurance and Automotive wheels to stage a claim with a validated vehicle
 key and the selected policy revision.
+
+## Run offline AI steps
+
+From the repository root, build the CLI and run the example in a temporary
+directory. The mock providers return a sample category and a UInt64 value.
+
+```sh
+cargo build --manifest-path datamorph-core/Cargo.toml --locked --no-default-features --features ai-gate --bin datamorph-native
+native="$PWD/datamorph-core/target/debug/datamorph-native"
+demo="$(mktemp -d)"
+cp examples/native-ai/*.json examples/native-ai/input.ndjson "$demo/"
+(cd "$demo" && "$native" run pipeline.json --ai-config host.json)
+cat "$demo/result.ndjson"
+```
+
+The [host file](native-ai/host.json) approves the input column and defines
+each provider, result type, schema, deadline and byte limits.
 
 ## Integration examples
 

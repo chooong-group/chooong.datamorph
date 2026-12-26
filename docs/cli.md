@@ -24,8 +24,57 @@ datamorph run pipeline.json
 
 `validate` and `explain` inspect the source schema without running a sink.
 Use `run` to validate the records. The CLI accepts local JSON configuration
-files up to 8 MiB. It uses the same [publication and recovery guarantees](pipelines.md#target-publication)
-as Python.
+files up to 8 MiB. The wheel's CLI and the standalone runner use the same
+Rust file engine. Existing version 1 configuration files work with either
+entry point. See [publication and recovery](pipelines.md#target-publication).
+
+## Native CLI
+
+Build the standalone runner from a checkout with the pinned Rust toolchain.
+
+```bash
+cargo build --manifest-path datamorph-core/Cargo.toml --release --locked --no-default-features --bin datamorph-native
+```
+
+The binary is in `datamorph-core/target/release/` and is named
+`datamorph-native.exe` on Windows.
+
+`datamorph-native plugins list` returns the sorted IDs available to a native
+pipeline. The default list contains the bundled native plugins. Supply
+`--pseudonymization-key-file PATH` for `privacy.pseudonymize` and
+`--edifact-archive PATH` for the two plugins that use the UNECE D.96A directory.
+Use the same options when you run a pipeline with those plugins. Use
+`plugins inspect ID` to inspect an active plugin. The native catalog reports
+`rust` as its backend.
+
+To load an installed Python plugin, set `DATAMORPH_PYTHON` to the absolute path
+of a Python interpreter with the DataMorph wheel and the plugin installed.
+On Windows, use the path to `python.exe`. Invoke `datamorph-native` with both
+`--allow-plugin ID` and `--trust-distribution NAME==VERSION`. These options work
+with `run`, `validate`, `explain`, `plugins list` and `plugins inspect`.
+The installed Python package checks entry-point IDs, exact distribution
+versions and `execution.allow_python_batch` for batch plugins. Pipelines
+using bundled plugins and approved row-preserving, streamable Python
+expressions or batch plugins run through the Rust file plan.
+Commands without `--allow-plugin` start no Python process.
+
+For offline AI file steps, add `--features ai-gate` to the native build
+and pass `--ai-config PATH` to `run`, `validate` or `explain`. The
+separate versioned host file binds each step ID to a provider, its approved
+columns, result schema and limits. Use `String` for `ai.text`, or
+`Boolean`, `Int64` or `UInt64` for `ai.column`. The native CLI loads
+mock providers and checks the declared result schema at runtime. Use
+`--ai-config` with native steps only.
+[Offline AI example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#run-offline-ai-steps).
+
+`datamorph-native schema` exports the v1 configuration JSON Schema.
+`run` reports row counts and the paths it published. Failures are JSON on
+stderr. On POSIX, `recover` verifies a committed generation and `cleanup`
+removes expired workspaces owned by the current account.
+
+When changing a v1 schema, refresh the embedded CLI export with
+`python scripts/export_cli_contract.py D96A.zip datamorph-core/data/cli-v1.json`
+using a current installation from the checkout.
 
 ## Host options
 

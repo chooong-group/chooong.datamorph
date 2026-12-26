@@ -21,6 +21,7 @@ uv run --frozen --no-sync pytest --cov --cov-report=term-missing
 cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
 cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets -- -D warnings
 cargo test --manifest-path datamorph-core/Cargo.toml --locked
+cargo test --manifest-path datamorph-core/Cargo.toml --locked --no-default-features
 uv run --frozen --no-sync mkdocs build --strict
 git diff --check
 ```
@@ -33,6 +34,25 @@ Python 3.14, which traces Python callbacks in Polars worker threads. For local
 compatibility checks, select the desired interpreter with `uv sync --frozen
 --python 3.12` (or `3.13`), reinstall the external batch fixture, then run
 `uv run --frozen --no-sync pytest`.
+
+To run the same CLI contract tests against an alternative executable, set
+`DATAMORPH_TEST_CLI` to its absolute path and run `pytest tests/test_cli.py`.
+Use an executable built from the same package version and provision the
+external batch fixture if the executable supports the Python plugin adapter.
+
+The core test with `--no-default-features` exercises the shared calendar,
+Parquet and flat text code using Cargo alone. The installed-wheel tests
+exercise the same code through the Python bindings.
+
+The [provider contract](crates/datamorph-ai-contract/README.md) and
+[AI Gate runtime](crates/datamorph-ai-runtime/README.md) have separate Cargo
+manifests and lockfiles. Run their checks independently of the Python build.
+The Core integration test enables `ai-gate` without enabling Python.
+
+```sh
+cargo test --locked --manifest-path datamorph-core/Cargo.toml \
+  --no-default-features --features ai-gate --test ai_gate
+```
 
 ## Build and validate distributions
 

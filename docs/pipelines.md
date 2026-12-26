@@ -660,8 +660,11 @@ the schema raises `SourceRecordError` in abort mode. In reject mode it emits
 `SOURCE_VALUE_INVALID` at the original record index. Malformed records abort the run.
 
 Each source accepts optional `min_rows`, `max_rows` and lowercase hex `sha256`.
-Set `min_rows: 1` to require data. Row counts cover the source before rejects and
-deduplication. The digest covers the original file bytes.
+Set `min_rows: 1` to require data. The run checks the source row count before
+publishing, counting rows before rejects and deduplication. For stateful
+Parquet steps, compilation also checks the configured upper bound. Each run
+checks the digest of the original file bytes before staging results or
+diagnostics.
 
 ### Parquet compatibility
 
@@ -816,6 +819,9 @@ the result, error sink and manifest in the same directory. The sink filenames
 are used inside each generation directory. Read the manifest once per run.
 `recover_publication(Path("latest.json"))` checks the manifest, file sizes and
 SHA-256 digests. The execution report gives the artifact and manifest paths.
+Rust hosts can add review and quarantine files through the optional AI
+Gate. Those generations use manifest version 2. Recovery in Rust and Python
+verifies both additional artifacts. Standard file plans use version 1.
 
 The manifest is the commit point. If the last directory sync fails,
 `PublicationDurabilityError` gives the visible manifest path for verification.
@@ -850,6 +856,10 @@ Set limits under `execution.budgets`. Omit a setting to use the normal engine de
 | `max_json_depth`, `max_json_nodes` | Limit the nesting and object/array contents of each JSON record or CSV JSON cell. |
 | `max_scratch_bytes`, `max_output_bytes`, `max_errors` | Check staged checkpoints and fragments, combined result and diagnostic bytes, and counted diagnostic events. A private disk quota on the staging volumes is needed for a hard disk-usage cap during writes. |
 
+The Rust file plan writes diagnostics directly to their staged output file.
+Those bytes count toward `max_output_bytes`. The scratch limit applies when
+the plan writes intermediate tables or diagnostic fragments.
+
 Exact deduplication retains state across records. Inspect `registry.manifest(plugin_id).streamable`
 when selecting plugins. For deduplication, bound input rows or run the pipeline under a hard
 memory cap. Installed plug-in manifests declare streaming behavior and trusted callbacks must
@@ -858,12 +868,14 @@ meet their contract. The [isolated worker](plugins.md#isolated-batch-plugins) ha
 ## Row counts and large inputs
 
 In `abort` mode, issue masks form a validation key in the streaming query.
-For Parquet-to-Parquet pipelines the native sink counts the rows it writes
-and aborts on a failing key. Text results and Parquet results from text
-sources count rows in validated streaming batches.
+For Parquet-to-Parquet pipelines with issue rules, the native sink writes
+to an already open staged file and aborts on a failing key. A late writer
+cannot recreate the staging directory after an abort. Successful runs read
+the row count from the staged Parquet metadata. Text results and Parquet
+results from text sources count rows in validated streaming batches.
 An unresolved `null` mask raises `PluginExecutionError` with the step, plugin
 and rule code. Within a row, this takes priority over a rule that returns
-`true`. Validation and counting use the same scan as writing.
+`true`. Validation and writing use one scan of the source.
 
 In `reject_row` mode, each step with rules is evaluated once. With a Parquet
 source, each such step writes a private checkpoint with the transformed
@@ -878,16 +890,16 @@ is CSV or NDJSON, valid rows go directly to the staged result. All issue
 counts and null-mask checks complete before publication.
 
 Multiple issue-producing steps can stage one diagnostic fragment per
-step. The diagnostic sink preserves step order, then source record order,
-then rule declaration order. Budget for adjacent checkpoints, reject
+step. The Rust checkpoint reader emits diagnostic batches in step order, then source
+record order, then rule declaration order. Budget for adjacent checkpoints, reject
 partitions, diagnostic fragments, staged outputs and existing destinations.
 Text-reader batches contain up to 8,192 records and 16 MiB of encoded input.
-Flat UTF-8 input with String, Int64 and UInt64 columns can use the native
-decoder, which sends decoded batches to Polars through Arrow. It handles
-simple CSV fields and NDJSON objects whose keys follow the declared order.
-The general reader resumes at the first record outside that grammar and
-applies the same validation, including for multiline fields, escaped content
-and out-of-order keys.
+The Rust reader sends typed CSV and NDJSON batches to Polars through Arrow,
+including multiline CSV records and nested lists, arrays and structs.
+It also limits the number of Arrow values in each nested batch, including
+the slots occupied by null fixed-size arrays. The Python reader can resume
+at the first record that needs its compatibility handling and preserves
+the original diagnostic position.
 Parquet results and checkpoints from text sources size each row group using
 estimated in-memory width, with targets of 16 MiB and 8,192 rows. A wider
 individual row receives its own group.
