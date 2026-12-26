@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "source": {
+    "format": "ndjson",
+    "path": "input.ndjson",
+    "schema": [
+      {"name": "description", "dtype": "String"},
+      {"name": "code", "dtype": "String"},
+      {"name": "field_names", "dtype": "String"},
+      {"name": "internal_note", "dtype": "String"}
+    ]
+  },
+  "steps": [
+    {"id": "classify", "plugin": "ai.text", "inputs": {"value": "description"}, "output": "category"},
+    {"id": "extract", "plugin": "ai.column", "inputs": {"value": "description"}, "output": "extracted"},
+    {"id": "enrich", "plugin": "ai.column", "inputs": {"value": "description"}, "output": "enrichment"},
+    {"id": "normalize", "plugin": "ai.text", "inputs": {"value": "code"}, "output": "canonical_code"},
+    {"id": "validate", "plugin": "ai.column", "inputs": {"value": "description"}, "output": "plausible"},
+    {"id": "repair", "plugin": "ai.column", "inputs": {"value": "code"}, "output": "repair_proposal"},
+    {"id": "map", "plugin": "ai.column", "inputs": {"value": "field_names"}, "output": "mapping"},
+    {"id": "route", "plugin": "ai.column", "inputs": {"value": "description"}, "output": "route_decision"},
+    {"id": "translate", "plugin": "ai.text", "inputs": {"value": "description"}, "output": "translated"},
+    {"id": "detect_anomaly", "plugin": "ai.column", "inputs": {"value": "description"}, "output": "anomalous"},
+    {"id": "match", "plugin": "ai.column", "inputs": {"value": "code"}, "output": "master_id"},
+    {"id": "custom", "plugin": "ai.text", "inputs": {"value": "description"}, "output": "short_title"}
+  ],
+  "sink": {"format": "ndjson", "path": "result.ndjson"},
+  "error_handling": {"action": "reject_row", "sink": {"format": "ndjson", "path": "errors.ndjson"}}
+}

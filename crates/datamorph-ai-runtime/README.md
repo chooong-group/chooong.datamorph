@@ -39,6 +39,43 @@ The caller applies accepted updates and decides how to handle rejected rows. See
 [the gate tests](tests/gate.rs) for mock and replay calls and
 [the provider contract](../datamorph-ai-contract/README.md) for registry setup.
 
+## Standard operations
+
+Compile an `operations::OperationProfile` for one host-selected result field
+and a schema byte limit. Use `PreparedOperation::operation()` and
+`instructions()` when configuring the provider. The profile's `gate()`
+method binds the compiled schema and permitted result field to the existing
+registry. Supply the same business rules and approved inputs as for any gate.
+
+| Profile | Result value |
+|---|---|
+| `classify` | One label from the host's list |
+| `extract` | Evidence-backed value in the host's schema |
+| `enrich` | Value derived from supplied context, in the host's schema |
+| `normalize` | Value in the host's schema, following the host's normalization rules |
+| `validate` | Plausible (`true`), contradictory (`false`) or unknown (`null`) |
+| `repair` | A proposed correction in the host's schema |
+| `map` | Object with one member per approved target field, each naming an approved source field or `null` |
+| `route` | Approved route ID or `null` |
+| `translate` | Nonempty text in the specified target language |
+| `detect_anomaly` | Anomalous (`true`), normal (`false`) or unknown (`null`) |
+| `match` | Approved master-record ID or `null` |
+| `custom` | Value in the host's schema, with explicit host instructions |
+
+An explicit `output_schema` is a Draft 2020-12 object schema with exactly
+the selected field in `properties` and `required`, and
+`additionalProperties: false`. Use a nested object for multiple output
+values. Local references and exact number constraints are preserved.
+The host sets the label, route, candidate and field allowlists. The
+allowlisted values are sent in the result schema. Use values approved for
+disclosure. Treat map, repair, route and match results as values for a host
+decision. Use independent business checks for factual accuracy where
+records could affect downstream decisions.
+
+All profiles produce correlated outcomes, stable errors and optional
+provider usage through the same gate. See the [offline file example for
+all profiles](../../examples/README.md#run-all-standard-ai-operations).
+
 ## AI steps in a Rust file plan
 
 When Core is built with `ai-gate`, use `FilePipeline::compile_with_ai` with
@@ -60,10 +97,14 @@ For a typed output, use `"plugin":"ai.column"` in the step and call
 `binding.with_output_type(AiColumnType::UInt64)` on its host binding.
 Pass the bindings to `FilePipeline::compile_with_ai_columns`. This method
 also accepts text bindings converted with `AiColumnStep::from(binding)`.
-The available output types are Boolean, Int64 and UInt64. The provider
-must send a value of the declared type or an explicit null allowed by the
-result schema. Missing members, values outside the integer range and
-values of the wrong type become row diagnostics.
+Scalar output types are Boolean, Int64 and UInt64. Use
+`with_nullable_text_output()` for strings that can also be null.
+`with_json_output()` writes the validated value as JSON text in a String
+column, preserving exact numbers and nested values. For this output
+format an explicit JSON null is stored as the text `null`. Missing
+members and values that fail schema or type checks become row diagnostics.
+Call `require_new_output()` to forbid overwriting a column at binding time.
+The CLI applies this rule to repair profiles.
 
 Compilation checks the binding and computes the Arrow schema before
 provider dispatch. The feature-enabled native CLI can bind the same steps

@@ -165,6 +165,21 @@ cat "$demo/result.ndjson"
 The [host file](native-ai/host.json) approves the input column and defines
 each provider, result type, schema, deadline and byte limits.
 
+### Run all standard AI operations
+
+Use the same native binary with the [standard profile host file](native-ai/standard/host.json).
+The example writes one result column for each operation. Inspect
+`mapping`, `repair_proposal` and `extracted` for JSON text, and
+`anomalous` for an explicit null result.
+
+```sh
+native="$PWD/datamorph-core/target/debug/datamorph-native"
+demo="$(mktemp -d)"
+cp examples/native-ai/standard/*.json examples/native-ai/standard/input.ndjson "$demo/"
+(cd "$demo" && "$native" run pipeline.json --ai-config host.json)
+cat "$demo/result.ndjson"
+```
+
 ## Integration examples
 
 ```bash

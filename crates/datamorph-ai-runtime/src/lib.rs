@@ -29,6 +29,7 @@ mod issue_output;
 pub mod native_provider;
 #[cfg(feature = "provider-http")]
 pub mod openai_compatible;
+pub mod operations;
 mod rate_limit;
 mod response_reuse;
 mod response_stream;

@@ -76,6 +76,139 @@ fn native_cli_binds_offline_ai_steps_only_with_matching_host_approval() {
 }
 
 #[test]
+fn standard_profiles_publish_all_operations_and_reject_unapproved_routes_and_overwrites() {
+    use std::{fs, path::Path, process::Command};
+
+    use serde_json::{Value, json};
+
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path();
+    let mut pipeline: Value = serde_json::from_slice(include_bytes!(
+        "../../examples/native-ai/standard/pipeline.json"
+    ))
+    .unwrap();
+    let host = include_bytes!("../../examples/native-ai/standard/host.json");
+    fs::write(directory.join("pipeline.json"), pipeline.to_string()).unwrap();
+    fs::write(directory.join("host.json"), host).unwrap();
+    fs::write(
+        directory.join("input.ndjson"),
+        include_bytes!("../../examples/native-ai/standard/input.ndjson"),
+    )
+    .unwrap();
+    let invoke = |directory: &Path, command| {
+        Command::new(env!("CARGO_BIN_EXE_datamorph-native"))
+            .current_dir(directory)
+            .env("PATH", "")
+            .args([command, "pipeline.json", "--ai-config", "host.json"])
+            .output()
+            .unwrap()
+    };
+
+    let result = invoke(directory, "run");
+    assert!(result.status.success(), "{result:?}");
+    let original_result = fs::read(directory.join("result.ndjson")).unwrap();
+    let row: Value = serde_json::from_slice(&original_result).unwrap();
+    assert_eq!(row["category"], "lighting");
+    let extracted: std::collections::BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(row["extracted"].as_str().unwrap()).unwrap();
+    assert_eq!(extracted["amount"].get(), "9007199254740993.00000000001");
+    assert_eq!(
+        serde_json::from_str::<Value>(row["enrichment"].as_str().unwrap()).unwrap(),
+        json!({"use": "workbench"})
+    );
+    assert_eq!(row["canonical_code"], "LAMP-17");
+    assert_eq!(row["plausible"], true);
+    assert_eq!(
+        serde_json::from_str::<Value>(row["repair_proposal"].as_str().unwrap()).unwrap(),
+        json!({"code": "LAMP-17"})
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(row["mapping"].as_str().unwrap()).unwrap(),
+        json!({"title": "description", "ref": null})
+    );
+    assert_eq!(row["route_decision"], "lighting-review");
+    assert_eq!(row["translated"], "Werkstattlampe");
+    assert_eq!(row["anomalous"], Value::Null);
+    assert_eq!(row["master_id"], "SKU-17");
+    assert_eq!(row["short_title"], "Lamp");
+    assert_eq!(row["code"], "lamp 17");
+    assert_eq!(row["internal_note"], "Local-only example field");
+    assert!(
+        fs::read(directory.join("errors.ndjson"))
+            .unwrap()
+            .is_empty()
+    );
+
+    let indexed_host: Value = serde_json::from_slice(host).unwrap();
+    let route = indexed_host["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|step| step["id"] == "route")
+        .unwrap();
+    let provider = indexed_host["registry"]["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|entry| entry["id"] == "route")
+        .unwrap();
+    let repair = indexed_host["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|step| step["id"] == "repair")
+        .unwrap();
+    let mut overwritten = indexed_host.clone();
+    overwritten["steps"][repair]["output_column"] = json!("code");
+    overwritten["steps"][repair]["profile"]["repair"]["output_schema"] = json!({
+        "type": "object", "properties": {"code": {"type": "string"}},
+        "required": ["code"], "additionalProperties": false
+    });
+    pipeline["steps"][repair]["output"] = json!("code");
+    fs::write(directory.join("pipeline.json"), pipeline.to_string()).unwrap();
+    fs::write(directory.join("host.json"), overwritten.to_string()).unwrap();
+    assert!(!invoke(directory, "validate").status.success());
+
+    let mut ambiguous = indexed_host.clone();
+    ambiguous["steps"][route]["operation"] = json!("route");
+    ambiguous["steps"][route]["output_schema"] = json!({"type": "object"});
+    pipeline["steps"][repair]["output"] = json!("repair_proposal");
+    fs::write(directory.join("pipeline.json"), pipeline.to_string()).unwrap();
+    fs::write(directory.join("host.json"), ambiguous.to_string()).unwrap();
+    assert!(!invoke(directory, "validate").status.success());
+    assert_eq!(
+        fs::read(directory.join("result.ndjson")).unwrap(),
+        original_result
+    );
+
+    let mut forged = indexed_host;
+    forged["registry"]["providers"][provider]["backend"]["mock"]["output"]["route_decision"] =
+        json!("unapproved-admin-route");
+    pipeline["sink"]["path"] = json!("rejected.ndjson");
+    pipeline["error_handling"]["sink"]["path"] = json!("rejection.ndjson");
+    pipeline["error_handling"]["include_raw_value"] = json!(true);
+    fs::write(directory.join("pipeline.json"), pipeline.to_string()).unwrap();
+    fs::write(directory.join("host.json"), forged.to_string()).unwrap();
+    let result = invoke(directory, "run");
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        fs::read(directory.join("rejected.ndjson"))
+            .unwrap()
+            .is_empty()
+    );
+    let diagnostics = fs::read_to_string(directory.join("rejection.ndjson")).unwrap();
+    let diagnostic: Value = serde_json::from_str(&diagnostics).unwrap();
+    assert_eq!(diagnostic["record_index"], 0);
+    assert_eq!(diagnostic["code"], "AI_SCHEMA_VIOLATION");
+    assert!(!diagnostics.contains("unapproved-admin-route"));
+    assert!(!diagnostics.contains("Local-only example field"));
+    assert_eq!(
+        fs::read(directory.join("result.ndjson")).unwrap(),
+        original_result
+    );
+}
+
+#[test]
 fn core_rust_host_can_run_an_offline_gate_with_the_feature_enabled() {
     let records = NonZeroU32::MIN;
     let bytes = NonZeroU32::new(1_024).unwrap();

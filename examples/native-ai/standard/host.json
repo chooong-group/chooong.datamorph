@@ -1,0 +1,34 @@
+{
+  "version": "1",
+  "registry": {
+    "version": "1",
+    "providers": [
+      {"id": "classify", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["classify"], "max_records": 1}, "output": {"category": "lighting"}}}},
+      {"id": "extract", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["extract"], "max_records": 1}, "output": {"extracted": {"amount": 9007199254740993.00000000001}}}}},
+      {"id": "enrich", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["enrich"], "max_records": 1}, "output": {"enrichment": {"use": "workbench"}}}}},
+      {"id": "normalize", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["normalize"], "max_records": 1}, "output": {"canonical_code": "LAMP-17"}}}},
+      {"id": "validate", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["validate"], "max_records": 1}, "output": {"plausible": true}}}},
+      {"id": "repair", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["repair"], "max_records": 1}, "output": {"repair_proposal": {"code": "LAMP-17"}}}}},
+      {"id": "map", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["map"], "max_records": 1}, "output": {"mapping": {"title": "description", "ref": null}}}}},
+      {"id": "route", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["route"], "max_records": 1}, "output": {"route_decision": "lighting-review"}}}},
+      {"id": "translate", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["translate"], "max_records": 1}, "output": {"translated": "Werkstattlampe"}}}},
+      {"id": "detect_anomaly", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["detect_anomaly"], "max_records": 1}, "output": {"anomalous": null}}}},
+      {"id": "match", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["match"], "max_records": 1}, "output": {"master_id": "SKU-17"}}}},
+      {"id": "custom", "backend": {"mock": {"capabilities": {"version": "1", "operations": ["custom"], "max_records": 1}, "output": {"short_title": "Lamp"}}}}
+    ]
+  },
+  "steps": [
+    {"id": "classify", "provider": "classify", "input_column": "description", "output_column": "category", "output_type": "String", "profile": {"classify": {"labels": ["lighting", "tools"]}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "extract", "provider": "extract", "input_column": "description", "output_column": "extracted", "output_type": "Json", "profile": {"extract": {"output_schema": {"type": "object", "required": ["extracted"], "properties": {"extracted": {"type": "object", "required": ["amount"], "properties": {"amount": {"$ref": "#/$defs/amount"}}, "additionalProperties": false}}, "additionalProperties": false, "$defs": {"amount": {"type": "number", "minimum": 9007199254740993.00000000001}}}}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "enrich", "provider": "enrich", "input_column": "description", "output_column": "enrichment", "output_type": "Json", "profile": {"enrich": {"output_schema": {"type": "object", "required": ["enrichment"], "properties": {"enrichment": {"type": "object", "required": ["use"], "properties": {"use": {"type": "string"}}, "additionalProperties": false}}, "additionalProperties": false}}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "normalize", "provider": "normalize", "input_column": "code", "output_column": "canonical_code", "output_type": "String", "profile": {"normalize": {"rules": "Use uppercase and replace spaces with a hyphen.", "output_schema": {"type": "object", "required": ["canonical_code"], "properties": {"canonical_code": {"type": "string"}}, "additionalProperties": false}}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "validate", "provider": "validate", "input_column": "description", "output_column": "plausible", "output_type": "Boolean", "profile": "validate", "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "repair", "provider": "repair", "input_column": "code", "output_column": "repair_proposal", "output_type": "Json", "profile": {"repair": {"output_schema": {"type": "object", "required": ["repair_proposal"], "properties": {"repair_proposal": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}, "additionalProperties": false}}, "additionalProperties": false}}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "map", "provider": "map", "input_column": "field_names", "output_column": "mapping", "output_type": "Json", "profile": {"map": {"source_fields": ["description", "code"], "target_fields": ["title", "ref"]}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "route", "provider": "route", "input_column": "description", "output_column": "route_decision", "output_type": "NullableString", "profile": {"route": {"routes": ["lighting-review", "manual-review"]}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "translate", "provider": "translate", "input_column": "description", "output_column": "translated", "output_type": "String", "profile": {"translate": {"target_language": "German"}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "detect_anomaly", "provider": "detect_anomaly", "input_column": "description", "output_column": "anomalous", "output_type": "Boolean", "profile": "detect_anomaly", "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "match", "provider": "match", "input_column": "code", "output_column": "master_id", "output_type": "NullableString", "profile": {"match": {"candidate_ids": ["SKU-17", "SKU-18"]}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048},
+    {"id": "custom", "provider": "custom", "input_column": "description", "output_column": "short_title", "output_type": "String", "profile": {"custom": {"instructions": "Return a short product title.", "output_schema": {"type": "object", "required": ["short_title"], "properties": {"short_title": {"type": "string"}}, "additionalProperties": false}}}, "timeout_ms": 2000, "max_request_bytes": 4096, "max_response_bytes": 2048}
+  ]
+}

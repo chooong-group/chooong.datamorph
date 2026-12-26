@@ -61,11 +61,19 @@ Commands without `--allow-plugin` start no Python process.
 For offline AI file steps, add `--features ai-gate` to the native build
 and pass `--ai-config PATH` to `run`, `validate` or `explain`. The
 separate versioned host file binds each step ID to a provider, its approved
-columns, result schema and limits. Use `String` for `ai.text`, or
-`Boolean`, `Int64` or `UInt64` for `ai.column`. The native CLI loads
-mock providers and checks the declared result schema at runtime. Use
-`--ai-config` with native steps only.
+columns, result schema and limits. Use `String` for `ai.text`. For
+`ai.column`, choose `Boolean`, `Int64`, `UInt64`, `NullableString`
+or `Json`. `Json` writes validated JSON as text in a String column.
+The native CLI loads mock providers and checks the declared result
+schema at runtime. Use `--ai-config` with native steps only.
 [Offline AI example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#run-offline-ai-steps).
+
+Each host step takes either `operation` plus `output_schema`, or a
+`profile`. A parameterized profile is an object keyed by operation,
+for example `{"classify":{"labels":["lighting","tools"]}}`. The two
+parameter-free profiles are `"validate"` and `"detect_anomaly"`. A
+`repair` profile writes its proposal to a new column at that step.
+[All 12 standard operations](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#run-all-standard-ai-operations).
 
 `datamorph-native schema` exports the v1 configuration JSON Schema.
 `run` reports row counts and the paths it published. Failures are JSON on

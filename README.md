@@ -95,10 +95,10 @@ memory checks on installed wheels.
 
 Rust hosts can enable the optional Core feature `ai-gate` and import the
 [AI Gate runtime](crates/datamorph-ai-runtime/README.md) as `rust::ai_gate`.
-The feature exposes host-managed provider calls, text and scalar steps for
-Rust file plans, POSIX checkpoint storage and review and quarantine artifacts.
-The native CLI can bind offline AI steps from an explicit host file.
-See the [offline AI example](examples/README.md#run-offline-ai-steps).
+The feature exposes host-managed provider calls, typed AI results for Rust
+file plans, POSIX checkpoint storage and review and quarantine artifacts.
+The native CLI can bind all [12 standard AI operations](examples/README.md#run-all-standard-ai-operations)
+with offline providers from an explicit host file.
 Standard builds leave it disabled.
 
 Rust hosts can enable the standalone runtime's optional `provider-http`

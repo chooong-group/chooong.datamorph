@@ -14,6 +14,7 @@ use datamorph_ai_contract::{
     Registry, ReplayProvider, Request, Usage,
 };
 use datamorph_ai_runtime::decode_response_stream;
+use datamorph_ai_runtime::operations::OperationProfile;
 use datamorph_ai_runtime::{
     BatchCompletion, BatchInput, BatchSettings, BudgetAllowance, BudgetedProvider, CachePolicy,
     CachedProvider, CircuitBreakerPolicy, CircuitBreakerProvider, DeduplicatingProvider,
@@ -82,6 +83,125 @@ fn run_ready<T>(future: impl Future<Output = T>) -> T {
         Poll::Ready(value) => value,
         Poll::Pending => panic!("the offline provider should complete without waiting"),
     }
+}
+
+#[test]
+fn standard_profiles_bind_approved_identifiers_and_host_rules_at_the_public_gate() {
+    let limits = limits();
+    let target = "decision";
+    for (profile, expected_operation, payload, expected_error) in [
+        (
+            OperationProfile::Classify {
+                labels: vec!["lighting".into()],
+            },
+            Operation::Classify,
+            r#"{"decision":"unapproved"}"#,
+            Some(ErrorCode::SchemaViolation),
+        ),
+        (
+            OperationProfile::Map {
+                source_fields: vec!["number".into()],
+                target_fields: vec!["identifier".into()],
+            },
+            Operation::Map,
+            r#"{"decision":{"identifier":"private.note"}}"#,
+            Some(ErrorCode::SchemaViolation),
+        ),
+        (
+            OperationProfile::Match {
+                candidate_ids: vec!["SKU-17".into()],
+            },
+            Operation::Match,
+            r#"{"decision":"SKU-18"}"#,
+            Some(ErrorCode::SchemaViolation),
+        ),
+        (
+            OperationProfile::Route {
+                routes: vec!["review".into()],
+            },
+            Operation::Route,
+            r#"{"decision":null}"#,
+            None,
+        ),
+    ] {
+        let compiled = profile
+            .compile(target.into(), limits.max_request_bytes)
+            .unwrap();
+        assert!(compiled.operation() == expected_operation);
+        let provider = MockProvider::new(
+            Capabilities {
+                version: ProtocolVersion::V1,
+                operations: [expected_operation].into(),
+                max_records: limits.max_records,
+            },
+            raw(payload),
+        )
+        .unwrap();
+        let mut registry = Registry::default();
+        registry
+            .register("fixture".into(), Box::new(provider))
+            .unwrap();
+        let gate = compiled.gate(&registry, "fixture", limits);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let outcome = run_ready(gate.run(84, records(), deadline, |id, _| id != 10)).unwrap();
+        assert_eq!(outcome.batch_id, 84);
+        assert_eq!(outcome.usage.unwrap().input_tokens, 0);
+        match (outcome.outcomes.as_slice(), expected_error) {
+            (
+                [
+                    GateOutcome::Rejected { id: 20, error },
+                    GateOutcome::Rejected {
+                        id: 10,
+                        error: second,
+                    },
+                ],
+                Some(expected),
+            ) => {
+                assert_eq!((*error, *second), (expected, expected));
+            }
+            (
+                [
+                    GateOutcome::Accepted { id: 20, updates },
+                    GateOutcome::Rejected {
+                        id: 10,
+                        error: ErrorCode::BusinessRuleViolation,
+                    },
+                ],
+                None,
+            ) => {
+                assert_eq!(updates[target].get(), "null");
+            }
+            _ => panic!("unexpected standard operation outcome"),
+        }
+    }
+
+    let normalize = OperationProfile::Normalize {
+        rules: "Use uppercase country codes.".into(),
+        output_schema: raw(r#"{"type":"object","properties":{"decision":{"type":"string"}},"required":["decision"],"additionalProperties":false}"#),
+    }.compile(target.into(), limits.max_request_bytes).unwrap();
+    assert!(
+        normalize
+            .instructions()
+            .contains("Use uppercase country codes.")
+    );
+
+    let duplicate = OperationProfile::Route {
+        routes: vec!["review".into(), "review".into()],
+    };
+    assert!(matches!(
+        duplicate.compile(target.into(), limits.max_request_bytes),
+        Err(ErrorCode::SchemaViolation)
+    ));
+    let missing_required = OperationProfile::Custom {
+        instructions: "Emit a result.".into(),
+        output_schema: raw(
+            r#"{"type":"object","properties":{"decision":{"type":"string"}},"additionalProperties":false}"#,
+        ),
+    };
+    assert!(matches!(
+        missing_required.compile(target.into(), limits.max_request_bytes),
+        Err(ErrorCode::SchemaViolation)
+    ));
 }
 
 #[derive(Default)]

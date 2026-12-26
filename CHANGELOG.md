@@ -27,6 +27,9 @@
   token reporting.
 - Add a separately installable Pydantic AI sidecar and Rust HTTP binding
   for protocol v1, with structured validation, bounded batches and deadlines.
+- Add profiles for all 12 standard AI operations, with approved labels,
+  routes and match IDs, and offline CLI support for nullable text and
+  lossless JSON result columns.
 - Publish AI review and quarantine diagnostics with results and errors in
   POSIX file plans. Rust and Python recovery verify all four artifacts.
 - Run provider batches through the standalone Rust AI Gate to validate result

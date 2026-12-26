@@ -39,10 +39,17 @@ impl AiTextStep {
 
     /// Use the same host settings for an `ai.column` step with a typed result.
     pub fn with_output_type(self, output_type: AiColumnType) -> AiColumnStep {
-        AiColumnStep {
-            settings: self,
-            output_type: Some(output_type),
-        }
+        AiColumnStep::new(self, OutputType::Scalar(output_type))
+    }
+
+    /// Keep a validated result as JSON text in an Arrow String column.
+    pub fn with_json_output(self) -> AiColumnStep {
+        AiColumnStep::new(self, OutputType::Text(TextFormat::Json))
+    }
+
+    /// Write strings and retain an explicitly returned null as a column null.
+    pub fn with_nullable_text_output(self) -> AiColumnStep {
+        AiColumnStep::new(self, OutputType::Text(TextFormat::Nullable))
     }
 }
 
@@ -57,35 +64,59 @@ pub enum AiColumnType {
 /// Trusted Rust host binding for an `ai.column` or `ai.text` step.
 pub struct AiColumnStep {
     pub(crate) settings: AiTextStep,
-    output_type: Option<AiColumnType>,
+    output_type: OutputType,
+    require_new_output: bool,
 }
 
 impl From<AiTextStep> for AiColumnStep {
     fn from(settings: AiTextStep) -> Self {
-        Self {
-            settings,
-            output_type: None,
-        }
+        Self::new(settings, OutputType::Text(TextFormat::Required))
     }
+}
+
+#[derive(Clone, Copy)]
+enum OutputType {
+    Text(TextFormat),
+    Scalar(AiColumnType),
+}
+
+#[derive(Clone, Copy)]
+enum TextFormat {
+    Required,
+    Nullable,
+    Json,
 }
 
 impl AiColumnStep {
     pub const PLUGIN_ID: &str = "ai.column";
 
+    fn new(settings: AiTextStep, output_type: OutputType) -> Self {
+        Self {
+            settings,
+            output_type,
+            require_new_output: false,
+        }
+    }
+
+    /// Reject a plan that would overwrite an existing column at this step.
+    pub fn require_new_output(mut self) -> Self {
+        self.require_new_output = true;
+        self
+    }
+
     pub(crate) fn plugin_id(&self) -> &'static str {
-        if self.output_type.is_some() {
-            Self::PLUGIN_ID
-        } else {
-            AiTextStep::PLUGIN_ID
+        match self.output_type {
+            OutputType::Text(TextFormat::Required) => AiTextStep::PLUGIN_ID,
+            _ => Self::PLUGIN_ID,
         }
     }
 
     pub(crate) fn output_dtype(&self) -> ArrowDataType {
         match self.output_type {
-            None => ArrowDataType::Utf8View,
-            Some(AiColumnType::Boolean) => ArrowDataType::Boolean,
-            Some(AiColumnType::Int64) => ArrowDataType::Int64,
-            Some(AiColumnType::UInt64) => ArrowDataType::UInt64,
+            OutputType::Text(_) => ArrowDataType::Utf8View,
+            OutputType::Scalar(AiColumnType::Boolean) => ArrowDataType::Boolean,
+            OutputType::Scalar(AiColumnType::Int64) => ArrowDataType::Int64,
+            OutputType::Scalar(AiColumnType::UInt64) => ArrowDataType::UInt64,
         }
     }
 
@@ -103,6 +134,11 @@ impl AiColumnStep {
             || settings.output_column.trim().is_empty()
             || settings.timeout.is_zero()
             || Instant::now().checked_add(settings.timeout).is_none()
+            || (self.require_new_output
+                && schema
+                    .fields()
+                    .iter()
+                    .any(|field| field.name.as_str() == settings.output_column))
         {
             return Err(NativePluginError::InvalidParameters);
         }
@@ -266,19 +302,25 @@ impl<'a> InputColumn<'a> {
 }
 
 enum OutputColumn {
-    Text(Vec<Option<String>>),
+    Text {
+        values: Vec<Option<String>>,
+        format: TextFormat,
+    },
     Boolean(Vec<Option<bool>>),
     Int64(Vec<Option<i64>>),
     UInt64(Vec<Option<u64>>),
 }
 
 impl OutputColumn {
-    fn new(dtype: Option<AiColumnType>, rows: usize) -> Self {
+    fn new(dtype: OutputType, rows: usize) -> Self {
         match dtype {
-            None => Self::Text(Vec::with_capacity(rows)),
-            Some(AiColumnType::Boolean) => Self::Boolean(Vec::with_capacity(rows)),
-            Some(AiColumnType::Int64) => Self::Int64(Vec::with_capacity(rows)),
-            Some(AiColumnType::UInt64) => Self::UInt64(Vec::with_capacity(rows)),
+            OutputType::Text(format) => Self::Text {
+                values: Vec::with_capacity(rows),
+                format,
+            },
+            OutputType::Scalar(AiColumnType::Boolean) => Self::Boolean(Vec::with_capacity(rows)),
+            OutputType::Scalar(AiColumnType::Int64) => Self::Int64(Vec::with_capacity(rows)),
+            OutputType::Scalar(AiColumnType::UInt64) => Self::UInt64(Vec::with_capacity(rows)),
         }
     }
 
@@ -287,10 +329,14 @@ impl OutputColumn {
             serde_json::from_str(raw.get()).map_err(|_| ErrorCode::InvalidOutput)
         }
         match self {
-            Self::Text(values) => {
-                let text: String = decode(raw)?;
-                let bytes = text.len();
-                values.push(Some(text));
+            Self::Text { values, format } => {
+                let text = match format {
+                    TextFormat::Required => Some(decode::<String>(raw)?),
+                    TextFormat::Nullable => decode(raw)?,
+                    TextFormat::Json => Some(raw.get().to_owned()),
+                };
+                let bytes = text.as_ref().map_or(0, String::len);
+                values.push(text);
                 return Ok(bytes);
             }
             Self::Boolean(values) => values.push(decode(raw)?),
@@ -302,7 +348,7 @@ impl OutputColumn {
 
     fn push_null(&mut self) {
         match self {
-            Self::Text(values) => values.push(None),
+            Self::Text { values, .. } => values.push(None),
             Self::Boolean(values) => values.push(None),
             Self::Int64(values) => values.push(None),
             Self::UInt64(values) => values.push(None),
@@ -311,7 +357,7 @@ impl OutputColumn {
 
     fn into_array(self) -> Box<dyn Array> {
         match self {
-            Self::Text(values) => Box::new(Utf8ViewArray::from_slice(values)),
+            Self::Text { values, .. } => Box::new(Utf8ViewArray::from_slice(values)),
             Self::Boolean(values) => Box::new(BooleanArray::from(values)),
             Self::Int64(values) => Box::new(PrimitiveArray::from(values)),
             Self::UInt64(values) => Box::new(PrimitiveArray::from(values)),
