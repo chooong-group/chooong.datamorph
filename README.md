@@ -104,6 +104,8 @@ Standard builds leave it disabled.
 Rust hosts can enable the standalone runtime's optional `provider-http`
 feature to use [native providers](crates/datamorph-ai-runtime/README.md#native-providers)
 for OpenAI, Anthropic, Azure OpenAI, Ollama, vLLM or llama.cpp.
+The [Pydantic AI sidecar](sidecars/pydantic-ai/README.md) runs as a separate
+optional service and uses the same provider contract.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) ·
 [Third-party notices](THIRD_PARTY_NOTICES.txt)

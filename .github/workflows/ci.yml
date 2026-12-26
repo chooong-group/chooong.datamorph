@@ -183,6 +183,45 @@ jobs:
           done
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
+  pydantic-sidecar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tooling
+      - name: Check the package and generated provider schemas
+        run: |
+          uv lock --check --project sidecars/pydantic-ai
+          uv sync --frozen --project sidecars/pydantic-ai
+          for name in capabilities request response; do
+            cargo run --quiet --locked --manifest-path crates/datamorph-ai-contract/Cargo.toml \
+              --bin provider-schema -- "$name" > "$RUNNER_TEMP/$name.json"
+            diff -u "$RUNNER_TEMP/$name.json" \
+              "sidecars/pydantic-ai/src/datamorph_pydantic_ai/schemas/$name.json"
+          done
+          uv run --frozen --project sidecars/pydantic-ai ruff check sidecars/pydantic-ai benchmarks/ai/compare_sidecar.py
+          uv run --frozen --project sidecars/pydantic-ai ruff format --check sidecars/pydantic-ai benchmarks/ai/compare_sidecar.py
+          uv run --frozen --project sidecars/pydantic-ai mypy --config-file sidecars/pydantic-ai/pyproject.toml \
+            sidecars/pydantic-ai/src sidecars/pydantic-ai/tests benchmarks/ai/compare_sidecar.py
+          uv run --frozen --project sidecars/pydantic-ai pytest sidecars/pydantic-ai/tests
+      - name: Run Rust and Python against an isolated model fixture
+        run: |
+          cargo build --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml \
+            --features provider-http --example sidecar_compare
+          uv run --frozen --project sidecars/pydantic-ai python benchmarks/ai/compare_sidecar.py \
+            crates/datamorph-ai-runtime/target/debug/examples/sidecar_compare --pairs 2
+      - name: Audit the locked sidecar dependencies
+        run: |
+          uv export --quiet --locked --project sidecars/pydantic-ai --no-dev --no-emit-project \
+            --format requirements-txt --output-file "$RUNNER_TEMP/sidecar-requirements.txt"
+          uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
+            --require-hashes --requirement "$RUNNER_TEMP/sidecar-requirements.txt"
+      - name: Build and verify the independent container
+        run: |
+          docker build --tag datamorph-pydantic-ai:ci sidecars/pydantic-ai
+          docker run --rm datamorph-pydantic-ai:ci --help
   performance:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

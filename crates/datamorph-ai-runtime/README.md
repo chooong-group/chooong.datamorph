@@ -394,6 +394,13 @@ cache reads and writes requires the host's billing details.
 See the [TLS contract tests](src/native_provider/tests.rs) for registration
 and example requests for all six backends.
 
+## Pydantic AI sidecar
+
+For the separately deployed Pydantic AI implementation, register
+`sidecar::SidecarProvider` using the host-approved origin and capabilities.
+See the [sidecar package](../../sidecars/pydantic-ai/README.md) for its
+configuration, protocol and comparison benchmark.
+
 ## OpenAI-compatible Chat Completions
 
 With `provider-http`, register an

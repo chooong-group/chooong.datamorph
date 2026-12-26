@@ -25,6 +25,8 @@
 - Add native OpenAI, Anthropic, Azure OpenAI, Ollama, vLLM and llama.cpp
   providers with host-managed credentials, structured result modes and
   token reporting.
+- Add a separately installable Pydantic AI sidecar and Rust HTTP binding
+  for protocol v1, with structured validation, bounded batches and deadlines.
 - Publish AI review and quarantine diagnostics with results and errors in
   POSIX file plans. Rust and Python recovery verify all four artifacts.
 - Run provider batches through the standalone Rust AI Gate to validate result

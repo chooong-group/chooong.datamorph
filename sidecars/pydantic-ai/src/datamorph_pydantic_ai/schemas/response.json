@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Response",
+  "type": "object",
+  "properties": {
+    "batch_id": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "outcomes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Outcome"
+      },
+      "minItems": 1
+    },
+    "usage": {
+      "description": "Missing usage information is unknown. A budgeted run must account for it separately.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Usage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "version": {
+      "$ref": "#/$defs/ProtocolVersion"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "batch_id",
+    "outcomes"
+  ],
+  "$defs": {
+    "ErrorCode": {
+      "description": "Stable error codes. Free-form provider errors are deliberately absent from the wire.",
+      "type": "string",
+      "enum": [
+        "AI_PROVIDER_UNAVAILABLE",
+        "AI_TIMEOUT",
+        "AI_RATE_LIMIT",
+        "AI_BUDGET_EXCEEDED",
+        "AI_INVALID_OUTPUT",
+        "AI_SCHEMA_VIOLATION",
+        "AI_BUSINESS_RULE_VIOLATION",
+        "AI_AMBIGUOUS_RESULT",
+        "AI_SECURITY_VIOLATION",
+        "AI_UNSUPPORTED_CAPABILITY",
+        "AI_RETRY_EXHAUSTED",
+        "AI_CANCELLED",
+        "AI_MODEL_REFUSAL",
+        "AI_OUTPUT_TRUNCATED",
+        "AI_BATCH_MISMATCH"
+      ]
+    },
+    "Outcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "success": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                },
+                "output": {
+                  "description": "Raw provider output. The gate must independently validate it before applying it.",
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "output"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "success"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "failure": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "$ref": "#/$defs/ErrorCode"
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "uint32",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "error"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "failure"
+          ]
+        }
+      ]
+    },
+    "ProtocolVersion": {
+      "description": "Version of the provider protocol, independent of the pipeline configuration.",
+      "type": "string",
+      "enum": [
+        "1"
+      ]
+    },
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ]
+    }
+  }
+}

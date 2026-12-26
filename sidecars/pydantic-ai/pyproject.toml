@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chooong-datamorph-pydantic-ai"
+version = "0.1.0"
+description = "Optional Pydantic AI HTTP sidecar for DataMorph"
+readme = "README.md"
+requires-python = ">=3.13,<3.15"
+license = "Apache-2.0"
+dependencies = [
+  "httpx2>=2.18,<3",
+  "jsonschema>=4.26,<5",
+  "openai>=3,<4",
+  "opentelemetry-sdk>=1.40,<2",
+  "opentelemetry-exporter-otlp-proto-http>=1.40,<2",
+  "pydantic-ai-slim[openai]>=2.84,<3",
+  "referencing>=0.37,<1",
+  "simplejson>=3.20,<5",
+  "starlette>=1,<2",
+  "uvicorn>=0.41,<1",
+]
+
+[project.scripts]
+datamorph-pydantic-ai = "datamorph_pydantic_ai.__main__:main"
+
+[dependency-groups]
+dev = ["mypy>=1.19,<3", "pytest>=9,<10", "ruff>=0.15,<1", "types-jsonschema", "types-simplejson"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/datamorph_pydantic_ai"]
+
+[tool.mypy]
+strict = true
+
+[tool.ruff]
+target-version = "py313"

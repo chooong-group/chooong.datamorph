@@ -33,6 +33,28 @@ impl Credential {
     pub fn new(resolve: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
         Self(Box::new(resolve))
     }
+
+    pub(crate) fn bearer_header(&self) -> Result<HeaderValue, ErrorCode> {
+        self.header(true)
+    }
+
+    fn header(&self, bearer: bool) -> Result<HeaderValue, ErrorCode> {
+        let value = (self.0)().ok_or(ErrorCode::SecurityViolation)?;
+        if value.is_empty()
+            || value.len() > 8192
+            || !value.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(ErrorCode::SecurityViolation);
+        }
+        let mut value = if bearer {
+            HeaderValue::from_str(&format!("Bearer {value}"))
+        } else {
+            HeaderValue::from_str(&value)
+        }
+        .map_err(|_| ErrorCode::SecurityViolation)?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
 }
 
 /// Each origin is supplied by the trusted host and must have no path, query or fragment.
@@ -222,21 +244,7 @@ impl Auth {
                 (HeaderName::from_static("x-api-key"), source, false)
             }
         };
-        let value = (source.0)().ok_or(ErrorCode::SecurityViolation)?;
-        if value.is_empty()
-            || value.len() > 8192
-            || !value.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(ErrorCode::SecurityViolation);
-        }
-        let mut value = if bearer {
-            HeaderValue::from_str(&format!("Bearer {value}"))
-        } else {
-            HeaderValue::from_str(&value)
-        }
-        .map_err(|_| ErrorCode::SecurityViolation)?;
-        value.set_sensitive(true);
-        headers.insert(name, value);
+        headers.insert(name, source.header(bearer)?);
         Ok(headers)
     }
 }

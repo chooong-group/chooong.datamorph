@@ -34,6 +34,8 @@ mod response_reuse;
 mod response_stream;
 mod retry;
 mod routing;
+#[cfg(feature = "provider-http")]
+pub mod sidecar;
 pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
 pub use budget::{BudgetAllowance, BudgetedProvider, ProviderBudget, TokenPrices};
 pub use cache::{CachePolicy, CachedProvider};
