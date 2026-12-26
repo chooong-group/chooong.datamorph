@@ -10,8 +10,15 @@ pub async fn decode_response_stream<Chunk: AsRef<[u8]>>(
     request: &Request,
     limits: Limits,
 ) -> Result<Response, ErrorCode> {
+    let body = read_bounded_body(chunks, limits.max_response_bytes.get() as usize).await?;
+    Response::from_json(&body, request, limits)
+}
+
+pub(crate) async fn read_bounded_body<Chunk: AsRef<[u8]>>(
+    chunks: impl Stream<Item = Result<Chunk, ErrorCode>>,
+    maximum: usize,
+) -> Result<Vec<u8>, ErrorCode> {
     let mut chunks = pin!(chunks);
-    let maximum = limits.max_response_bytes.get() as usize;
     let mut body = Vec::new();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk?;
@@ -27,5 +34,5 @@ pub async fn decode_response_stream<Chunk: AsRef<[u8]>>(
         }
         body.extend_from_slice(bytes);
     }
-    Response::from_json(&body, request, limits)
+    Ok(body)
 }

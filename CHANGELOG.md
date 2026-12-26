@@ -18,6 +18,8 @@
   and pass approved scalar input columns without converting them to text.
 - Enable offline AI file steps in feature-enabled native CLI builds with
   an explicit versioned host configuration.
+- Add an optional asynchronous HTTP transport for Rust provider adapters with
+  connection reuse, invocation deadlines and bounded response reads.
 - Publish AI review and quarantine diagnostics with results and errors in
   POSIX file plans. Rust and Python recovery verify all four artifacts.
 - Run provider batches through the standalone Rust AI Gate to validate result

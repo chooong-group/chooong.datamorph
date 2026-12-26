@@ -101,5 +101,9 @@ The native CLI can bind offline AI steps from an explicit host file.
 See the [offline AI example](examples/README.md#run-offline-ai-steps).
 Standard builds leave it disabled.
 
+Rust provider adapters can enable the standalone runtime's optional
+[`provider-http` transport](crates/datamorph-ai-runtime/README.md#http-transport)
+to share an asynchronous connection pool for an approved endpoint.
+
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) ·
 [Third-party notices](THIRD_PARTY_NOTICES.txt)

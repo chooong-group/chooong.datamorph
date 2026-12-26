@@ -22,6 +22,8 @@ mod cache;
 mod circuit_breaker;
 mod deduplicate;
 mod disclosure;
+#[cfg(feature = "provider-http")]
+pub mod http;
 mod issue_output;
 mod rate_limit;
 mod response_reuse;

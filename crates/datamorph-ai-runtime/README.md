@@ -318,3 +318,23 @@ goes through the provider contract's normal JSON, size and correlation checks.
 The cap applies to buffered response bytes. The transport owns its chunk size,
 decompression limits and I/O cancellation. When the decoder runs inside an
 invocation, the gate's deadline also covers reading the body.
+
+## HTTP transport
+
+The optional `provider-http` feature provides `http::HttpTransport` for Rust
+provider adapters. Create one transport per trusted endpoint and reuse it
+across calls. Clones share a pool with at most eight idle sockets and a
+30-second idle timeout. Run `post_json` on a Tokio runtime with I/O and time
+enabled. Pass the encoded request, invocation limits and absolute deadline.
+
+The transport accepts HTTPS with certificate validation and HTTP at literal
+loopback addresses for local services. The host owns endpoint authorization,
+DNS and egress policy. Redirects, proxies, automatic retries and response
+decompression are disabled. Non-success responses expose only the HTTP status.
+The adapter interprets statuses and decodes and validates the provider's JSON.
+A transport failure after possible dispatch returns `AI_AMBIGUOUS_RESULT`.
+Dropping the future ends local waiting.
+
+```sh
+cargo test --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml --features provider-http
+```

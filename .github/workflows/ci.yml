@@ -78,7 +78,7 @@ jobs:
           mv ai-contract.json "$output/ai-contract.cdx.json"
           cd "$GITHUB_WORKSPACE/crates/datamorph-ai-runtime"
           "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx --format json \
-            --target all --spec-version 1.5 --override-filename ai-runtime
+            --all-features --target all --spec-version 1.5 --override-filename ai-runtime
           git diff --exit-code -- Cargo.lock
           mv ai-runtime.json "$output/ai-runtime.cdx.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -177,9 +177,9 @@ jobs:
           for crate in datamorph-ai-contract datamorph-ai-runtime; do
             manifest="crates/$crate/Cargo.toml"
             cargo fmt --manifest-path "$manifest" -- --check
-            cargo clippy --manifest-path "$manifest" --locked --all-targets -- \
+            cargo clippy --manifest-path "$manifest" --locked --all-targets --all-features -- \
               -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
-            cargo test --manifest-path "$manifest" --locked
+            cargo test --manifest-path "$manifest" --locked --all-features
           done
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
