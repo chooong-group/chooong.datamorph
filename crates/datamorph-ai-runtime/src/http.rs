@@ -5,8 +5,8 @@ use std::{fmt, net::IpAddr};
 
 use datamorph_ai_contract::{ErrorCode, Limits};
 use futures_util::stream;
-use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE};
-use reqwest::{Client, Url};
+use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_TYPE, HeaderMap};
+use reqwest::{Client, ClientBuilder, Url};
 
 use crate::response_stream::read_bounded_body;
 
@@ -42,6 +42,23 @@ impl HttpTransport {
     /// Trusted configuration must authorize the endpoint and manage its DNS and egress policy.
     /// Never construct the transport from record data or model output.
     pub fn new(endpoint: &str) -> Result<Self, ErrorCode> {
+        Self::from_url(Self::validated_url(endpoint)?)
+    }
+
+    pub(crate) fn at_origin(
+        origin: &str,
+        path: &str,
+        require_tls: bool,
+    ) -> Result<Self, ErrorCode> {
+        let mut endpoint = Self::validated_url(origin)?;
+        if endpoint.path() != "/" || (require_tls && endpoint.scheme() != "https") {
+            return Err(ErrorCode::SecurityViolation);
+        }
+        endpoint.set_path(path);
+        Self::from_url(endpoint)
+    }
+
+    fn validated_url(endpoint: &str) -> Result<Url, ErrorCode> {
         let endpoint = Url::parse(endpoint).map_err(|_| ErrorCode::SecurityViolation)?;
         let loopback = endpoint
             .host_str()
@@ -56,8 +73,18 @@ impl HttpTransport {
         {
             return Err(ErrorCode::SecurityViolation);
         }
+        Ok(endpoint)
+    }
 
-        let client = Client::builder()
+    fn from_url(endpoint: Url) -> Result<Self, ErrorCode> {
+        let client = Self::client_builder()
+            .build()
+            .map_err(|_| ErrorCode::ProviderUnavailable)?;
+        Ok(Self { client, endpoint })
+    }
+
+    fn client_builder() -> ClientBuilder {
+        Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -67,9 +94,19 @@ impl HttpTransport {
             .no_zstd()
             .pool_idle_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(8)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_tls(
+        &mut self,
+        peer: std::net::SocketAddr,
+        certificate: reqwest::Certificate,
+    ) {
+        self.client = Self::client_builder()
+            .resolve(self.endpoint.host_str().unwrap(), peer)
+            .tls_certs_only([certificate])
             .build()
-            .map_err(|_| ErrorCode::ProviderUnavailable)?;
-        Ok(Self { client, endpoint })
+            .unwrap();
     }
 
     /// Send an adapter-encoded JSON body on a Tokio runtime with I/O and time enabled.
@@ -80,6 +117,20 @@ impl HttpTransport {
         limits: Limits,
         deadline: Instant,
     ) -> Result<Vec<u8>, HttpError> {
+        self.post_json_with_headers(body, limits, deadline, HeaderMap::new())
+            .await
+    }
+
+    pub(crate) async fn post_json_with_headers(
+        &self,
+        body: Vec<u8>,
+        limits: Limits,
+        deadline: Instant,
+        headers: HeaderMap,
+    ) -> Result<Vec<u8>, HttpError> {
+        if self.endpoint.scheme() != "https" && headers.values().any(|value| value.is_sensitive()) {
+            return Err(HttpError::Exchange(ErrorCode::SecurityViolation));
+        }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(HttpError::Exchange(ErrorCode::Timeout));
@@ -90,6 +141,7 @@ impl HttpTransport {
         let response = self
             .client
             .post(self.endpoint.clone())
+            .headers(headers)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "application/json")
             .header(ACCEPT_ENCODING, "identity")

@@ -102,8 +102,8 @@ See the [offline AI example](examples/README.md#run-offline-ai-steps).
 Standard builds leave it disabled.
 
 Rust hosts can enable the standalone runtime's optional `provider-http`
-feature and register an [OpenAI-compatible Chat Completions adapter](crates/datamorph-ai-runtime/README.md#openai-compatible-chat-completions)
-for an approved endpoint that supports JSON mode.
+feature to use [native providers](crates/datamorph-ai-runtime/README.md#native-providers)
+for OpenAI, Anthropic, Azure OpenAI, Ollama, vLLM or llama.cpp.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) ·
 [Third-party notices](THIRD_PARTY_NOTICES.txt)

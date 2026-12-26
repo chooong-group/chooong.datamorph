@@ -339,6 +339,61 @@ Dropping the future ends local waiting.
 cargo test --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml --features provider-http
 ```
 
+## Native providers
+
+Enable `provider-http` and register a `native_provider::NativeProvider`
+with `NativeProvider::bind(backend, settings)`. The host supplies the
+model, one supported operation, task instructions, output mode and a
+positive per-call output token ceiling. Run the gate on Tokio with I/O
+and time enabled. Only disclose fields the host has approved.
+
+| Backend | Bound API path | Authentication |
+|---|---|---|
+| `OpenAi` | `https://api.openai.com/v1/chat/completions` | Bearer credential |
+| `Anthropic` | `https://api.anthropic.com/v1/messages` | Developer API key and Messages API version |
+| `AzureOpenAi` | `/openai/v1/chat/completions` | Azure resource API key |
+| `Ollama` | `/api/chat` | Local server without a key |
+| `Vllm` | `/v1/chat/completions` | Optional bearer credential |
+| `LlamaCpp` | `/v1/chat/completions` | Optional bearer credential |
+
+For Azure, pass the resource origin and use the deployment name as
+`model`. For the local servers, pass an origin such as
+`http://127.0.0.1:11434`; the adapter adds the API path. HTTPS is required
+for credentials. `Credential::new` takes an endpoint-scoped function
+from the host that returns the current authorized credential or `None`.
+The function runs only for a valid request about to be sent and should do
+bounded local work. Missing or invalid credentials yield
+`AI_SECURITY_VIOLATION`.
+
+- `JsonObject` uses each API's JSON mode where available. Anthropic uses
+  task instructions and local validation in this mode.
+- `JsonSchema` sends the host's schema in the provider's native format.
+  Choose a model that supports it and supply a schema accepted by that
+  model. The adapter sends the schema as supplied and uses the same
+  schema for local validation.
+- `Tool` selects a single result tool called `datamorph_result`.
+  DataMorph reads its arguments as output and never executes a tool.
+  Use a compatible model and chat template. vLLM also requires a
+  configured tool parser for named calls. Ollama's native chat
+  adapter accepts the JSON modes.
+
+The registry advertises the configured operation and one record per
+call. The Rust host can inspect `output_mode()` and `max_output_tokens()`.
+The provider sends the configured generation ceiling and rejects reported
+output over that ceiling. The invocation separately limits request and
+response bytes and holds one monotonic deadline. Input context limits
+depend on the model and its server configuration.
+
+The gate independently checks the result schema, field permissions and
+business rules. The token report uses prompt and completion tokens for
+Chat Completions, input and output tokens including prompt-cache tokens
+for Anthropic, and evaluation counts for Ollama. Incomplete counts remain
+unknown. The report provides token totals; provider-specific pricing for
+cache reads and writes requires the host's billing details.
+
+See the [TLS contract tests](src/native_provider/tests.rs) for registration
+and example requests for all six backends.
+
 ## OpenAI-compatible Chat Completions
 
 With `provider-http`, register an
