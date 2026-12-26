@@ -338,3 +338,30 @@ Dropping the future ends local waiting.
 ```sh
 cargo test --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml --features provider-http
 ```
+
+## OpenAI-compatible Chat Completions
+
+With `provider-http`, register an
+`openai_compatible::OpenAiCompatibleProvider` in the host's provider registry.
+Bind `HttpTransport` to the full, approved Chat Completions URL, for example
+`http://127.0.0.1:8000/v1/chat/completions`. The host supplies the model, one
+operation, task instructions and a positive `max_completion_tokens`.
+Use an endpoint that accepts OpenAI Chat Completions JSON mode
+(`response_format.type = "json_object"`) and `max_completion_tokens`.
+This adapter is for endpoints the Rust host can call without credentials.
+Run the gate on Tokio and pass only fields approved for disclosure.
+
+Each call sends one record's input as a user message and the host's
+instructions and result schema as system messages. The gate checks the
+returned JSON against the schema, permitted writes and business rules.
+DataMorph assigns the result to the original record ID. The adapter rejects
+tool calls, reports truncation and refusals as row errors, and preserves
+reported prompt and completion tokens. Missing usage stays unknown.
+This adapter sets the output token ceiling. Input token limits and cost
+accounting require additional provider support. An HTTP 429 reports an
+ambiguous outcome because the adapter cannot establish that the compatible
+server skipped inference.
+
+The [loopback integration test](tests/http.rs) exercises the provider through
+the public gate against an isolated Chat Completions fixture. Run it with
+`cargo test --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml --features provider-http --test http openai_compatible_chat`.

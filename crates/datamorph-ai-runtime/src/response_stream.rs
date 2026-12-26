@@ -22,17 +22,25 @@ pub(crate) async fn read_bounded_body<Chunk: AsRef<[u8]>>(
     let mut body = Vec::new();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk?;
-        let bytes = chunk.as_ref();
-        if bytes.len() > maximum - body.len() {
-            return Err(ErrorCode::BudgetExceeded);
-        }
-        let required = body.len() + bytes.len();
-        if required > body.capacity() {
-            let capacity = required.max(body.capacity().saturating_mul(2)).min(maximum);
-            body.try_reserve_exact(capacity - body.len())
-                .map_err(|_| ErrorCode::BudgetExceeded)?;
-        }
-        body.extend_from_slice(bytes);
+        append_bounded(&mut body, chunk.as_ref(), maximum)?;
     }
     Ok(body)
+}
+
+pub(crate) fn append_bounded(
+    body: &mut Vec<u8>,
+    bytes: &[u8],
+    maximum: usize,
+) -> Result<(), ErrorCode> {
+    if bytes.len() > maximum - body.len() {
+        return Err(ErrorCode::BudgetExceeded);
+    }
+    let required = body.len() + bytes.len();
+    if required > body.capacity() {
+        let capacity = required.max(body.capacity().saturating_mul(2)).min(maximum);
+        body.try_reserve_exact(capacity - body.len())
+            .map_err(|_| ErrorCode::BudgetExceeded)?;
+    }
+    body.extend_from_slice(bytes);
+    Ok(())
 }

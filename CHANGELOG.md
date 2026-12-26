@@ -20,6 +20,8 @@
   an explicit versioned host configuration.
 - Add an optional asynchronous HTTP transport for Rust provider adapters with
   connection reuse, invocation deadlines and bounded response reads.
+- Let Rust hosts register a provider for OpenAI-compatible Chat Completions
+  endpoints with JSON mode and local result validation.
 - Publish AI review and quarantine diagnostics with results and errors in
   POSIX file plans. Rust and Python recovery verify all four artifacts.
 - Run provider batches through the standalone Rust AI Gate to validate result

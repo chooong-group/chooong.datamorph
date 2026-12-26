@@ -25,6 +25,8 @@ mod disclosure;
 #[cfg(feature = "provider-http")]
 pub mod http;
 mod issue_output;
+#[cfg(feature = "provider-http")]
+pub mod openai_compatible;
 mod rate_limit;
 mod response_reuse;
 mod response_stream;
