@@ -182,6 +182,10 @@ cat "$demo/result.ndjson"
 
 ## Integration examples
 
+The [Local ML example](../crates/datamorph-ai-ml/README.md#run-the-example)
+uses the synthetic models in [local-ml](local-ml/) for native offline
+embeddings and a CPU or accelerator comparison.
+
 ```bash
 uv run --frozen --no-sync python examples/orders/run.py
 uv run --frozen --no-sync python examples/error_handling.py

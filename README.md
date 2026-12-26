@@ -106,6 +106,8 @@ feature to use [native providers](crates/datamorph-ai-runtime/README.md#native-p
 for OpenAI, Anthropic, Azure OpenAI, Ollama, vLLM or llama.cpp.
 The [Pydantic AI sidecar](sidecars/pydantic-ai/README.md) runs as a separate
 optional service and uses the same provider contract.
+The standalone [Local ML crate](crates/datamorph-ai-ml/README.md) provides
+offline ONNX embeddings, vector search, classifiers and anomaly detection.
 
 [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Apache-2.0 license](LICENSE) ·
 [Third-party notices](THIRD_PARTY_NOTICES.txt)

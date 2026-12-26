@@ -49,7 +49,7 @@ jobs:
           cargo install cargo-audit --version 0.22.1 --locked --root "$RUNNER_TEMP/rustsec"
           audit="$RUNNER_TEMP/rustsec/bin/cargo-audit"
           audit_log="$RUNNER_TEMP/rustsec-audit.log"
-          for lockfile in datamorph-core/Cargo.lock crates/datamorph-ai-{contract,runtime}/Cargo.lock; do
+          for lockfile in datamorph-core/Cargo.lock crates/datamorph-ai-{contract,runtime,ml}/Cargo.lock; do
             if "$audit" audit --file "$lockfile" 2>&1 | tee "$audit_log"; then
               continue
             fi
@@ -81,6 +81,11 @@ jobs:
             --all-features --target all --spec-version 1.5 --override-filename ai-runtime
           git diff --exit-code -- Cargo.lock
           mv ai-runtime.json "$output/ai-runtime.cdx.json"
+          cd "$GITHUB_WORKSPACE/crates/datamorph-ai-ml"
+          "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx --format json \
+            --all-features --target all --spec-version 1.5 --override-filename ai-ml
+          git diff --exit-code -- Cargo.lock
+          mv ai-ml.json "$output/ai-ml.cdx.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-sbom
@@ -222,6 +227,32 @@ jobs:
         run: |
           docker build --tag datamorph-pydantic-ai:ci sidecars/pydantic-ai
           docker run --rm datamorph-pydantic-ai:ci --help
+  local-ml:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tooling
+      - name: Check standalone local ML
+        run: |
+          manifest="crates/datamorph-ai-ml/Cargo.toml"
+          cargo fmt --manifest-path "$manifest" -- --check
+          cargo clippy --locked --manifest-path "$manifest" --all-features --all-targets -- \
+            -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
+          cargo test --locked --manifest-path "$manifest" --all-features
+      - name: Run real ONNX inference using only the pinned shared library
+        run: |
+          printf '%s\n' \
+            'onnxruntime==1.31.1 --hash=sha256:74a6a52994616c4d18b33db1e13c226333a70a6ba07480a5cab9c2a50dff1430' \
+            > "$RUNNER_TEMP/datamorph-onnx-requirements.txt"
+          uv pip install --no-deps --require-hashes --python 3.13 \
+            --target "$RUNNER_TEMP/datamorph-onnx" -r "$RUNNER_TEMP/datamorph-onnx-requirements.txt"
+          export DATAMORPH_ONNX_LIBRARY="$RUNNER_TEMP/datamorph-onnx/onnxruntime/capi/libonnxruntime.so.1.31.1"
+          test -f "$DATAMORPH_ONNX_LIBRARY"
+          cargo test --locked --manifest-path crates/datamorph-ai-ml/Cargo.toml \
+            --features onnx --test onnx -- --ignored
   performance:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

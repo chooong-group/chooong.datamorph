@@ -1,0 +1,27 @@
+[
+  {
+    "key": {
+      "name": "text-fixture",
+      "version": "1.0.0"
+    },
+    "graph": {
+      "path": "embedding.onnx",
+      "sha256": "5db4f58aadce980c6f0a4207a8358ae4ece0ff103faf52037f41a323083f0b9f"
+    },
+    "tokenizer": {
+      "path": "tokenizer.json",
+      "sha256": "dd3f7d572dc44f6052e27e6a132c1884affe3cc8f20de0a4e913dbf4b61bfe14"
+    }
+  },
+  {
+    "key": {
+      "name": "projection-fixture",
+      "version": "1.0.0"
+    },
+    "graph": {
+      "path": "projection.onnx",
+      "sha256": "7d8b54392367fd7d7be05b24a2b60a22dff6d58719ca0fdf3bc4da8d9d9638b8"
+    },
+    "tokenizer": null
+  }
+]
