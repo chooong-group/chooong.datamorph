@@ -63,6 +63,16 @@ impl<P: Provider> CachedProvider<P> {
         }
     }
 
+    /// Physically evict expired entries from this tenant's cache even while idle.
+    /// Hosts with timed retention requirements call this from their scheduler.
+    pub fn purge_expired(&self) -> Result<(), ErrorCode> {
+        self.cache
+            .lock()
+            .map_err(|_| ErrorCode::ProviderUnavailable)?
+            .purge(self.policy, Instant::now());
+        Ok(())
+    }
+
     fn find(&self, key: &[u8]) -> Option<Arc<[u8]>> {
         let mut cache = self.cache.lock().ok()?;
         cache.purge(self.policy, Instant::now());

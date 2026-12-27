@@ -494,6 +494,16 @@ fn file_checkpoints_resume_a_gate_and_preserve_pending_claims() {
 
     symlink(directory.join("1.json"), directory.join("3.json")).unwrap();
     assert_eq!(run(3, "live").err(), Some(ErrorCode::SecurityViolation));
+    let expired = open().with_resume_deadline(std::time::UNIX_EPOCH);
+    assert!(matches!(
+        expired.claim(1),
+        Err(ErrorCode::SecurityViolation)
+    ));
+    assert!(matches!(
+        expired.claim(4),
+        Err(ErrorCode::SecurityViolation)
+    ));
+    assert!(!directory.join("4.json").exists());
 }
 
 #[cfg(unix)]
@@ -524,7 +534,7 @@ mod file_pipeline {
         fs::write(
             root.path().join("input.ndjson"),
             concat!(
-                "{\"name\":\"first\",\"private\":\"local-only\"}\n",
+                "{\"name\":\"first@example.test\",\"private\":\"local-only\"}\n",
                 "{\"name\":\"second\",\"private\":\"local-only\"}\n"
             ),
         )
@@ -608,9 +618,13 @@ mod file_pipeline {
             business_rules: Box::new(|id, _| id == 0),
         };
         pipeline
-            .compile_with_ai(
+            .compile_with_ai_columns(
                 &NativePlugins::default(),
-                [("classify".to_owned(), step)].into(),
+                [(
+                    "classify".to_owned(),
+                    rust::ai_gate::AiColumnStep::from(step).with_pii_mask(),
+                )]
+                .into(),
             )
             .unwrap()
     }
@@ -706,7 +720,7 @@ mod file_pipeline {
             serde_json::from_str(&fs::read_to_string(report.output_file).unwrap()).unwrap();
         assert_eq!(
             result,
-            json!({"name": "FIRST", "private": "local-only", "category": "approved"})
+            json!({"name": "FIRST@EXAMPLE.TEST", "private": "local-only", "category": "approved"})
         );
         let error: Value =
             serde_json::from_str(&fs::read_to_string(report.error_file.unwrap()).unwrap()).unwrap();
@@ -746,7 +760,7 @@ mod file_pipeline {
 
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
-        for (id, name) in ["FIRST", "SECOND"].into_iter().enumerate() {
+        for (id, name) in ["[redacted]", "SECOND"].into_iter().enumerate() {
             let request = &calls[id]["request"];
             assert_eq!(request["batch_id"], id);
             assert_eq!(

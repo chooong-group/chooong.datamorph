@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- Check native provider connection addresses and support endpoint-scoped TLS
+  trust and client certificates. The sidecar requires approved input fields
+  and an output schema for authenticated listeners.
+- Mask sensitive data before AI dispatch when configured, bound JSON
+  serialization and transport chunks, and provide payload-free provider audit
+  events and checkpoint resume deadlines.
+
 ### Added
 
 - Draft, compare, dry-run and approve schema mappings with the optional native

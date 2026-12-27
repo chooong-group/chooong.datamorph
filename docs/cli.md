@@ -73,6 +73,9 @@ Each host step takes either `operation` plus `output_schema`, or a
 for example `{"classify":{"labels":["lighting","tools"]}}`. The two
 parameter-free profiles are `"validate"` and `"detect_anomaly"`. A
 `repair` profile writes its proposal to a new column at that step.
+Set `mask_input_pii: true` on a host step binding to mask recognized
+email addresses, international phone numbers and bearer values from its
+approved input column before sending it to the provider.
 [All 12 standard operations](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#run-all-standard-ai-operations).
 
 `datamorph-native schema` exports the v1 configuration JSON Schema.

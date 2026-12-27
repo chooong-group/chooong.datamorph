@@ -64,12 +64,15 @@ def decode(data: bytes | str) -> Json:
         raise BadWire("Invalid JSON") from None
 
 
-def encode(value: Json, maximum: int | None = None) -> bytes:
+def encode(
+    value: Json, maximum: int | None = None, *, sort_keys: bool = False
+) -> bytes:
     encoder = simplejson.JSONEncoder(
         use_decimal=True,
         allow_nan=False,
         separators=(",", ":"),
         ensure_ascii=True,
+        sort_keys=sort_keys,
     )
     if maximum is None:
         return encoder.encode(value).encode("ascii")

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import ssl
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
+from jsonschema.exceptions import SchemaError
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
@@ -16,7 +18,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from .adapter import Limits
 from .service import create_app
 from .upstream import openai_model
-from .wire import OPERATIONS
+from .wire import OPERATIONS, BadWire, WireSize, decode, object_value
 
 
 def is_loopback(host: str) -> bool:
@@ -61,6 +63,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--bearer-file", type=Path)
     parser.add_argument("--tls-cert", type=Path)
     parser.add_argument("--tls-key", type=Path)
+    parser.add_argument("--tls-client-ca", type=Path)
+    parser.add_argument("--input-field", action="append", default=None)
+    parser.add_argument("--output-schema-file", type=Path)
     parser.add_argument("--otlp-traces-url")
     defaults = Limits()
     for name, default in (
@@ -108,6 +113,7 @@ def main() -> None:
             or (not is_loopback(args.host) and not with_tls)
             or ((not is_loopback(args.host) or with_tls) and args.bearer_file is None)
             or (args.bearer_file is not None and not with_tls)
+            or (args.tls_client_ca is not None and not with_tls)
         ):
             raise ValueError("Network listeners and bearer credentials require TLS")
         validate_upstream(args.model_url, args.model_key_file)
@@ -130,7 +136,11 @@ def main() -> None:
                 BatchSpanProcessor(OTLPSpanExporter(endpoint=args.otlp_traces_url))
             )
         model = openai_model(
-            args.model, args.model_url, api_key, limits.max_response_bytes
+            args.model,
+            args.model_url,
+            api_key,
+            limits.max_response_bytes,
+            limits.max_request_bytes,
         )
         app = create_app(
             model=model,
@@ -138,6 +148,14 @@ def main() -> None:
             instructions=_text_file(args.instructions_file, limits.max_request_bytes),
             limits=limits,
             bearer=bearer,
+            input_fields=frozenset(args.input_field)
+            if args.input_field is not None
+            else None,
+            output_schema=object_value(
+                decode(_text_file(args.output_schema_file, limits.max_request_bytes))
+            )
+            if args.output_schema_file is not None
+            else None,
             tracer=traces.get_tracer("datamorph.sidecar"),
         )
         uvicorn.run(
@@ -147,10 +165,15 @@ def main() -> None:
             limit_concurrency=limits.active_batches + 8,
             ssl_certfile=args.tls_cert,
             ssl_keyfile=args.tls_key,
+            ssl_ca_certs=args.tls_client_ca,
+            ssl_cert_reqs=ssl.CERT_REQUIRED
+            if args.tls_client_ca is not None
+            else ssl.CERT_NONE,
+            proxy_headers=False,
             access_log=False,
             server_header=False,
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, BadWire, WireSize, SchemaError):
         parser.exit(2, "Invalid sidecar configuration or inaccessible file.\n")
     finally:
         traces.shutdown()

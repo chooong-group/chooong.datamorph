@@ -10,6 +10,8 @@ use serde_json::value::RawValue;
 pub struct FieldDisclosureProvider<P> {
     upstream: P,
     input_fields: BTreeSet<String>,
+    confidential_fields: BTreeSet<String>,
+    mask_text: bool,
 }
 
 impl<P: Provider> FieldDisclosureProvider<P> {
@@ -17,15 +19,48 @@ impl<P: Provider> FieldDisclosureProvider<P> {
         Self {
             upstream,
             input_fields,
+            confidential_fields: BTreeSet::new(),
+            mask_text: false,
         }
+    }
+
+    /// Redact entire classified fields and detect common PII in all other disclosed text.
+    /// The wrapper must sit outside any cache, recorder, audit sink and transport.
+    pub fn with_pii_mask(
+        mut self,
+        confidential_fields: BTreeSet<String>,
+    ) -> Result<Self, ErrorCode> {
+        if !confidential_fields.is_subset(&self.input_fields) {
+            return Err(ErrorCode::SecurityViolation);
+        }
+        self.confidential_fields = confidential_fields;
+        self.mask_text = true;
+        Ok(self)
     }
 
     fn project(&self, record: &Record) -> Result<Record, ErrorCode> {
         let mut fields: BTreeMap<String, &RawValue> =
             serde_json::from_str(record.input.get()).map_err(|_| ErrorCode::SecurityViolation)?;
         fields.retain(|name, _| self.input_fields.contains(name));
-        let input =
-            serde_json::value::to_raw_value(&fields).map_err(|_| ErrorCode::SecurityViolation)?;
+        let input = if self.mask_text {
+            let masked = fields
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = if self.confidential_fields.contains(&name) && value.get() != "null"
+                    {
+                        serde_json::value::to_raw_value(crate::pii::redact_field())
+                            .map_err(|_| ErrorCode::SecurityViolation)?
+                    } else {
+                        crate::pii::mask_json(value, 0)?
+                    };
+                    Ok((name, value))
+                })
+                .collect::<Result<BTreeMap<_, _>, ErrorCode>>()?;
+            serde_json::value::to_raw_value(&masked)
+        } else {
+            serde_json::value::to_raw_value(&fields)
+        }
+        .map_err(|_| ErrorCode::SecurityViolation)?;
         Ok(Record {
             id: record.id,
             input,

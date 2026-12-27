@@ -519,3 +519,45 @@ fn checkpoint_write_failure_leaves_the_batch_pending_without_redispatch() {
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
 }
+
+#[test]
+fn fuzz_wire_parsers_with_reproducible_mutations() {
+    let limits = limits();
+    let request = Request::from_json(REQUEST, limits).unwrap();
+    let response = br#"{"version":"1","batch_id":13,"outcomes":[{"success":{"id":8,"output":{}}},{"success":{"id":2,"output":{}}}]}"#;
+    Response::from_json(response, &request, limits).expect("valid response seed");
+    // A deterministic corpus extends truncation with byte insertions, deletions and
+    // replacements. Any accepted message must round-trip and retain correlation.
+    let mut rng = 0xff52_1227_u64;
+    let mut random = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    for seed in [REQUEST, response] {
+        for _ in 0..1024 {
+            let mut bytes = seed.to_vec();
+            for _ in 0..=random() % 3 {
+                let position = (random() as usize) % bytes.len();
+                let byte = random() as u8;
+                match random() % 3 {
+                    0 => bytes[position] = byte,
+                    1 => {
+                        bytes.remove(position);
+                    }
+                    _ => bytes.insert(position, byte),
+                }
+            }
+            if seed == REQUEST {
+                if let Ok(parsed) = Request::from_json(&bytes, limits) {
+                    let encoded = serde_json::to_vec(&parsed).unwrap();
+                    Request::from_json(&encoded, limits).unwrap();
+                }
+            } else if let Ok(parsed) = Response::from_json(&bytes, &request, limits) {
+                let encoded = serde_json::to_vec(&parsed).unwrap();
+                Response::from_json(&encoded, &request, limits).unwrap();
+            }
+        }
+    }
+}

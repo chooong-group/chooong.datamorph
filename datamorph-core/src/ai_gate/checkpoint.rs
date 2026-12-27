@@ -3,6 +3,7 @@ use std::io;
 use std::num::NonZeroU32;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use super::contract::{CheckpointClaim, CheckpointStore, ErrorCode, Limits, RecordedExchange};
 use crate::publication::{prepare_permissions, sync_directory};
@@ -17,6 +18,7 @@ pub struct FileCheckpointStore {
     owner: u32,
     limits: Limits,
     maximum_exchange_bytes: NonZeroU32,
+    resume_until: Option<SystemTime>,
 }
 
 impl FileCheckpointStore {
@@ -47,7 +49,25 @@ impl FileCheckpointStore {
             owner,
             limits,
             maximum_exchange_bytes,
+            resume_until: None,
         })
+    }
+
+    /// Apply the run's fixed retention deadline. The host must persist this
+    /// deadline with the run identity and reuse it on every reopen.
+    pub fn with_resume_deadline(mut self, deadline: SystemTime) -> Self {
+        self.resume_until = Some(deadline);
+        self
+    }
+
+    fn check_resume_deadline(&self) -> Result<(), ErrorCode> {
+        if self
+            .resume_until
+            .is_some_and(|deadline| SystemTime::now() >= deadline)
+        {
+            return Err(ErrorCode::SecurityViolation);
+        }
+        Ok(())
     }
 
     fn batch_path(&self, batch_id: u32) -> PathBuf {
@@ -85,6 +105,7 @@ impl FileCheckpointStore {
 
 impl CheckpointStore for FileCheckpointStore {
     fn claim(&self, batch_id: u32) -> Result<CheckpointClaim, ErrorCode> {
+        self.check_resume_deadline()?;
         let path = self.batch_path(batch_id);
         match OpenOptions::new()
             .write(true)
@@ -113,6 +134,7 @@ impl CheckpointStore for FileCheckpointStore {
     }
 
     fn complete(&self, batch_id: u32, exchange: &RecordedExchange) -> Result<(), ErrorCode> {
+        self.check_resume_deadline()?;
         let path = self.batch_path(batch_id);
         let (_, pending) = self.read_entry(&path)?;
         if !pending {

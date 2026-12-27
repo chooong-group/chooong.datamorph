@@ -2227,3 +2227,95 @@ fn replayed_results_must_pass_the_current_gate_policy() {
         ]
     ));
 }
+
+#[test]
+fn disclosed_data_is_masked_before_cache_and_recording_and_audit_has_no_payload() {
+    use datamorph_ai_runtime::{AuditEvent, AuditedProvider};
+
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let fixture = ScriptedProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        script: ProviderScript::BatchFailures(Vec::new()),
+        attempts: attempts.clone(),
+    };
+    let recordings = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&recordings);
+    let recorder = RecordingProvider::new(fixture, move |exchange: &RecordedExchange| {
+        let mut bytes = Vec::new();
+        exchange.write_to(&mut bytes, limit(4096))?;
+        store.lock().unwrap().push(bytes);
+        Ok(())
+    });
+    let cache = CachedProvider::new(
+        recorder,
+        CachePolicy {
+            ttl_ms: limit(3000),
+            max_entries: limit(4),
+            max_bytes: limit(8192),
+        },
+    );
+    let journal = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&journal);
+    let audited = AuditedProvider::new(cache, move |entry: AuditEvent| {
+        sink.lock()
+            .unwrap()
+            .push(serde_json::to_string(&entry).unwrap());
+        Ok(())
+    });
+    let secured =
+        FieldDisclosureProvider::new(audited, ["note".into(), "identifier".into()].into())
+            .with_pii_mask(["identifier".into()].into())
+            .unwrap();
+    let mut registry = Registry::default();
+    registry
+        .register("fixture".into(), Box::new(secured))
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "fixture",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".into()].into(),
+        limits: limits(),
+    };
+    for (batch, mailbox) in [(1, "first@example.test"), (2, "second@example.test")] {
+        let input = raw(&format!(
+            r#"{{"note":{{"email":"{mailbox}","amount":{EXACT}}},"identifier":12345,"private":"synthetic-private"}}"#
+        ));
+        let result = run_ready(gate.run(
+            batch,
+            vec![Record { id: 8, input }],
+            Instant::now() + Duration::from_secs(2),
+            |_, _| true,
+        ))
+        .unwrap();
+        assert!(matches!(&result.outcomes[0], GateOutcome::Accepted { .. }));
+    }
+    let attempts = attempts.lock().unwrap();
+    let [attempt] = attempts.as_slice() else {
+        panic!("both versions must share only the masked cache key");
+    };
+    let sent = Request::from_json(&attempt.body, limits()).unwrap();
+    assert_eq!(
+        sent.records[0].input.get(),
+        format!(
+            r#"{{"identifier":"[redacted]","note":{{"amount":{EXACT},"email":"[redacted]"}}}}"#
+        )
+    );
+    let recordings = recordings.lock().unwrap();
+    let [exchange] = recordings.as_slice() else {
+        panic!("one real exchange");
+    };
+    let exchange = std::str::from_utf8(exchange).unwrap();
+    assert!(!exchange.contains("example.test") && !exchange.contains("synthetic-private"));
+    assert!(exchange.contains(EXACT) && exchange.contains("[redacted]"));
+    let journal = journal.lock().unwrap();
+    assert_eq!(journal.len(), 4);
+    assert!(journal[0].contains("\"phase\":\"started\""));
+    assert!(journal[1].contains("\"completed\""));
+    assert!(
+        journal
+            .iter()
+            .all(|entry| !entry.contains("redacted") && !entry.contains(EXACT))
+    );
+}

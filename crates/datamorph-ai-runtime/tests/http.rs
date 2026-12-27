@@ -12,7 +12,7 @@ use datamorph_ai_runtime::openai_compatible::OpenAiCompatibleProvider;
 use datamorph_ai_runtime::{Gate, GateOutcome};
 use serde_json::{Value, json, value::RawValue};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 
 const LIMITS: Limits = Limits {
     max_records: NonZeroU32::MIN,
@@ -38,7 +38,10 @@ async fn local_endpoint(path: &str) -> (TcpListener, HttpTransport) {
     (listener, HttpTransport::new(&endpoint).unwrap())
 }
 
-async fn read_request(connection: &mut BufReader<TcpStream>, path: &str) -> Vec<u8> {
+async fn read_request(
+    connection: &mut BufReader<impl AsyncReadExt + Unpin>,
+    path: &str,
+) -> Vec<u8> {
     let mut line = String::new();
     connection.read_line(&mut line).await.unwrap();
     assert_eq!(line, format!("POST {path} HTTP/1.1\r\n"));
@@ -331,4 +334,121 @@ fn openai_compatible_chat_preserves_the_gate_contract() {
         );
         server.await.unwrap();
     });
+}
+
+#[test]
+fn tls_client_identity_is_required_by_the_approved_endpoint() {
+    use datamorph_ai_runtime::http::EndpointOptions;
+    use rcgen::{
+        BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    };
+    use std::sync::Arc;
+    use tokio_rustls::TlsAcceptor;
+    use tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer;
+    use tokio_rustls::rustls::{
+        RootCertStore, ServerConfig, crypto::aws_lc_rs, server::WebPkiClientVerifier,
+    };
+
+    run_test(async {
+        let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("https://{}/inference", local.local_addr().unwrap());
+        let mut ca_params = CertificateParams::default();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate().unwrap();
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let server_key = KeyPair::generate().unwrap();
+        let server = CertificateParams::new(vec!["127.0.0.1".into()])
+            .unwrap()
+            .signed_by(&server_key, &issuer)
+            .unwrap();
+        let mut client_params = CertificateParams::default();
+        client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let client_key = KeyPair::generate().unwrap();
+        let certificate = client_params.signed_by(&client_key, &issuer).unwrap();
+        fn pem(kind: &str, der: &[u8]) -> String {
+            let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der);
+            format!("-----BEGIN {kind}-----\n{encoded}\n-----END {kind}-----\n")
+        }
+        let identity = pem("CERTIFICATE", certificate.der())
+            + &pem("PRIVATE KEY", &client_key.serialize_der());
+
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let mut roots = RootCertStore::empty();
+        roots.add(ca.der().clone()).unwrap();
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+                .build()
+                .unwrap();
+        let server = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![server.der().clone()],
+                PrivatePkcs8KeyDer::from(server_key.serialize_der()).into(),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+
+        let server = tokio::spawn(async move {
+            let (socket, _) = local.accept().await.unwrap();
+            assert!(acceptor.accept(socket).await.is_err());
+            let (socket, _) = local.accept().await.unwrap();
+            let socket = acceptor.accept(socket).await.unwrap();
+            assert_eq!(socket.get_ref().1.peer_certificates().unwrap().len(), 1);
+            let mut socket = BufReader::new(socket);
+            assert_eq!(read_request(&mut socket, "/inference").await, b"{}");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        });
+        let options = || {
+            EndpointOptions::default()
+                .with_private_ca(pem("CERTIFICATE", ca.der()).as_bytes())
+                .unwrap()
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let unauthenticated = HttpTransport::with_options(&uri, options()).unwrap();
+        assert!(
+            unauthenticated
+                .post_json(b"{}".to_vec(), LIMITS, deadline)
+                .await
+                .is_err()
+        );
+        let client = HttpTransport::with_options(
+            &uri,
+            options().with_client_identity(identity.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            client
+                .post_json(b"{}".to_vec(), LIMITS, deadline)
+                .await
+                .unwrap(),
+            b"{}"
+        );
+        server.await.unwrap();
+    });
+}
+
+#[test]
+fn default_endpoint_policy_denies_nonpublic_service_addresses() {
+    use datamorph_ai_runtime::http::EndpointOptions;
+    for uri in [
+        "https://10.30.0.2/v1/invoke",
+        "https://[fd42::2]/v1/invoke",
+        "https://192.0.2.10/v1/invoke",
+        "https://[::ffff:10.30.0.2]/v1/invoke",
+    ] {
+        assert!(matches!(
+            HttpTransport::new(uri),
+            Err(ErrorCode::SecurityViolation)
+        ));
+    }
+    let approved = EndpointOptions::default()
+        .pin_peer("10.30.0.2".parse().unwrap())
+        .unwrap();
+    assert!(HttpTransport::with_options("https://10.30.0.2/v1/invoke", approved).is_ok());
 }

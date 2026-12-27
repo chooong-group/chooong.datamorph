@@ -40,7 +40,8 @@ service's configured `--records` or lower.
   settings. The Rust client also enforces its original monotonic deadline.
   A completed run returns 200 with the correlated provider response.
 - Malformed requests, missing authorization, resource limits, unsupported
-  operations, unavailable admission and timeout return 400, 401, 413, 422, 503
+  operations, unapproved schemas, unavailable admission and timeout return 400,
+  401, 403, 413, 422, 503
   or 504. Unexpected failures after possible dispatch return 502. Error bodies
   are empty. A disconnected client cancels pending local model futures.
   Upstream cancellation depends on the model service.
@@ -76,11 +77,20 @@ docker run --rm --entrypoint /app/.venv/bin/datamorph-pydantic-ai \
 ```
 
 The service runs as UID and GID 65532. For a listener reachable from outside the
-container, set `--host 0.0.0.0 --tls-cert /run/secrets/tls.crt
---tls-key /run/secrets/tls.key --bearer-file /run/secrets/sidecar-token`.
-Mount the files and instructions read-only with permissions for that UID.
-Publish only the desired interface and port. The Rust client uses verified
-HTTPS and obtains the bearer credential from the host.
+container, configure `--host 0.0.0.0`, `--tls-cert`, `--tls-key` and
+`--bearer-file`. Pass `--input-field` once for each approved field and set
+`--output-schema-file` to the operator-approved JSON Schema. The sidecar
+rejects a request with a different schema and drops extra input fields before
+calling the model. Add `--tls-client-ca` to require mutual TLS as well as a
+bearer token. Mount the files and instructions read-only with permissions for
+the service UID. In Rust, use `SidecarProvider::bind_with_options` to supply a
+client identity or pin an approved private service address.
+
+The bundled model client pins each HTTPS connection to a checked public
+address and verifies the certificate against the original hostname.
+Plaintext model traffic is confined to an explicitly configured literal
+loopback address. Hosts supplying another model adapter are responsible for
+that adapter's network and credential policy.
 
 ## Contract tests and comparison
 

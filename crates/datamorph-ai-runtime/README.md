@@ -468,3 +468,24 @@ server skipped inference.
 The [loopback integration test](tests/http.rs) exercises the provider through
 the public gate against an isolated Chat Completions fixture. Run it with
 `cargo test --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml --features provider-http --test http openai_compatible_chat`.
+
+
+## Securing a provider binding
+
+Keep one set of provider instances, caches and audit stores per authenticated
+tenant. Configure the tenant association in the host, outside the provider
+wire format. Wrap the complete provider stack in `FieldDisclosureProvider`.
+Its optional `with_pii_mask` redacts host-classified fields and detects common
+PII in other JSON text, without converting numeric values to binary floats.
+Place `AuditedProvider` inside that boundary. Its append callback receives
+metadata only and must be bounded and tenant-local. A failure to write the
+initial event prevents dispatch. A failure after dispatch is reported as an
+ambiguous result. An initial event may also remain after cancellation.
+
+Use `http::EndpointOptions` with the native or sidecar HTTP binding to configure
+a pinned HTTPS peer, a private CA or a PEM client identity. HTTPS names are
+checked independently of address pinning. Supply endpoint options only from
+trusted host configuration. Set request and response budgets, concurrency,
+deadlines, token ceilings and cache TTL when installing adapters. See the
+[repository security notes](../../SECURITY.md#ai-providers) for storage and
+retention requirements.

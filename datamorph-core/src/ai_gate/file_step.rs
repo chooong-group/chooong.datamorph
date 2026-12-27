@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::pin;
@@ -11,7 +12,7 @@ use polars_arrow::array::{
 };
 use polars_arrow::datatypes::ArrowDataType;
 use serde::Serialize;
-use serde_json::value::{RawValue, to_raw_value};
+use serde_json::value::RawValue;
 
 use super::contract::{ErrorCode, Limits, Operation, OutputSchema, Record, Registry};
 use super::{FieldUpdates, Gate, GateOutcome};
@@ -66,6 +67,7 @@ pub struct AiColumnStep {
     pub(crate) settings: AiTextStep,
     output_type: OutputType,
     require_new_output: bool,
+    mask_input_pii: bool,
 }
 
 impl From<AiTextStep> for AiColumnStep {
@@ -95,12 +97,20 @@ impl AiColumnStep {
             settings,
             output_type,
             require_new_output: false,
+            mask_input_pii: false,
         }
     }
 
     /// Reject a plan that would overwrite an existing column at this step.
     pub fn require_new_output(mut self) -> Self {
         self.require_new_output = true;
+        self
+    }
+
+    /// Mask recognized PII from the explicitly approved source column before
+    /// the provider registry can dispatch, cache or record the request.
+    pub fn with_pii_mask(mut self) -> Self {
+        self.mask_input_pii = true;
         self
     }
 
@@ -193,32 +203,46 @@ impl AiColumnStep {
             budget.deadline().map_err(component)?;
             let id = u32::try_from(indices.value(row))
                 .map_err(|_| ExecutionError::Resource("AI source index exceeds UInt32"))?;
+            let maximum = settings.limits.max_request_bytes.get() as usize;
             let value = input.value(row);
-            let result = if matches!(value, Some(InputValue::Text(text))
-                if text.len() >= settings.limits.max_request_bytes.get() as usize)
+            let record = if matches!(&value, Some(InputValue::Text(text)) if text.len() >= maximum)
             {
                 Err(ErrorCode::BudgetExceeded)
             } else {
-                let input =
-                    to_raw_value(&BTreeMap::from([(settings.input_column.as_str(), value)]))
-                        .map_err(component)?;
-                let deadline = Instant::now()
-                    .checked_add(settings.timeout)
-                    .ok_or(ExecutionError::Configuration("invalid AI timeout"))?;
-                let call = gate.run(
-                    id,
-                    vec![Record { id, input }],
-                    deadline,
-                    &settings.business_rules,
-                );
-                wait(call, budget)?.and_then(|result| match result.outcomes.as_slice() {
-                    [GateOutcome::Accepted { updates, .. }] => updates
-                        .get(&settings.output_column)
-                        .ok_or(ErrorCode::InvalidOutput)
-                        .and_then(|raw| values.push(raw)),
-                    [GateOutcome::Rejected { error, .. }] => Err(*error),
-                    _ => Err(ErrorCode::BatchMismatch),
+                let value = value.map(|value| match value {
+                    InputValue::Text(Cow::Borrowed(text)) if self.mask_input_pii => {
+                        InputValue::Text(super::mask_pii(text))
+                    }
+                    value => value,
+                });
+                // This host-approved binding projects exactly one field, regardless of
+                // the other columns present in the record or in the pipeline config.
+                super::encode_bounded_json(
+                    &BTreeMap::from([(settings.input_column.as_str(), value)]),
+                    maximum,
+                )
+                .and_then(|bytes| {
+                    serde_json::from_slice::<Box<RawValue>>(&bytes)
+                        .map_err(|_| ErrorCode::SecurityViolation)
                 })
+                .map(|input| Record { id, input })
+            };
+            let result = match record {
+                Ok(record) => {
+                    let deadline = Instant::now()
+                        .checked_add(settings.timeout)
+                        .ok_or(ExecutionError::Configuration("invalid AI timeout"))?;
+                    let call = gate.run(id, vec![record], deadline, &settings.business_rules);
+                    wait(call, budget)?.and_then(|result| match result.outcomes.as_slice() {
+                        [GateOutcome::Accepted { updates, .. }] => updates
+                            .get(&settings.output_column)
+                            .ok_or(ErrorCode::InvalidOutput)
+                            .and_then(|raw| values.push(raw)),
+                        [GateOutcome::Rejected { error, .. }] => Err(*error),
+                        _ => Err(ErrorCode::BatchMismatch),
+                    })
+                }
+                Err(error) => Err(error),
             };
             match result {
                 Ok(bytes) => {
@@ -266,7 +290,7 @@ pub(crate) fn is_ai_file_step(plugin: &str) -> bool {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum InputValue<'a> {
-    Text(&'a str),
+    Text(Cow<'a, str>),
     Boolean(bool),
     Int64(i64),
     UInt64(u64),
@@ -293,7 +317,9 @@ impl<'a> InputColumn<'a> {
 
     fn value(&self, row: usize) -> Option<InputValue<'_>> {
         match self {
-            Self::Text(values) => values.get(row).map(InputValue::Text),
+            Self::Text(values) => values
+                .get(row)
+                .map(|value| InputValue::Text(Cow::Borrowed(value))),
             Self::Boolean(values) => values.get(row).map(InputValue::Boolean),
             Self::Int64(values) => values.get(row).map(InputValue::Int64),
             Self::UInt64(values) => values.get(row).map(InputValue::UInt64),

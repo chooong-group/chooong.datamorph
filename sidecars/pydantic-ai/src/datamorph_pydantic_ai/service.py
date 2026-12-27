@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from hmac import compare_digest
 from http import HTTPStatus
 
@@ -24,9 +25,12 @@ from .wire import (
     VERSION,
     BadWire,
     Invocation,
+    JsonObject,
+    Record,
     WireSize,
     encode,
     response,
+    validate_schema,
 )
 
 DEFAULT_LIMITS = Limits()
@@ -72,6 +76,8 @@ def create_app(
     instructions: str,
     limits: Limits = DEFAULT_LIMITS,
     bearer: str | None = None,
+    input_fields: frozenset[str] | None = None,
+    output_schema: JsonObject | None = None,
     validators: tuple[OutputValidator, ...] = (),
     tracer: Tracer | None = None,
 ) -> Starlette:
@@ -86,6 +92,21 @@ def create_app(
         )
     ):
         raise ValueError("Invalid host configuration")
+    if bearer is not None and (input_fields is None or output_schema is None):
+        raise ValueError(
+            "Network providers require an input allowlist and an approved schema"
+        )
+    if input_fields is not None and (
+        len(input_fields) > 256
+        or any(not name.strip() or len(name.encode()) > 512 for name in input_fields)
+    ):
+        raise ValueError("Invalid input field allowlist")
+    approved_schema = None
+    if output_schema is not None:
+        approved_schema = encode(
+            output_schema, limits.max_request_bytes, sort_keys=True
+        )
+        validate_schema(output_schema)
     authorized = f"Bearer {bearer}".encode("ascii") if bearer is not None else None
     traces = tracer or get_tracer("datamorph.sidecar")
     adapter = Adapter(model, instructions, limits, traces, validators)
@@ -153,6 +174,31 @@ def create_app(
                             or len(invocation.records) > limits.records
                         ):
                             return Response(status_code=HTTPStatus.UNPROCESSABLE_ENTITY)
+                        if (
+                            approved_schema is not None
+                            and encode(
+                                invocation.schema,
+                                limits.max_request_bytes,
+                                sort_keys=True,
+                            )
+                            != approved_schema
+                        ):
+                            return Response(status_code=HTTPStatus.FORBIDDEN)
+                        if input_fields is not None:
+                            invocation = replace(
+                                invocation,
+                                records=tuple(
+                                    Record(
+                                        record.id,
+                                        {
+                                            name: value
+                                            for name, value in record.input.items()
+                                            if name in input_fields
+                                        },
+                                    )
+                                    for record in invocation.records
+                                ),
+                            )
                         span.set_attribute("datamorph.protocol", VERSION)
                         span.set_attribute("datamorph.records", len(invocation.records))
                         work = asyncio.create_task(adapter.invoke(invocation, maximum))

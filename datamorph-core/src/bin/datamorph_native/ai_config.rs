@@ -45,6 +45,8 @@ struct StepBinding {
     #[serde(default, deserialize_with = "present")]
     profile: Option<OperationProfile>,
     input_column: String,
+    #[serde(default)]
+    mask_input_pii: bool,
     output_column: String,
     output_type: OutputType,
     #[serde(default, deserialize_with = "present")]
@@ -115,6 +117,11 @@ pub(super) fn bindings(data: &[u8]) -> CliResult<BTreeMap<String, AiColumnStep>>
         };
         let binding = if require_new_output {
             binding.require_new_output()
+        } else {
+            binding
+        };
+        let binding = if step.mask_input_pii {
+            binding.with_pii_mask()
         } else {
             binding
         };

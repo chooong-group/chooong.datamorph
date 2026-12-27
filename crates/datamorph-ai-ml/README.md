@@ -79,3 +79,22 @@ uses the Python ONNX package as a development tool. Run it from the
 repository root with
 `uv run --no-project --python 3.13 --with onnx==1.23.0 python examples/local-ml/make_models.py`.
 The native benchmark and inference tests load the shared library directly.
+
+
+## Artifact licenses
+
+The repository's two ONNX fixtures, tokenizer JSON and generator are original
+synthetic examples covered by the repository's Apache-2.0 license. The examples
+contain no third-party model weights. When provisioning a different model,
+record the origin, exact revision and license for both its graph and tokenizer
+alongside the approved checksums. A checksum identifies bytes and does not
+grant a license.
+
+[ONNX Runtime 1.31.1](https://github.com/microsoft/onnxruntime/blob/v1.31.1/LICENSE)
+uses the MIT license. The optional CI GPU job downloads separate NVIDIA
+[CUDA](https://docs.nvidia.com/cuda/eula/index.html) and
+[cuDNN](https://docs.nvidia.com/deeplearning/cudnn/latest/reference/eula.html)
+runtime packages. Their exact versions and hashes are listed in
+[`ci/cuda-linux-x64.txt`](ci/cuda-linux-x64.txt). The checked-in fixtures are
+distributed with DataMorph. The host supplies the ONNX Runtime and accelerator
+libraries.

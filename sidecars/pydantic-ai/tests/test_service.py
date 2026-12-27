@@ -17,6 +17,7 @@ from starlette.types import Message, Scope
 
 from datamorph_pydantic_ai.adapter import Limits
 from datamorph_pydantic_ai.service import create_app
+from datamorph_pydantic_ai.wire import Invocation
 
 HEADERS = {
     "content-type": "application/json",
@@ -38,6 +39,7 @@ def test_service_retries_host_validation_preserves_decimals_and_redacts_traces(
     async def model(messages: Sequence[ModelMessage], info: AgentInfo) -> ModelResponse:
         nonlocal entered
         assert info.model_request_parameters.output_object is not None
+        assert "synthetic-private-note" not in str(messages)
         retry = any("configured business rules" in str(message) for message in messages)
         seen.append(retry)
         if not retry:
@@ -60,6 +62,8 @@ def test_service_retries_host_validation_preserves_decimals_and_redacts_traces(
         instructions="Use the approved synthetic fields.",
         limits=Limits(validation_retries=1, active_records=2),
         bearer="synthetic-bearer",
+        input_fields=frozenset({"source"}),
+        output_schema=Invocation.load(REQUEST).schema,
         validators=(lambda output: output["total"] != -1,),
         tracer=trace_provider.get_tracer("test"),
     )
@@ -81,7 +85,16 @@ def test_service_retries_host_validation_preserves_decimals_and_redacts_traces(
                 == 400
             )
         assert not seen
-        response = client.post("/v1/invoke", content=REQUEST, headers=headers)
+        altered = REQUEST.replace(b'"type":"number"', b'"type":"string"')
+        assert (
+            client.post("/v1/invoke", content=altered, headers=headers).status_code
+            == 403
+        )
+        extra = REQUEST.replace(
+            b'"source":"synthetic"',
+            b'"source":"synthetic","private":"synthetic-private-note"',
+        )
+        response = client.post("/v1/invoke", content=extra, headers=headers)
         assert response.status_code == 200, response.text
         assert response.content.count(b"9007199254740993.00000000001") == 2
         assert response.json()["usage"] == {"input_tokens": 28, "output_tokens": 8}

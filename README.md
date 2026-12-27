@@ -102,6 +102,8 @@ with offline providers from an explicit host file. The
 [mapping assistant](docs/cli.md#mapping-assistant) drafts and validates
 mappings, then exports approved native pipelines that run without AI.
 Standard builds leave the feature disabled.
+See [AI provider security](SECURITY.md#ai-providers) for field disclosure, TLS,
+tenant isolation and retention.
 
 Rust hosts can enable the standalone runtime's optional `provider-http`
 feature to use [native providers](crates/datamorph-ai-runtime/README.md#native-providers)

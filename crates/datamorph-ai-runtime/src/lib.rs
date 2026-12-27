@@ -16,6 +16,7 @@ use serde_json::value::RawValue;
 /// Provider contract used by this runtime.
 pub use datamorph_ai_contract as contract;
 
+mod audit;
 mod batches;
 mod budget;
 mod cache;
@@ -30,6 +31,7 @@ pub mod native_provider;
 #[cfg(feature = "provider-http")]
 pub mod openai_compatible;
 pub mod operations;
+mod pii;
 mod rate_limit;
 mod response_reuse;
 mod response_stream;
@@ -37,6 +39,7 @@ mod retry;
 mod routing;
 #[cfg(feature = "provider-http")]
 pub mod sidecar;
+pub use audit::{AuditEvent, AuditPhase, AuditedProvider};
 pub use batches::{BatchCompletion, BatchInput, BatchSettings, OutputOrder};
 pub use budget::{BudgetAllowance, BudgetedProvider, ProviderBudget, TokenPrices};
 pub use cache::{CachePolicy, CachedProvider};
@@ -44,8 +47,9 @@ pub use circuit_breaker::{CircuitBreakerPolicy, CircuitBreakerProvider};
 pub use deduplicate::DeduplicatingProvider;
 pub use disclosure::FieldDisclosureProvider;
 pub use issue_output::{GateIssue, IssueDestination, IssueLocation, IssueOutputs};
+pub use pii::mask_pii;
 pub use rate_limit::{RateLimitPolicy, RateLimitedProvider};
-pub use response_stream::decode_response_stream;
+pub use response_stream::{decode_response_stream, encode_bounded_json};
 pub use retry::{RetryPolicy, RetryProvider};
 pub use routing::{Route, RouteCompletion, RouteOutcome, RoutingSettings, route_records};
 

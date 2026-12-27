@@ -64,6 +64,8 @@ jobs:
           mkdir "$output"
           uv export --locked --no-dev --all-extras --format cyclonedx1.5 --quiet \
             --output-file "$output/python.cdx.json"
+          uv export --project sidecars/pydantic-ai --locked --no-dev \
+            --format cyclonedx1.5 --quiet --output-file "$output/pydantic-sidecar.cdx.json"
           cargo install cargo-cyclonedx --version 0.5.10 --locked --root "$RUNNER_TEMP/cyclonedx"
           cd datamorph-core
           "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx --format json \
@@ -86,6 +88,11 @@ jobs:
             --all-features --target all --spec-version 1.5 --override-filename ai-ml
           git diff --exit-code -- Cargo.lock
           mv ai-ml.json "$output/ai-ml.cdx.json"
+      - name: Audit and inventory the pinned CUDA runner dependencies
+        run: |
+          uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
+            --require-hashes --requirement crates/datamorph-ai-ml/ci/cuda-linux-x64.txt \
+            --format cyclonedx-json --output "$RUNNER_TEMP/datamorph-sbom/ai-cuda.cdx.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-sbom

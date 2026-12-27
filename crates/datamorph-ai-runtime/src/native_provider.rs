@@ -1,6 +1,5 @@
 //! Native HTTP providers for host-approved endpoints and one record per invocation.
 
-use std::io::{self, Write};
 use std::num::NonZeroU32;
 use std::time::Instant;
 
@@ -12,8 +11,8 @@ use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::http::{HttpError, HttpTransport};
-use crate::response_stream::append_bounded;
+use crate::http::{EndpointOptions, HttpError, HttpTransport};
+use crate::response_stream::BoundedJson;
 
 mod anthropic;
 mod chat;
@@ -83,8 +82,9 @@ pub enum Backend<'a> {
 }
 
 /// Select the model's documented output mode. Tool output is data and is never executed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OutputMode {
+    #[default]
     JsonObject,
     JsonSchema,
     Tool,
@@ -149,6 +149,14 @@ impl NativeProvider {
 
     /// Bind a named provider without making a network request or resolving credentials.
     pub fn bind(backend: Backend<'_>, settings: ModelSettings) -> Result<Self, ErrorCode> {
+        Self::bind_with_options(backend, settings, EndpointOptions::default())
+    }
+
+    pub fn bind_with_options(
+        backend: Backend<'_>,
+        settings: ModelSettings,
+        endpoint: EndpointOptions,
+    ) -> Result<Self, ErrorCode> {
         let chat = Protocol::Chat {
             legacy_token_limit: false,
         };
@@ -187,7 +195,8 @@ impl NativeProvider {
                 credential.map_or(Auth::None, Auth::Bearer),
             ),
         };
-        let transport = HttpTransport::at_origin(origin, path, !matches!(auth, Auth::None))?;
+        let transport =
+            HttpTransport::at_origin(origin, path, !matches!(auth, Auth::None), endpoint)?;
         Self::from_transport(transport, protocol, auth, settings)
     }
 
@@ -199,6 +208,13 @@ impl NativeProvider {
     ) -> Result<Self, ErrorCode> {
         if settings.model.trim().is_empty()
             || settings.instructions.trim().is_empty()
+            || settings.instructions.len() > 64 * 1024
+            || settings
+                .instructions
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+            || settings.model.len() > 512
+            || settings.model.chars().any(char::is_control)
             || (matches!(protocol, Protocol::Ollama) && settings.output == OutputMode::Tool)
             || (matches!(
                 protocol,
@@ -273,10 +289,7 @@ impl Provider for NativeProvider {
                 _ => return Err(ErrorCode::UnsupportedCapability),
             };
             request.validate(limits)?;
-            let mut body = BoundedRequest {
-                bytes: Vec::new(),
-                maximum: limits.max_request_bytes.get() as usize,
-            };
+            let mut body = BoundedJson::new(limits.max_request_bytes.get() as usize);
             let schema = &request.output_schema;
             let input = &record.input;
             match self.protocol {
@@ -292,7 +305,7 @@ impl Provider for NativeProvider {
             }
             let reply = self
                 .transport
-                .post_json_with_headers(body.bytes, limits, deadline, self.auth.headers()?)
+                .post_json_with_headers(body.finish(), limits, deadline, self.auth.headers()?)
                 .await
                 .map_err(exchange_error)?;
             let decoded = match self.protocol {
@@ -405,21 +418,4 @@ fn usage(input_tokens: Option<u32>, output_tokens: Option<u32>) -> Option<Usage>
         input_tokens: input_tokens?,
         output_tokens: output_tokens?,
     })
-}
-
-struct BoundedRequest {
-    bytes: Vec<u8>,
-    maximum: usize,
-}
-
-impl Write for BoundedRequest {
-    fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-        append_bounded(&mut self.bytes, input, self.maximum)
-            .map_err(|_| io::ErrorKind::FileTooLarge)?;
-        Ok(input.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

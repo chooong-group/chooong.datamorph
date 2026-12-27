@@ -263,11 +263,13 @@ dependencies = [
 name = "datamorph-ai-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "datamorph-ai-contract",
  "futures-timer",
  "futures-util",
  "getrandom 0.4.4",
  "rcgen",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",

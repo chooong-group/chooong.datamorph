@@ -7,7 +7,7 @@ use datamorph_ai_contract::{
 };
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 
-use crate::http::{HttpError, HttpTransport};
+use crate::http::{EndpointOptions, HttpError, HttpTransport};
 use crate::native_provider::Credential;
 
 pub struct SidecarProvider {
@@ -24,6 +24,15 @@ impl SidecarProvider {
         capabilities: Capabilities,
         credential: Option<Credential>,
     ) -> Result<Self, ErrorCode> {
+        Self::bind_with_options(origin, capabilities, credential, EndpointOptions::default())
+    }
+
+    pub fn bind_with_options(
+        origin: &str,
+        capabilities: Capabilities,
+        credential: Option<Credential>,
+        endpoint: EndpointOptions,
+    ) -> Result<Self, ErrorCode> {
         let url = reqwest::Url::parse(origin).map_err(|_| ErrorCode::SecurityViolation)?;
         if credential.is_none()
             && !url.host_str().is_some_and(|host| {
@@ -38,7 +47,12 @@ impl SidecarProvider {
             return Err(ErrorCode::UnsupportedCapability);
         }
         Ok(Self {
-            transport: HttpTransport::at_origin(origin, "/v1/invoke", credential.is_some())?,
+            transport: HttpTransport::at_origin(
+                origin,
+                "/v1/invoke",
+                credential.is_some(),
+                endpoint,
+            )?,
             capabilities,
             credential,
         })
@@ -67,7 +81,8 @@ impl Provider for SidecarProvider {
                 return Err(ErrorCode::UnsupportedCapability);
             }
             request.validate(limits)?;
-            let body = serde_json::to_vec(request).map_err(|_| ErrorCode::BudgetExceeded)?;
+            let body =
+                crate::encode_bounded_json(request, limits.max_request_bytes.get() as usize)?;
             let mut headers = HeaderMap::new();
             if let Some(credential) = &self.credential {
                 headers.insert(AUTHORIZATION, credential.bearer_header()?);
