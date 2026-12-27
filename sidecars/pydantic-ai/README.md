@@ -65,8 +65,11 @@ Use `--help` for the configurable byte, deadline, batch and concurrency caps.
 
 Set `--otlp-traces-url` to the collector's OTLP/HTTP traces endpoint to export
 request and record spans. These spans contain protocol version, record count,
-model-turn count and stable errors. Prompts, outputs and credentials stay out of
-telemetry.
+model-turn and validation retry counts, queue wait and stable errors. Record
+spans also report token counts when the model supplies them. The service
+continues the inbound W3C `traceparent` and skips baggage. Prompts, outputs and
+credentials stay out of telemetry. Use the Rust host's provider metrics for
+request rates, latency and reported usage when calling the sidecar from Rust.
 
 ## Separate container
 
@@ -91,6 +94,14 @@ address and verifies the certificate against the original hostname.
 Plaintext model traffic is confined to an explicitly configured literal
 loopback address. Hosts supplying another model adapter are responsible for
 that adapter's network and credential policy.
+
+Use `/healthz` for liveness and `/readyz` to gate traffic during startup.
+Set `--otlp-traces-url` to an operator-approved collector on the deployment
+network. Use a short canary with the same model, prompt and schema revisions
+as the candidate Rust registration. Send SIGTERM and allow time for accepted
+requests to finish or reach their configured deadlines before terminating
+the process. Mount approved configuration and keys in the replacement
+container before shifting traffic.
 
 ## Contract tests and comparison
 

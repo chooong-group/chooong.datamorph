@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from time import monotonic
 
 from jsonschema import exceptions as schema_errors
 from opentelemetry.trace import Status, StatusCode, Tracer
@@ -187,12 +188,16 @@ class Adapter:
     async def _run_record(
         self, agent: Agent[ResultRules, JsonObject], record: Record, rules: ResultRules
     ) -> Outcome:
+        queued_at = monotonic()
         async with self._slots:
             with self._tracer.start_as_current_span(
                 "datamorph.sidecar.record",
                 record_exception=False,
                 set_status_on_exception=False,
             ) as span:
+                span.set_attribute(
+                    "datamorph.queue_wait_seconds", monotonic() - queued_at
+                )
                 attempts = self._limits.validation_retries + 1
                 try:
                     result = await agent.run(
@@ -207,12 +212,21 @@ class Adapter:
                     )
                     counts = result.usage
                     span.set_attribute("datamorph.model_requests", counts.requests)
+                    span.set_attribute(
+                        "datamorph.validation_retries", max(0, counts.requests - 1)
+                    )
                     usage = None
                     if (
                         0 < counts.input_tokens <= UINT32_MAX
                         and 0 < counts.output_tokens <= UINT32_MAX
                     ):
                         usage = TokenUsage(counts.input_tokens, counts.output_tokens)
+                        span.set_attribute(
+                            "datamorph.input_tokens", counts.input_tokens
+                        )
+                        span.set_attribute(
+                            "datamorph.output_tokens", counts.output_tokens
+                        )
                     return Outcome(record.id, result.output, usage)
                 except ContentFilterError:
                     code = ErrorCode.REFUSAL

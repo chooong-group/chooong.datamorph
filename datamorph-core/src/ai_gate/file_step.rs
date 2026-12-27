@@ -68,6 +68,7 @@ pub struct AiColumnStep {
     output_type: OutputType,
     require_new_output: bool,
     mask_input_pii: bool,
+    telemetry: Option<Arc<super::Observability>>,
 }
 
 impl From<AiTextStep> for AiColumnStep {
@@ -98,6 +99,7 @@ impl AiColumnStep {
             output_type,
             require_new_output: false,
             mask_input_pii: false,
+            telemetry: None,
         }
     }
 
@@ -111,6 +113,11 @@ impl AiColumnStep {
     /// the provider registry can dispatch, cache or record the request.
     pub fn with_pii_mask(mut self) -> Self {
         self.mask_input_pii = true;
+        self
+    }
+
+    pub fn with_observability(mut self, telemetry: Arc<super::Observability>) -> Self {
+        self.telemetry = Some(telemetry);
         self
     }
 
@@ -232,8 +239,26 @@ impl AiColumnStep {
                     let deadline = Instant::now()
                         .checked_add(settings.timeout)
                         .ok_or(ExecutionError::Configuration("invalid AI timeout"))?;
-                    let call = gate.run(id, vec![record], deadline, &settings.business_rules);
-                    wait(call, budget)?.and_then(|result| match result.outcomes.as_slice() {
+                    let result = if let Some(telemetry) = &self.telemetry {
+                        wait(
+                            gate.run_observed(
+                                telemetry,
+                                super::BatchInput {
+                                    batch_id: id,
+                                    records: vec![record],
+                                    deadline,
+                                },
+                                &settings.business_rules,
+                            ),
+                            budget,
+                        )?
+                    } else {
+                        wait(
+                            gate.run(id, vec![record], deadline, &settings.business_rules),
+                            budget,
+                        )?
+                    };
+                    result.and_then(|result| match result.outcomes.as_slice() {
                         [GateOutcome::Accepted { updates, .. }] => updates
                             .get(&settings.output_column)
                             .ok_or(ErrorCode::InvalidOutput)

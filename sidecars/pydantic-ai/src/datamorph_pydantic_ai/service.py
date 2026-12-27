@@ -10,7 +10,8 @@ from hmac import compare_digest
 from http import HTTPStatus
 
 from jsonschema.exceptions import SchemaError
-from opentelemetry.trace import Tracer, get_tracer
+from opentelemetry.trace import SpanKind, Tracer, get_tracer
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.models import Model
 from starlette.applications import Starlette
@@ -34,6 +35,7 @@ from .wire import (
 )
 
 DEFAULT_LIMITS = Limits()
+TRACE_CONTEXT = TraceContextTextMapPropagator()
 CLIENT_CLOSED = 499
 
 
@@ -161,6 +163,8 @@ def create_app(
         async with batches:
             with traces.start_as_current_span(
                 "datamorph.sidecar.invoke",
+                context=TRACE_CONTEXT.extract(request.headers),
+                kind=SpanKind.SERVER,
                 record_exception=False,
                 set_status_on_exception=False,
             ) as span:

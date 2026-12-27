@@ -28,6 +28,7 @@ pub mod http;
 mod issue_output;
 #[cfg(feature = "provider-http")]
 pub mod native_provider;
+mod observability;
 #[cfg(feature = "provider-http")]
 pub mod openai_compatible;
 pub mod operations;
@@ -47,6 +48,7 @@ pub use circuit_breaker::{CircuitBreakerPolicy, CircuitBreakerProvider};
 pub use deduplicate::DeduplicatingProvider;
 pub use disclosure::FieldDisclosureProvider;
 pub use issue_output::{GateIssue, IssueDestination, IssueLocation, IssueOutputs};
+pub use observability::{GateEvent, Observability, ObservedProvider, Versions};
 pub use pii::mask_pii;
 pub use rate_limit::{RateLimitPolicy, RateLimitedProvider};
 pub use response_stream::{decode_response_stream, encode_bounded_json};
@@ -119,6 +121,42 @@ impl Gate<'_> {
             business_rules,
         )
         .await
+    }
+
+    pub async fn run_observed(
+        &self,
+        telemetry: &Observability,
+        input: BatchInput,
+        business_rules: impl Fn(u32, &FieldUpdates) -> bool + Send,
+    ) -> Result<BatchResult, ErrorCode> {
+        self.run_measured(
+            Some(telemetry),
+            input,
+            OutputOrder::Completion,
+            business_rules,
+        )
+        .await
+    }
+
+    async fn run_measured(
+        &self,
+        telemetry: Option<&Observability>,
+        input: BatchInput,
+        order: OutputOrder,
+        business_rules: impl Fn(u32, &FieldUpdates) -> bool + Send,
+    ) -> Result<BatchResult, ErrorCode> {
+        let records = input.records.len();
+        let task = self.run_with_order(input, order, pending(), business_rules);
+        if let Some(telemetry) = telemetry {
+            let call = observability::GateCall::new(telemetry, self.operation, records);
+            let result = telemetry
+                .traced("datamorph.ai.gate", self.operation, task)
+                .await;
+            call.finish(&result);
+            result
+        } else {
+            task.await
+        }
     }
 
     async fn run_with_order(

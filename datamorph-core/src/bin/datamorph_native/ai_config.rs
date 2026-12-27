@@ -1,7 +1,8 @@
+use std::io::Write;
 use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc, time::Duration};
 
 use rust::ai_gate::{
-    AiColumnStep, AiColumnType, AiTextStep,
+    AiColumnStep, AiColumnType, AiTextStep, Observability, Versions,
     contract::{Limits, Operation, OutputSchema, Registry},
     operations::OperationProfile,
 };
@@ -37,6 +38,14 @@ enum OutputType {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct LogVersions {
+    model: String,
+    prompt: String,
+    schema: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StepBinding {
     id: String,
     provider: String,
@@ -47,6 +56,8 @@ struct StepBinding {
     input_column: String,
     #[serde(default)]
     mask_input_pii: bool,
+    #[serde(default, deserialize_with = "present")]
+    log_versions: Option<LogVersions>,
     output_column: String,
     output_type: OutputType,
     #[serde(default, deserialize_with = "present")]
@@ -122,6 +133,20 @@ pub(super) fn bindings(data: &[u8]) -> CliResult<BTreeMap<String, AiColumnStep>>
         };
         let binding = if step.mask_input_pii {
             binding.with_pii_mask()
+        } else {
+            binding
+        };
+        let binding = if let Some(log) = step.log_versions {
+            let versions = Versions::new(log.model, log.prompt, log.schema)
+                .map_err(|_| Failure::configuration())?;
+            let telemetry = Observability::new(versions, None)
+                .map_err(|_| Failure::configuration())?
+                .with_log(|event| {
+                    let mut line = serde_json::to_vec(event).expect("serializable gate event");
+                    line.push(b'\n');
+                    let _ = std::io::stderr().lock().write_all(&line);
+                });
+            binding.with_observability(Arc::new(telemetry))
         } else {
             binding
         };

@@ -21,7 +21,7 @@ pub struct TokenPrices {
 }
 
 impl TokenPrices {
-    fn charge(self, usage: Usage) -> BudgetAllowance {
+    pub(crate) fn charge(self, usage: Usage) -> BudgetAllowance {
         BudgetAllowance {
             tokens: u64::from(usage.input_tokens) + u64::from(usage.output_tokens),
             cost_pico: u128::from(usage.input_tokens) * u128::from(self.input)

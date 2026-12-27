@@ -74,7 +74,11 @@ def test_service_retries_host_validation_preserves_decimals_and_redacts_traces(
             client.post("/v1/invoke", content=REQUEST, headers=HEADERS).status_code
             == 401
         )
-        headers = HEADERS | {"authorization": "Bearer synthetic-bearer"}
+        headers = HEADERS | {
+            "authorization": "Bearer synthetic-bearer",
+            "traceparent": "00-12345678901234567890123456789012-abcdef1234567890-01",
+            "baggage": "synthetic-baggage=ignored",
+        }
         for invalid in (
             REQUEST.replace(b'"version":"1"', b'"version":"2"'),
             REQUEST.replace(b'"id":22', b'"id":11'),
@@ -106,6 +110,15 @@ def test_service_retries_host_validation_preserves_decimals_and_redacts_traces(
         "datamorph.sidecar.record",
     }
     assert "synthetic" not in str([span.attributes for span in spans])
+    trace_id = int("12345678901234567890123456789012", 16)
+    assert all(
+        span.context is not None and span.context.trace_id == trace_id for span in spans
+    )
+    records = [span for span in spans if span.name == "datamorph.sidecar.record"]
+    assert all(
+        span.attributes and span.attributes["datamorph.validation_retries"] == 1
+        for span in records
+    )
     trace_provider.shutdown()
 
 

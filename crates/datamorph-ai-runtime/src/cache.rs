@@ -21,6 +21,7 @@ pub struct CachedProvider<P> {
     upstream: P,
     policy: CachePolicy,
     cache: Mutex<Cache>,
+    telemetry: Option<Arc<crate::Observability>>,
 }
 
 #[derive(Default)]
@@ -60,6 +61,7 @@ impl<P: Provider> CachedProvider<P> {
             upstream,
             policy,
             cache: Mutex::default(),
+            telemetry: None,
         }
     }
 
@@ -110,6 +112,11 @@ impl<P: Provider> CachedProvider<P> {
         });
         cache.bytes += size;
     }
+
+    pub fn with_observability(mut self, telemetry: std::sync::Arc<crate::Observability>) -> Self {
+        self.telemetry = Some(telemetry);
+        self
+    }
 }
 
 impl<P: Provider> Provider for CachedProvider<P> {
@@ -129,7 +136,11 @@ impl<P: Provider> Provider for CachedProvider<P> {
             if Instant::now() >= deadline {
                 return Err(ErrorCode::Timeout);
             }
-            if let Some(bytes) = self.find(&key) {
+            let cached = self.find(&key);
+            if let Some(telemetry) = &self.telemetry {
+                telemetry.cache_lookup(cached.is_some());
+            }
+            if let Some(bytes) = cached {
                 let mut response: Response =
                     serde_json::from_slice(&bytes).map_err(|_| ErrorCode::InvalidOutput)?;
                 rebind(&mut response, request)?;

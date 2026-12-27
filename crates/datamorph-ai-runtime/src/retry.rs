@@ -17,11 +17,21 @@ pub struct RetryPolicy {
 pub struct RetryProvider<P> {
     upstream: P,
     policy: RetryPolicy,
+    telemetry: Option<std::sync::Arc<crate::Observability>>,
 }
 
 impl<P: Provider> RetryProvider<P> {
     pub fn new(upstream: P, policy: RetryPolicy) -> Self {
-        Self { upstream, policy }
+        Self {
+            upstream,
+            policy,
+            telemetry: None,
+        }
+    }
+
+    pub fn with_observability(mut self, telemetry: std::sync::Arc<crate::Observability>) -> Self {
+        self.telemetry = Some(telemetry);
+        self
     }
 }
 
@@ -40,9 +50,13 @@ impl<P: Provider> Provider for RetryProvider<P> {
             let maximum = self.policy.max_backoff_ms.get();
             let mut ceiling = self.policy.initial_backoff_ms.get().min(maximum);
             let mut attempts_left = self.policy.max_attempts.get();
+            let mut retry = false;
             loop {
                 if Instant::now() >= deadline {
                     return Err(ErrorCode::Timeout);
+                }
+                if retry && let Some(telemetry) = &self.telemetry {
+                    telemetry.retry();
                 }
                 let result = self.upstream.invoke(request, limits, deadline).await;
                 let now = Instant::now();
@@ -69,6 +83,7 @@ impl<P: Provider> Provider for RetryProvider<P> {
                     return Err(ErrorCode::RetryExhausted);
                 }
                 Delay::new(delay).await;
+                retry = true;
                 ceiling = ceiling.saturating_mul(2).min(maximum);
             }
         })

@@ -76,6 +76,13 @@ parameter-free profiles are `"validate"` and `"detect_anomaly"`. A
 Set `mask_input_pii: true` on a host step binding to mask recognized
 email addresses, international phone numbers and bearer values from its
 approved input column before sending it to the provider.
+
+Set `log_versions` on a host step binding to emit a structured JSON event
+on stderr for each completed gate attempt. For example, use
+`{"model":"fixture-v1","prompt":"classify-v2","schema":"category-v1"}`.
+Use short ASCII identifiers made of letters, digits, dots, hyphens and
+underscores. The command keeps its normal report on stdout. Logs use
+counts, elapsed time and stable batch errors and omit record contents.
 [All 12 standard operations](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#run-all-standard-ai-operations).
 
 `datamorph-native schema` exports the v1 configuration JSON Schema.

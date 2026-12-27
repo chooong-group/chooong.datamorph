@@ -87,6 +87,25 @@ impl Provider for SidecarProvider {
             if let Some(credential) = &self.credential {
                 headers.insert(AUTHORIZATION, credential.bearer_header()?);
             }
+            #[cfg(feature = "otel")]
+            {
+                use opentelemetry::{Context, trace::TraceContextExt};
+                let current = Context::current();
+                let span = current.span();
+                let context = span.span_context();
+                if context.is_valid() {
+                    let header = format!(
+                        "00-{}-{}-{:02x}",
+                        context.trace_id(),
+                        context.span_id(),
+                        u8::from(context.is_sampled())
+                    );
+                    headers.insert(
+                        "traceparent",
+                        HeaderValue::from_str(&header).map_err(|_| ErrorCode::SecurityViolation)?,
+                    );
+                }
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err(ErrorCode::Timeout);

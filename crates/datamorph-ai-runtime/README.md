@@ -489,3 +489,67 @@ trusted host configuration. Set request and response budgets, concurrency,
 deadlines, token ceilings and cache TTL when installing adapters. See the
 [repository security notes](../../SECURITY.md#ai-providers) for storage and
 retention requirements.
+
+## Observability and operations
+
+Set up one `Arc<Observability>` per tenant and immutable provider registration.
+Supply short operator-assigned identifiers for the model revision, prompt
+revision and schema revision to `Versions::new`. Change the corresponding
+revision when any artifact changes. Rebuild the registration and scope cache,
+replay and checkpoints to the new revision. Store the artifact references and,
+for local artifacts, their checksums in the deployment inventory.
+
+Use `Gate::run_observed`, `run_records_observed` or `run_batches_observed`
+for end-to-end decisions. Wrap the actual provider with `ObservedProvider`
+inside retries and caches. Pass the same collector to
+`RetryProvider::with_observability` and `CachedProvider::with_observability`.
+Put the existing field-disclosure layer on the outside. This counts every
+actual attempt and avoids charging cache hits or replayed results as new calls.
+In the Rust file engine, use `AiColumnStep::with_observability` for gate events.
+
+- **Logs.** `with_log` accepts a host-owned callback for typed terminal events.
+  Serialize each event to one JSON line. Gate events contain elapsed time,
+  counts, a stable batch error code when present and artifact revisions.
+  Send audit events from `AuditedProvider` to a separate private append sink.
+  Audit events contain no raw provider data. Keep each audit sink scoped to
+  one tenant and apply its retention policy. A start without a terminal
+  event represents an unknown outcome.
+- **Traces.** Enable the optional `otel` feature and initialize the host's
+  OpenTelemetry tracer provider before constructing the bindings. Configure
+  its exporter and sampler in the host, then flush it on shutdown. Gate
+  spans parent provider-attempt spans. The Rust sidecar client forwards the
+  W3C trace context, and the Python sidecar continues it in server and record
+  spans. Record spans expose queue wait, model requests and reported usage.
+  Trace attributes contain approved metadata. Keep baggage and payloads
+  out of exporter configuration.
+- **Metrics.** Serve `Observability::prometheus()` as
+  `text/plain; version=0.0.4; charset=utf-8` from the host's private scrape
+  endpoint. A file-based host can write the snapshot atomically to the
+  node exporter's textfile directory when using a single writer. Provider
+  and gate latency each have a separate histogram in seconds. Queue depth
+  counts admitted batches through delivery, including ordered results
+  waiting behind an earlier batch. Queue saturations count admissions that
+  fill the configured stream buffer. Cache, retry and error counters use
+  bounded labels. Attach operational target labels at scrape time and use
+  separate collectors for separate currencies. Do not mix tenant snapshots
+  on a publicly reachable endpoint.
+- **Usage and quality.** Token totals count usage reported by observed
+  attempts. Missing usage increments `datamorph_ai_usage_unknown_total`.
+  When `TokenPrices` is configured, the estimated cost counter uses integer
+  trillionths of the ledger currency. Prometheus stores samples as floats.
+  Use the budget ledger for exact accounting. Accepted, rejected and
+  unclassified records measure deterministic gate decisions. Report independent
+  verdicts with `record_reference_verdict` for labeled reference cases.
+  Calculate accuracy using only those verdicts.
+
+For a canary, compare provider and gate latency with
+`histogram_quantile(0.95, sum by (le) (rate(datamorph_ai_provider_duration_seconds_bucket[5m])))`
+using the provider histogram for endpoint latency and the gate histogram for
+end-to-end latency. Check the rates of timeouts, unknown usage, rejections,
+retry attempts and saturation before increasing concurrency. If results
+degrade, restore the previous model, prompt and schema together and switch
+back to their isolated registration. Verify service readiness and replay a
+known reference case before routing further production traffic.
+
+For the sidecar deployment, TLS, readiness probes and OTLP export, see the
+[sidecar guide](../../sidecars/pydantic-ai/README.md).

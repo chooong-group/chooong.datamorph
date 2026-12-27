@@ -9,6 +9,7 @@ repository = "https://github.com/chooong-group/chooong.datamorph"
 publish = false
 
 [features]
+otel = ["dep:opentelemetry"]
 provider-http = ["dep:reqwest", "dep:tokio"]
 
 [dependencies]
@@ -17,12 +18,14 @@ futures-timer = { version = "=3.0.4", default-features = false }
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }
 getrandom = "=0.4.4"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
+opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"], optional = true }
 regex = "=1.13.2"
 tokio = { version = "1", features = ["net"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 
 [dev-dependencies]
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace"] }
 base64 = "=0.23.1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }

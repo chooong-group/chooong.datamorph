@@ -66,8 +66,19 @@ fn native_cli_binds_offline_ai_steps_only_with_matching_host_approval() {
     assert!(explanation["plan"].as_str().unwrap().contains("ai.column"));
     assert!(!directory.join("result.ndjson").exists());
 
+    let mut observed_host: Value = serde_json::from_slice(host).unwrap();
+    observed_host["steps"][0]["log_versions"] = json!({
+        "model": "fixture-v1", "prompt": "classification-v2", "schema": "category-v1"
+    });
+    fs::write(directory.join("host.json"), observed_host.to_string()).unwrap();
     let result = invoke_host("run");
     assert!(result.status.success(), "{:?}", result);
+    let logs = std::str::from_utf8(&result.stderr).unwrap();
+    let event: Value = serde_json::from_str(logs.trim()).unwrap();
+    assert_eq!(event["versions"]["schema"], "category-v1");
+    assert_eq!(event["accepted"], 1);
+    assert!(!logs.contains("Kept in the file pipeline"));
+    assert!(!logs.contains("sample"));
     let row: Value =
         serde_json::from_slice(&fs::read(directory.join("result.ndjson")).unwrap()).unwrap();
     assert_eq!(row["category"], "sample");

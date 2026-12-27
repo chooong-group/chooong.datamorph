@@ -1,6 +1,8 @@
-use std::future::{Future, pending, poll_fn};
+use std::future::{Future, poll_fn};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 
@@ -8,7 +10,7 @@ use datamorph_ai_contract::{ErrorCode, ProtocolVersion, Record, Request};
 use futures_timer::Delay;
 use futures_util::stream::{self, Stream, StreamExt};
 
-use crate::{BatchResult, FieldUpdates, Gate};
+use crate::{BatchResult, FieldUpdates, Gate, Observability};
 
 pub struct BatchInput {
     pub batch_id: u32,
@@ -61,6 +63,26 @@ impl Gate<'_> {
         records: impl Stream<Item = Record> + 'a,
         settings: BatchSettings,
         business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
+    ) -> Result<impl Stream<Item = BatchCompletion> + 'a, ErrorCode> {
+        self.prepare_records(records, settings, business_rules, None)
+    }
+
+    pub fn run_records_observed<'a>(
+        &'a self,
+        records: impl Stream<Item = Record> + 'a,
+        settings: BatchSettings,
+        business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
+        telemetry: &'a Observability,
+    ) -> Result<impl Stream<Item = BatchCompletion> + 'a, ErrorCode> {
+        self.prepare_records(records, settings, business_rules, Some(telemetry))
+    }
+
+    fn prepare_records<'a>(
+        &'a self,
+        records: impl Stream<Item = Record> + 'a,
+        settings: BatchSettings,
+        business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
+        telemetry: Option<&'a Observability>,
     ) -> Result<impl Stream<Item = BatchCompletion> + 'a, ErrorCode> {
         let (_, capabilities) = self
             .registry
@@ -163,6 +185,7 @@ impl Gate<'_> {
             settings.max_in_flight,
             settings.order,
             business_rules,
+            telemetry,
         ))
     }
 
@@ -175,7 +198,24 @@ impl Gate<'_> {
         order: OutputOrder,
         business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
     ) -> impl Stream<Item = BatchCompletion> + 'a {
-        self.run_prepared(batches.map(Ok), max_in_flight, order, business_rules)
+        self.run_prepared(batches.map(Ok), max_in_flight, order, business_rules, None)
+    }
+
+    pub fn run_batches_observed<'a>(
+        &'a self,
+        batches: impl Stream<Item = BatchInput> + 'a,
+        max_in_flight: NonZeroUsize,
+        order: OutputOrder,
+        business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
+        telemetry: &'a Observability,
+    ) -> impl Stream<Item = BatchCompletion> + 'a {
+        self.run_prepared(
+            batches.map(Ok),
+            max_in_flight,
+            order,
+            business_rules,
+            Some(telemetry),
+        )
     }
 
     fn run_prepared<'a>(
@@ -184,19 +224,54 @@ impl Gate<'_> {
         max_in_flight: NonZeroUsize,
         order: OutputOrder,
         business_rules: &'a (impl Fn(u32, &FieldUpdates) -> bool + Sync),
+        telemetry: Option<&'a Observability>,
     ) -> impl Stream<Item = BatchCompletion> + 'a {
-        let calls = batches.map(move |batch| async move {
-            let batch = match batch {
-                Ok(batch) => batch,
-                Err(completion) => return completion,
-            };
-            let batch_id = batch.batch_id;
-            let result = self
-                .run_with_order(batch, order, pending(), business_rules)
-                .await;
-            BatchCompletion { batch_id, result }
+        let active = telemetry.map(|_| Arc::new(AtomicUsize::new(0)));
+        let calls = batches.map(move |batch| {
+            let slot = telemetry.zip(active.as_ref()).map(|(telemetry, active)| {
+                let active = Arc::clone(active);
+                let current = active.fetch_add(1, Ordering::Relaxed) + 1;
+                BufferedSlot {
+                    _telemetry: telemetry.queued(current == max_in_flight.get()),
+                    active,
+                }
+            });
+            async move {
+                let completion = match batch {
+                    Ok(batch) => {
+                        let batch_id = batch.batch_id;
+                        let result = self
+                            .run_measured(telemetry, batch, order, business_rules)
+                            .await;
+                        BatchCompletion { batch_id, result }
+                    }
+                    Err(completion) => {
+                        if let Some(telemetry) = telemetry {
+                            telemetry.observe_gate(
+                                self.operation,
+                                1,
+                                Duration::ZERO,
+                                &completion.result,
+                            );
+                        }
+                        completion
+                    }
+                };
+                (completion, slot)
+            }
         });
-        buffer_calls(calls, max_in_flight, order)
+        buffer_calls(calls, max_in_flight, order).map(|(completion, _slot)| completion)
+    }
+}
+
+struct BufferedSlot<'a> {
+    _telemetry: crate::observability::QueueSlot<'a>,
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for BufferedSlot<'_> {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::Relaxed);
     }
 }
 

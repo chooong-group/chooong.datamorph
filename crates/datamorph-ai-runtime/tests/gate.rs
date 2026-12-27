@@ -385,11 +385,36 @@ fn dropping_a_backpressured_stream_releases_its_provider_call() {
         records: records(),
         deadline,
     });
-    let mut output =
-        Box::pin(gate.run_batches(input, NonZeroUsize::MIN, OutputOrder::Input, &|_, _| true));
+    let versions = datamorph_ai_runtime::Versions::new(
+        "mock-v1".into(),
+        "default-v1".into(),
+        "default-v1".into(),
+    )
+    .unwrap();
+    let telemetry = datamorph_ai_runtime::Observability::new(versions, None).unwrap();
+    let mut output = Box::pin(gate.run_batches_observed(
+        input,
+        NonZeroUsize::MIN,
+        OutputOrder::Input,
+        &|_, _| true,
+        &telemetry,
+    ));
     let mut context = Context::from_waker(Waker::noop());
     assert!(output.as_mut().poll_next(&mut context).is_pending());
+    assert!(telemetry.prometheus().unwrap().contains(
+        "datamorph_ai_queue_depth 1
+"
+    ));
     drop(output);
+    let metrics = telemetry.prometheus().unwrap();
+    assert!(metrics.contains(
+        "datamorph_ai_queue_depth 0
+"
+    ));
+    assert!(metrics.contains(
+        "datamorph_ai_gate_errors_total{code=\"AI_CANCELLED\"} 1
+"
+    ));
     let state = calls.lock().unwrap();
     assert_eq!(state.started, [10]);
     assert!(state.first_dropped);
@@ -782,6 +807,7 @@ struct Attempt {
 enum ProviderScript {
     BatchFailures(Vec<ErrorCode>),
     RateLimitedRecord,
+    BillableRetry,
 }
 
 struct ScriptedProvider {
@@ -809,6 +835,9 @@ impl Provider for ScriptedProvider {
                         failures.get(attempts.len()).copied()
                     }
                     ProviderScript::RateLimitedRecord => None,
+                    ProviderScript::BillableRetry => {
+                        attempts.is_empty().then_some(ErrorCode::RateLimit)
+                    }
                 };
                 attempts.push(Attempt {
                     body: serde_json::to_vec(request).unwrap(),
@@ -821,6 +850,12 @@ impl Provider for ScriptedProvider {
                 return Err(error);
             }
             let mut response = self.fixture.invoke(request, limits, deadline).await?;
+            if matches!(self.script, ProviderScript::BillableRetry) {
+                response.usage = Some(Usage {
+                    input_tokens: 17,
+                    output_tokens: 3,
+                });
+            }
             if matches!(self.script, ProviderScript::RateLimitedRecord) {
                 let first = &mut response.outcomes[0];
                 *first = Outcome::Failure {
@@ -2318,4 +2353,215 @@ fn disclosed_data_is_masked_before_cache_and_recording_and_audit_has_no_payload(
             .iter()
             .all(|entry| !entry.contains("redacted") && !entry.contains(EXACT))
     );
+}
+
+#[test]
+fn observability_counts_attempts_retries_cache_reuse_quality_and_batch_backpressure() {
+    use datamorph_ai_runtime::{Observability, ObservedProvider, Versions};
+    let versions = Versions::new("mock-v1".into(), "prompt-v2".into(), "schema-v3".into()).unwrap();
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::clone(&logs);
+    let telemetry = Arc::new(
+        Observability::new(
+            versions,
+            Some(TokenPrices {
+                currency: *b"EUR",
+                input: 20,
+                output: 100,
+            }),
+        )
+        .unwrap()
+        .with_log(move |event| {
+            writes
+                .lock()
+                .unwrap()
+                .push(serde_json::to_string(event).unwrap())
+        }),
+    );
+    let upstream = ScriptedProvider {
+        fixture: mock(&format!(r#"{{"total":{EXACT}}}"#)),
+        script: ProviderScript::BillableRetry,
+        attempts: Arc::new(Mutex::new(Vec::new())),
+    };
+    let retry = RetryProvider::new(
+        ObservedProvider::new(upstream, Arc::clone(&telemetry)),
+        RetryPolicy {
+            max_attempts: limit(2),
+            initial_backoff_ms: limit(1),
+            max_backoff_ms: limit(1),
+        },
+    )
+    .with_observability(Arc::clone(&telemetry));
+    let cache = CachedProvider::new(
+        retry,
+        CachePolicy {
+            ttl_ms: limit(10000),
+            max_entries: limit(4),
+            max_bytes: limit(16_384),
+        },
+    )
+    .with_observability(Arc::clone(&telemetry));
+    let mut registry = Registry::default();
+    registry
+        .register("fixture".into(), Box::new(cache))
+        .unwrap();
+    let output_schema = schema();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "fixture",
+        operation: Operation::Extract,
+        output_schema: &output_schema,
+        write_fields: &["total".into()].into(),
+        limits: limits(),
+    };
+    let accept = |id, _: &datamorph_ai_runtime::FieldUpdates| id == 1;
+    let input = |id| BatchInput {
+        batch_id: id,
+        records: vec![Record {
+            id,
+            input: raw(r#"{"value":"synthetic-private"}"#),
+        }],
+        deadline: Instant::now() + Duration::from_secs(3),
+    };
+    let (a, b) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let stream = gate.run_batches_observed(
+                stream::iter([input(1), input(2)]),
+                NonZeroUsize::MIN,
+                OutputOrder::Input,
+                &accept,
+                &telemetry,
+            );
+            let mut stream = pin!(stream);
+            let a = stream.next().await.unwrap().result.unwrap();
+            let b = stream.next().await.unwrap().result.unwrap();
+            (a, b)
+        });
+    assert!(matches!(a.outcomes[0], GateOutcome::Accepted { .. }));
+    assert!(matches!(
+        b.outcomes[0],
+        GateOutcome::Rejected {
+            error: ErrorCode::BusinessRuleViolation,
+            ..
+        }
+    ));
+    telemetry.record_reference_verdict(true);
+    let metrics = telemetry.prometheus().unwrap();
+    for sample in [
+        "provider_duration_seconds_count 2",
+        "gate_duration_seconds_count 2",
+        "provider_errors_total{code=\"AI_RATE_LIMIT\"} 1",
+        "cache_hits_total 1",
+        "cache_misses_total 1",
+        "retries_total 1",
+        "accepted_records_total 1",
+        "reference_correct_total 1",
+        "rejected_records_total{code=\"AI_BUSINESS_RULE_VIOLATION\"} 1",
+        "queue_depth 0",
+        "queue_saturations_total 2",
+        "usage_unknown_total 1",
+        "input_tokens_total 17",
+        "output_tokens_total 3",
+        "observed_cost_pico_total{currency=\"EUR\"} 640",
+    ] {
+        assert!(
+            metrics.contains(&format!("datamorph_ai_{sample}")),
+            "{metrics}"
+        );
+    }
+    let logs = logs.lock().unwrap();
+    assert_eq!(logs.len(), 2);
+    assert!(logs[0].contains("schema-v3"));
+    assert!(
+        logs.iter()
+            .all(|line| !line.contains("synthetic-private") && !line.contains(EXACT))
+    );
+}
+
+#[cfg(feature = "otel")]
+#[test]
+fn opentelemetry_exports_correlated_gate_and_provider_spans_without_payload() {
+    use datamorph_ai_runtime::{Observability, ObservedProvider, Versions};
+    use opentelemetry_sdk::trace::{SdkTracerProvider, SpanData, SpanExporter};
+
+    #[derive(Debug, Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<SpanData>>>);
+    impl SpanExporter for Capture {
+        async fn export(&self, batch: Vec<SpanData>) -> opentelemetry_sdk::error::OTelSdkResult {
+            self.0.lock().unwrap().extend(batch);
+            Ok(())
+        }
+    }
+    let capture = Capture::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(capture.clone())
+        .build();
+    opentelemetry::global::set_tracer_provider(provider.clone());
+    let telemetry = Arc::new(
+        Observability::new(
+            Versions::new("fixture-v1".into(), "prompt-v1".into(), "schema-v1".into()).unwrap(),
+            None,
+        )
+        .unwrap(),
+    );
+    let mut registry = Registry::default();
+    registry
+        .register(
+            "fixture".into(),
+            Box::new(ObservedProvider::new(
+                mock(&format!(r#"{{"total":{EXACT}}}"#)),
+                Arc::clone(&telemetry),
+            )),
+        )
+        .unwrap();
+    let gate = Gate {
+        registry: &registry,
+        provider_id: "fixture",
+        operation: Operation::Extract,
+        output_schema: &schema(),
+        write_fields: &["total".into()].into(),
+        limits: limits(),
+    };
+    run_ready(gate.run_observed(
+        &telemetry,
+        BatchInput {
+            batch_id: 3,
+            records: vec![Record {
+                id: 8,
+                input: raw(r#"{"secret":"synthetic-payload"}"#),
+            }],
+            deadline: Instant::now() + Duration::from_secs(2),
+        },
+        |_, _| true,
+    ))
+    .unwrap();
+    provider.force_flush().unwrap();
+    let spans = capture.0.lock().unwrap();
+    let parent = spans
+        .iter()
+        .find(|span| {
+            span.name == "datamorph.ai.gate"
+                && span
+                    .attributes
+                    .iter()
+                    .any(|attr| attr.value.to_string() == "fixture-v1")
+        })
+        .unwrap();
+    let child = spans
+        .iter()
+        .find(|span| {
+            span.name == "datamorph.ai.provider"
+                && span.parent_span_id == parent.span_context.span_id()
+        })
+        .unwrap();
+    assert_eq!(child.parent_span_id, parent.span_context.span_id());
+    assert_eq!(
+        child.span_context.trace_id(),
+        parent.span_context.trace_id()
+    );
+    let attributes = format!("{:?}", child.attributes);
+    assert!(attributes.contains("schema-v1") && !attributes.contains("synthetic-payload"));
 }
