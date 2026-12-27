@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["python"]
 ai-gate = ["dep:datamorph-ai-runtime"]
+ai-provider-http = ["ai-gate", "datamorph-ai-runtime/provider-http", "dep:tokio"]
 python = ["dep:pyo3", "dep:polars-core", "dep:polars-ffi"]
 
 [dependencies]
@@ -46,6 +47,7 @@ serde_json = { version = "=1.0.157", features = ["arbitrary_precision"] }
 serde_path_to_error = "=0.1.20"
 sha2 = { version = "=0.11.1", default-features = false }
 tempfile = "=3.24.0"
+tokio = { version = "1", features = ["rt-multi-thread", "time"], optional = true }
 unicode-normalization = "=0.1.25"
 zip = { version = "=9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
@@ -54,6 +56,10 @@ libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Threading"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 
 [profile.release]
 # rustc's strip pass can misalign Mach-O string tables on macOS 27.

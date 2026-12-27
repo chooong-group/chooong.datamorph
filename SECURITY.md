@@ -59,6 +59,15 @@ to the connector. To reach a private service, bind an exact HTTPS address with
 certificate verification. Optional private CA bundles and client identities
 are scoped to that endpoint. Literal loopback HTTP is supported for local
 calls without credentials. Also apply egress policy at the deployment boundary.
+The native CLI loads authenticated providers only with the
+`ai-provider-http` feature and a separate trusted host file. Restrict write
+access to that file and to the process environment. A registration names
+one credential variable and binds it to the configured HTTPS destination.
+Use separate, narrowly scoped credentials for each destination. Treat
+CA overrides and address pins as deployment policy. The pipeline and model
+output cannot select a destination or credential variable. Validation and
+explain do not resolve credentials or contact the provider.
+
 The standalone sidecar requires a bearer token, explicit input fields and an
 approved output schema on its TLS listener. Its optional client CA requires a
 client certificate in addition to the bearer token.

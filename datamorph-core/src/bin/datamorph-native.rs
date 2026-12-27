@@ -343,11 +343,18 @@ fn pipeline(command: PipelineCommand, name: &OsStr, args: &[OsString]) -> CliRes
         ));
     }
     let plugins = options.registry(exit)?;
+    #[cfg(feature = "ai-provider-http")]
+    let mut http = false;
     #[cfg(feature = "ai-gate")]
     let plan = match options.ai_config.as_deref() {
         Some(path) => {
             let config = load(ConfigurationFile::Pipeline, path, Exit::Configuration)?;
-            pipeline.compile_with_ai_columns(&plugins, ai_config::bindings(&config)?)
+            let bindings = ai_config::bindings(&config)?;
+            #[cfg(feature = "ai-provider-http")]
+            {
+                http = bindings.http;
+            }
+            pipeline.compile_with_ai_columns(&plugins, bindings.steps)
         }
         None => pipeline.compile(&plugins),
     };
@@ -356,6 +363,25 @@ fn pipeline(command: PipelineCommand, name: &OsStr, args: &[OsString]) -> CliRes
     let plan = plan.map_err(|error| Failure::execution(error, Operation::Compile, exit))?;
     match command {
         PipelineCommand::Run => {
+            #[cfg(feature = "ai-provider-http")]
+            let runtime = http
+                .then(|| {
+                    tokio::runtime::Builder::new_multi_thread()
+                        .worker_threads(1)
+                        .enable_all()
+                        .build()
+                })
+                .transpose()
+                .map_err(|_| {
+                    Failure::new(
+                        Exit::Failed,
+                        "AI_PROVIDER_UNAVAILABLE",
+                        Some(Operation::Run),
+                    )
+                })?;
+            // The synchronous file executor polls on this thread while the worker drives HTTP I/O.
+            #[cfg(feature = "ai-provider-http")]
+            let _runtime_guard = runtime.as_ref().map(tokio::runtime::Runtime::enter);
             let report = plan
                 .run_with_cancellation(Some(&CANCELLATION))
                 .map_err(|error| Failure::execution(error, Operation::Run, Exit::Failed))?;
@@ -430,7 +456,7 @@ fn run() -> CliResult<ExitCode> {
         println!("{HELP}");
         #[cfg(feature = "ai-gate")]
         {
-            println!("Offline AI host option: --ai-config PATH");
+            println!("AI host option: --ai-config PATH");
             println!("{}", mapping::HELP);
         }
         return Ok(ExitCode::SUCCESS);

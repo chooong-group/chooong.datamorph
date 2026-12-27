@@ -13,6 +13,10 @@
 
 ### Added
 
+- Add opt-in authenticated OpenAI and vLLM registrations to the native file
+  runner. A trusted host configuration selects the provider and names the
+  environment variable that supplies its credential.
+
 - Add opt-in AI gate logs, OpenTelemetry spans and Prometheus metrics for
   provider latency, tokens and cost, caching, batching, retries and quality.
 

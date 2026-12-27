@@ -58,6 +58,8 @@ On POSIX, use `datamorph-native recover MANIFEST` to verify a published
 generation and `datamorph-native cleanup DIRECTORY` to remove expired scratch workspaces. Linux also supports the file root options described in the
 [CLI guide](docs/cli.md#host-options). This runner is built from the checkout.
 The wheel provides the Python API and the `datamorph` CLI.
+For explicitly configured HTTPS AI providers in the native runner, see the
+[CLI provider setup](docs/cli.md#authenticated-ai-providers).
 In Python, `Pipeline(config).compile_native()` selects the same Rust file
 executor for bundled plugins and registered Python expressions and batch plugins.
 See the [Python API](docs/python-api.md#native-file-execution).

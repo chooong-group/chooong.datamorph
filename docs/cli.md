@@ -94,6 +94,41 @@ When changing a v1 schema, refresh the embedded CLI export with
 `python scripts/export_cli_contract.py D96A.zip datamorph-core/data/cli-v1.json`
 using a current installation from the checkout.
 
+### Authenticated AI providers
+
+Build the native CLI with `--features ai-provider-http` to register
+authenticated HTTPS providers in the trusted host file. The feature
+includes the offline AI gate. Add `http_providers` alongside `registry`
+and `steps`. An HTTP provider ID must be unique across both registries.
+For example, this entry can be referenced by a step with
+`"provider":"catalog"` and operation `classify`.
+
+```json
+{
+  "id": "catalog",
+  "backend": {"open_ai": {}},
+  "model": "YOUR_SCHEMA_CAPABLE_MODEL",
+  "operation": "classify",
+  "instructions": "Classify each listing using the approved catalog categories.",
+  "max_output_tokens": 64,
+  "credential_env": "DATAMORPH_AI_CATALOG_KEY"
+}
+```
+
+The `open_ai` backend uses the adapter's fixed OpenAI endpoint. To use
+vLLM, set `"backend":{"vllm":{"origin":"https://your-provider.example"}}`
+with your approved HTTPS origin. It accepts an optional `private_ca_pem`
+containing public CA certificates and a `pinned_peer` IP address for an
+approved private service. Both are scoped to that registration.
+
+Provision the named `DATAMORPH_AI_*` environment variable in the CLI
+process. The host file stores only its name. `validate` and `explain`
+compile the bindings offline. `run` resolves the credential before an
+outbound request. A missing or malformed credential produces
+`AI_SECURITY_VIOLATION` and the row follows the configured error policy.
+The adapter sends the configured output-token limit and the gate
+enforces the step's byte limits, deadline and result schema. [Provider trust model](https://github.com/chooong-group/chooong.datamorph/blob/main/SECURITY.md#ai-providers).
+
 ## Mapping assistant
 
 Build the native CLI with `--features ai-gate`. Run the mapping commands
