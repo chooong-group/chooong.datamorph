@@ -553,3 +553,31 @@ known reference case before routing further production traffic.
 
 For the sidecar deployment, TLS, readiness probes and OTLP export, see the
 [sidecar guide](../../sidecars/pydantic-ai/README.md).
+
+## Gate load benchmark
+
+From the repository root, build once and time the executable separately.
+The arguments are record count, maximum batch size, maximum in-flight
+batches, and offered records per second. A rate of zero sends records as
+fast as the gate can consume them.
+
+```sh
+cargo build --locked --release --manifest-path crates/datamorph-ai-runtime/Cargo.toml --example gate_load
+gate_load=crates/datamorph-ai-runtime/target/release/examples/gate_load
+time "$gate_load" 1000000 32 4 0
+time "$gate_load" 25920000 32 4 100 > gate-load-72h.log
+```
+
+The second run schedules 100 records/s for 72 hours. Use the same binary,
+batch size, in-flight limit and offered rate when comparing candidates.
+Capture CPU time and peak resident memory with the host's process timing
+tool. Compare the observed throughput with the offered rate and check the
+maximum delay between scheduled and actual input in the paced run.
+The report includes provider and gate latency histograms, throughput and
+record totals. It exits with an error on a missing, duplicated, reordered
+or altered result, or if the gate fails to reject any of the designated rows.
+
+The built-in provider reverses response order and returns exact fixture
+values. It measures gate processing with no network or model inference.
+Use the sidecar comparison for local HTTP overhead and labeled cases
+evaluated on the target model for semantic quality.

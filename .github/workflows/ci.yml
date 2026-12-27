@@ -196,6 +196,10 @@ jobs:
               -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
             cargo test --manifest-path "$manifest" --locked --all-features
           done
+      - name: Check record correlation under concurrent AI batching
+        run: |
+          cargo run --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml \
+            --all-features --example gate_load -- 1000 32 4 0
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
   pydantic-sidecar:
