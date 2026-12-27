@@ -581,3 +581,29 @@ The built-in provider reverses response order and returns exact fixture
 values. It measures gate processing with no network or model inference.
 Use the sidecar comparison for local HTTP overhead and labeled cases
 evaluated on the target model for semantic quality.
+
+An optional fifth argument selects the workload. Use `echo` as the
+comparison for `cache-hit` and `cache-miss` at the same batch size and
+parallelism. Cache hits reuse the same input values with new row IDs.
+Cache misses use distinct values. The reported cache counters include
+the initial requests that fill the cache.
+`skip` runs the host's routing API with every condition false and verifies
+that each row is skipped in input order without registering a provider.
+
+```sh
+time "$gate_load" 100000 1 4 0 skip
+for scenario in echo cache-hit cache-miss; do
+  time "$gate_load" 100000 32 4 0 "$scenario"
+done
+for scenario in outage rate-limit retry-storm; do
+  time "$gate_load" 1000 1 16 0 "$scenario"
+done
+```
+
+The failure workloads use one row per batch so each batch error accounts
+for exactly one input row. `outage` returns provider unavailability.
+`rate-limit` admits at most 100 requests in a 60-second window and requires
+unpaced input. `retry-storm` returns rate-limit errors on every provider
+attempt and exercises exhaustion after three attempts. The output counts
+batch failures separately from row rejections and reports retries and
+error codes through the gate metrics.
