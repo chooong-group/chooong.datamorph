@@ -1,0 +1,19 @@
+{
+  "version": "1",
+  "source": {
+    "format": "csv",
+    "path": "orders.csv",
+    "schema": [
+      {"name": "customer_no", "dtype": "String"},
+      {"name": "pieces", "dtype": "String"},
+      {"name": "delivered", "dtype": "String"}
+    ]
+  },
+  "sink": {"format": "ndjson", "path": "mapped.ndjson"},
+  "target": [
+    {"name": "customer_id", "dtype": "String", "aliases": ["customer_no"], "required": true},
+    {"name": "quantity", "dtype": "Int64"},
+    {"name": "quantity_raw", "dtype": "String", "aliases": ["pieces"]},
+    {"name": "delivery_date", "dtype": "Date", "aliases": ["delivered"], "format": "%d.%m.%Y"}
+  ]
+}

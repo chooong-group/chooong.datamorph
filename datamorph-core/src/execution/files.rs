@@ -911,6 +911,23 @@ fn same_version(old: &fs::Metadata, new: &fs::Metadata) -> bool {
 }
 
 impl FilePipeline {
+    #[cfg(feature = "ai-gate")]
+    pub(crate) fn read_mapping_schema(&self) -> Result<Vec<Field>, ExecutionError> {
+        let maximum = self
+            .record_bytes
+            .unwrap_or(MAX_TEXT_RECORD_BYTES)
+            .min(MAX_TEXT_RECORD_BYTES)
+            .min(self.batch_bytes);
+        let reader = Reader::open(
+            &self.source,
+            self.format.clone(),
+            &self.diagnostics,
+            maximum,
+            self.action,
+        )?;
+        Ok(reader.schema().fields().to_vec())
+    }
+
     #[cfg(unix)]
     pub fn check_paths(
         &self,
@@ -1170,6 +1187,11 @@ impl FilePlan {
         self.action == ErrorAction::RejectRow
             && matches!(self.format, FileSource::Parquet(_))
             && self.limits.scratch_bytes.is_none()
+    }
+
+    #[cfg(feature = "ai-gate")]
+    pub(crate) fn mapping_input_schema(&self) -> &[Field] {
+        self.execution.input_schema.fields()
     }
 
     pub fn output_schema(&self) -> &[Field] {

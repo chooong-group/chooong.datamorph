@@ -35,6 +35,8 @@ pub mod issue_masks;
 pub mod json_record;
 pub mod json_structure;
 pub mod mapping;
+#[cfg(feature = "ai-gate")]
+pub mod mapping_assistant;
 pub mod math;
 pub mod minor_units;
 pub mod money;

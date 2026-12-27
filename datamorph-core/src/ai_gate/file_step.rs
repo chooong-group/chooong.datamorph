@@ -373,7 +373,10 @@ impl Wake for Notify {
     }
 }
 
-fn wait<T>(future: impl Future<Output = T>, budget: &RunBudget) -> Result<T, ExecutionError> {
+pub(crate) fn wait<T>(
+    future: impl Future<Output = T>,
+    budget: &RunBudget,
+) -> Result<T, ExecutionError> {
     let waker = Waker::from(Arc::new(Notify(thread::current())));
     let mut context = Context::from_waker(&waker);
     let mut future = pin!(future);

@@ -10,6 +10,8 @@ use polars_arrow::datatypes::{ArrowDataType, Field};
 
 mod automotive;
 mod cast;
+#[cfg(feature = "ai-gate")]
+pub(crate) use cast::{CAST_ID, dtype as cast_dtype};
 mod configured;
 mod datetime;
 mod edifact_orders;

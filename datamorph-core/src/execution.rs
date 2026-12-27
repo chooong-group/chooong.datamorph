@@ -38,7 +38,7 @@ pub use files::{
     OutputFormat, SourceChecks,
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     pub id: String,

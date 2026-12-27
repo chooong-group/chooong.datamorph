@@ -48,7 +48,7 @@ fn arrow_unit(unit: TimeUnit) -> ArrowUnit {
     }
 }
 
-fn dtype(target: &Dtype) -> Result<ArrowDataType, NativePluginError> {
+pub(crate) fn dtype(target: &Dtype) -> Result<ArrowDataType, NativePluginError> {
     use crate::dtypes::Scalar;
     use ArrowDataType::*;
     Ok(match target {
@@ -667,10 +667,12 @@ fn to_text(source: &dyn Array) -> Result<Box<dyn Array>, NativePluginError> {
     Ok(Box::new(Utf8ViewArray::from(output)))
 }
 
+pub(crate) const CAST_ID: &str = "core.cast";
+
 pub(super) fn register(registry: &mut PluginRegistry<&'static str, Plugin>) {
     register_with_schema(
         registry,
-        "core.cast",
+        CAST_ID,
         &[(VALUE, None)],
         super::IssueMode::Declared,
         |params: Params, fields| {

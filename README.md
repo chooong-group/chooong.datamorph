@@ -98,8 +98,10 @@ Rust hosts can enable the optional Core feature `ai-gate` and import the
 The feature exposes host-managed provider calls, typed AI results for Rust
 file plans, POSIX checkpoint storage and review and quarantine artifacts.
 The native CLI can bind all [12 standard AI operations](examples/README.md#run-all-standard-ai-operations)
-with offline providers from an explicit host file.
-Standard builds leave it disabled.
+with offline providers from an explicit host file. The
+[mapping assistant](docs/cli.md#mapping-assistant) drafts and validates
+mappings, then exports approved native pipelines that run without AI.
+Standard builds leave the feature disabled.
 
 Rust hosts can enable the standalone runtime's optional `provider-http`
 feature to use [native providers](crates/datamorph-ai-runtime/README.md#native-providers)

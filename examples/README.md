@@ -180,6 +180,35 @@ cp examples/native-ai/standard/*.json examples/native-ai/standard/input.ndjson "
 cat "$demo/result.ndjson"
 ```
 
+## Draft and approve a mapping
+
+Build `datamorph-native` from the repository root, then run the mapping
+commands on a copy of the example. This example uses `jq` to extract
+the draft and revision ID.
+
+```bash
+cargo build --manifest-path datamorph-core/Cargo.toml --locked --no-default-features --features ai-gate --bin datamorph-native
+native="$PWD/datamorph-core/target/debug/datamorph-native"
+workdir=$(mktemp -d)
+cp examples/ai/mapping/* "$workdir"
+cd "$workdir"
+mkdir revisions
+"$native" mapping suggest project.json --provider provider.json mapping-fixture > proposal.json
+jq '.findings' proposal.json
+jq '.draft' proposal.json > draft.json
+"$native" mapping validate draft.json
+"$native" mapping dry-run draft.json
+"$native" mapping approve draft.json revisions > approval.json
+"$native" mapping export revisions "$(jq -r '.revision' approval.json)" > pipeline.json
+"$native" run pipeline.json
+diff -u expected.ndjson mapped.ndjson
+```
+
+The example keeps customer IDs as text, emits both the raw and integer
+quantity, and parses delivery dates with the input's day-month-year pattern. The
+mock provider suggests the quantity field. The checked-in expected output
+gives independent reference rows for comparing the result.
+
 ## Integration examples
 
 The [Local ML example](../crates/datamorph-ai-ml/README.md#run-the-example)

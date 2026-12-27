@@ -1,0 +1,10 @@
+{
+  "version": "1",
+  "providers": [{
+    "id": "mapping-fixture",
+    "backend": {"mock": {
+      "capabilities": {"version": "1", "operations": ["map"], "max_records": 1},
+      "output": {"mapping": {"quantity": "pieces"}}
+    }}
+  }]
+}

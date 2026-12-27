@@ -4,6 +4,9 @@
 
 ### Added
 
+- Draft, compare, dry-run and approve schema mappings with the optional native
+  mapping assistant. Approved revisions export as regular pipeline JSON.
+
 - Validate provider results offline in the standalone Rust AI contract
   using host-supplied Draft 2020-12 JSON Schemas.
 - Configure mock and host-approved replay providers from versioned JSON

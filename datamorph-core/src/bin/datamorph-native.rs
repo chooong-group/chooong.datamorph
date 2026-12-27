@@ -21,6 +21,10 @@ use rust::{
 #[path = "datamorph_native/ai_config.rs"]
 mod ai_config;
 
+#[cfg(feature = "ai-gate")]
+#[path = "datamorph_native/mapping.rs"]
+mod mapping;
+
 const HELP: &str = "usage: datamorph-native <run|validate|explain> CONFIG [HOST OPTIONS]
        datamorph-native plugins list [PLUGIN OPTIONS]
        datamorph-native plugins inspect ID [PLUGIN OPTIONS]
@@ -425,7 +429,10 @@ fn run() -> CliResult<ExitCode> {
     {
         println!("{HELP}");
         #[cfg(feature = "ai-gate")]
-        println!("Offline AI host option: --ai-config PATH");
+        {
+            println!("Offline AI host option: --ai-config PATH");
+            println!("{}", mapping::HELP);
+        }
         return Ok(ExitCode::SUCCESS);
     }
     match (command.to_str(), args) {
@@ -436,6 +443,8 @@ fn run() -> CliResult<ExitCode> {
         (Some("recover"), [path]) => recover(Path::new(path)),
         (Some("cleanup"), args) => cleanup(args),
         (Some("plugins"), args) => return plugin_command(command, args),
+        #[cfg(feature = "ai-gate")]
+        (Some("mapping"), args) => return mapping::command(args),
         (Some("run"), args) => return pipeline(PipelineCommand::Run, command, args),
         (Some("validate"), args) => return pipeline(PipelineCommand::Validate, command, args),
         (Some("explain"), args) => return pipeline(PipelineCommand::Explain, command, args),

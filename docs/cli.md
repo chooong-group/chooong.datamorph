@@ -84,6 +84,50 @@ When changing a v1 schema, refresh the embedded CLI export with
 `python scripts/export_cli_contract.py D96A.zip datamorph-core/data/cli-v1.json`
 using a current installation from the checkout.
 
+## Mapping assistant
+
+Build the native CLI with `--features ai-gate`. Run the mapping commands
+from the same working directory as the final pipeline. The [mapping
+example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#draft-and-approve-a-mapping)
+includes a project, source rows, a mock provider and expected output.
+
+| Command after `datamorph-native mapping` | Result |
+| --- | --- |
+| `suggest PROJECT [--provider REGISTRY ID]` | Returns a draft, findings and unused source fields. An explicitly configured provider sees schema metadata only. |
+| `validate DRAFT` | Compiles the native configuration and reports the output schema, required plugins and executed synthetic checks. |
+| `dry-run DRAFT` | Runs the native plan in a private temporary directory and returns counts. This run is limited to 120 seconds and 256 MiB of serialized output. |
+| `diff BEFORE AFTER` | Reports source and sink changes, target order and changed field assignments or definitions. |
+| `approve DRAFT STORE` | Validates and dry-runs the draft, then saves the approved native configuration in an existing operator-controlled directory and returns its revision ID. |
+| `export STORE REVISION` | Verifies the revision checksum and prints the native configuration. |
+| `rollback STORE CURRENT PREVIOUS` | Verifies both revisions and prints the selected previous configuration. Redirect it to a new file to use it. |
+
+The project JSON has `version: "1"`, native `source` and `sink` objects,
+and an ordered `target` list. Each target has a `name`, a native
+[cast type](pipelines.md#casting-columns) in `dtype`, and optional
+`aliases`, `required` and `format`. CSV and NDJSON use their configured
+schema. Parquet uses the file schema. The assistant checks an exact name
+first, then normalized names and configured aliases. The optional
+`map` provider suggests names for unmatched fields. The native CLI can use
+an offline mock registry. A Rust host can supply a registered provider.
+
+A draft contains `project`, the observed `source_schema`, and the list
+of `assignments` with `target` and `source` names. Review findings and
+edit assignments before approval. Each target requires a source column.
+One source can feed several targets. Ambiguous assignments, unsupported conversions, changes to the
+source schema and invalid values block approval. Conversions use strict
+native casts, with explicit patterns for parsing dates and timestamps
+from text or formatting a date to text. Required fields reject nulls.
+Unmapped source columns are omitted from the output. Projects support up
+to 256 fields per schema.
+
+An approved revision is a standard pipeline JSON file named by its
+SHA-256 checksum. Repeated approval of identical bytes returns the same
+revision. The store is append-only through the assistant. Directory
+permissions control who can approve. Select the revision explicitly when
+exporting or rolling back. The exported configuration runs with
+`datamorph-native run` from the same directory with any standard build.
+Runtime input checks still apply to the current source rows.
+
 ## Host options
 
 - On Linux, restrict pipeline paths with `--source-root DIR`,

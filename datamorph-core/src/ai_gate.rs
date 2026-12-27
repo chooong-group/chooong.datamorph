@@ -3,8 +3,8 @@
 pub use datamorph_ai_runtime::*;
 
 mod file_step;
-pub(crate) use file_step::is_ai_file_step;
 pub use file_step::{AiColumnStep, AiColumnType, AiTextStep};
+pub(crate) use file_step::{is_ai_file_step, wait};
 
 /// Additional NDJSON artifacts for AI diagnostics in a POSIX generation.
 #[cfg(unix)]
