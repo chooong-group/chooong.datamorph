@@ -67,6 +67,13 @@ DATAMORPH_ONNX_LIBRARY=/approved/path/to/libonnxruntime.so \
   --features onnx --test onnx -- --ignored
 ```
 
+The [Local ML CUDA workflow](../../.github/workflows/local-ml-cuda.yml) runs
+the checked numeric projection on the organization runner `GPU-Runner`.
+Apply the `ci:cuda` label to a pull request from a branch in this repository,
+or select **Run workflow** once the workflow is on the default branch. The
+workflow checks the image's NVIDIA driver and loads the pinned ONNX Runtime
+and CUDA shared libraries. Ordinary CI runs the CPU checks.
+
 Regenerate the sample assets only when changing the fixture. The generator
 uses the Python ONNX package as a development tool. Run it from the
 repository root with
