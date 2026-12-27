@@ -205,6 +205,27 @@ jobs:
             --all-features --example gate_load -- 1000 32 4 0
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
+  rust-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust coverage tooling
+        run: |
+          rustup component add llvm-tools-preview
+          cargo install cargo-llvm-cov --version 0.6.21 --locked --root "$RUNNER_TEMP/rust-coverage-tools"
+      - name: Measure native Core coverage
+        run: |
+          "$RUNNER_TEMP/rust-coverage-tools/bin/cargo-llvm-cov" llvm-cov \
+            --manifest-path datamorph-core/Cargo.toml --locked --no-default-features \
+            --features ai-provider-http --lcov --output-path "$RUNNER_TEMP/rust-coverage.lcov"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage
+          path: ${{ runner.temp }}/rust-coverage.lcov
+          if-no-files-found: error
   pydantic-sidecar:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

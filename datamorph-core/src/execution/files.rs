@@ -415,8 +415,8 @@ impl OutputFormat {
     fn parquet_projection(&self, fields: &[Field]) -> Result<Vec<Field>, ExecutionError> {
         let projected = fields.iter().map(parquet_field).collect::<Vec<_>>();
         if fields != projected && matches!(self, Self::Parquet) {
-            return Err(ExecutionError::Configuration(
-                "Parquet output contains a 128-bit integer; narrow it with core.cast or set sink.wide_integers to string",
+            return Err(ExecutionError::Schema(
+                "Parquet output contains a 128-bit integer; narrow it with core.cast or set sink.wide_integers to string".into(),
             ));
         }
         Ok(projected)
@@ -936,7 +936,7 @@ impl FilePipeline {
         scratch: &[PathBuf],
     ) -> Result<(), ExecutionError> {
         use crate::path_policy::{check_file, check_scratch, validate_roots};
-        validate_roots([sources, outputs, scratch]).map_err(component)?;
+        validate_roots([sources, outputs, scratch]).map_err(ExecutionError::InvalidPathRoots)?;
         check_file(&self.source, sources, false).map_err(component)?;
         check_file(&self.sink.path, outputs, true).map_err(component)?;
         if let Some(target) = &self.errors {

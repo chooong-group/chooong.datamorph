@@ -25,6 +25,11 @@ jobs:
     runs-on: GPU-Runner
     timeout-minutes: 20
     steps:
+      - name: Require a GitHub-hosted runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::GPU-Runner must be a GitHub-hosted larger runner."
+          exit 1
       - name: Check NVIDIA hardware and driver
         run: nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,10 +41,10 @@ jobs:
           enable-cache: false
       - name: Prepare the Rust build toolchain
         run: |
-          if ! command -v cc >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends build-essential
-          fi
+          command -v cc || {
+            echo "::error::The GPU runner image must provide a C compiler."
+            exit 1
+          }
           if ! command -v rustup >/dev/null; then
             installer="$RUNNER_TEMP/rustup-init"
             curl --fail --silent --show-error --location \

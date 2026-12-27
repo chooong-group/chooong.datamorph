@@ -328,12 +328,11 @@ fn pipeline(command: PipelineCommand, name: &OsStr, args: &[OsString]) -> CliRes
         #[cfg(unix)]
         pipeline
             .check_paths(&options.roots[0], &options.roots[1], &options.roots[2])
-            .map_err(|_| {
-                Failure::new(
-                    Exit::Configuration,
-                    "PATH_POLICY_ERROR",
-                    Some(Operation::Configure),
-                )
+            .map_err(|error| match error {
+                rust::execution::ExecutionError::InvalidPathRoots(_) => {
+                    Failure::execution(error, Operation::Configure, exit)
+                }
+                _ => Failure::new(exit, "PATH_POLICY_ERROR", None),
             })?;
         #[cfg(not(unix))]
         return Err(Failure::new(

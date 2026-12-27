@@ -94,10 +94,29 @@ pub struct ConfigFailure {
     pub plugin: Option<String>,
 }
 
+fn check_step_ids(steps: &[Step]) -> Result<(), ExecutionError> {
+    if let Some(index) = first_duplicate(steps.iter().map(|step| step.id.as_str())) {
+        let step = &steps[index];
+        return Err(ExecutionError::DuplicateStep(Box::new(ConfigFailure {
+            path: vec![
+                ConfigLocation::Key("steps".into()),
+                ConfigLocation::Index(index),
+                ConfigLocation::Key("id".into()),
+            ],
+            step: Some(step.id.clone()),
+            plugin: Some(step.plugin.clone()),
+        })));
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 pub enum ExecutionError {
     Configuration(&'static str),
     InvalidConfig(Box<ConfigFailure>),
+    DuplicateStep(Box<ConfigFailure>),
+    #[cfg(unix)]
+    InvalidPathRoots(crate::path_policy::PathPolicyError),
     SourceChanged(&'static str),
     Source(&'static str),
     SourceMinRows {
@@ -166,6 +185,9 @@ impl fmt::Display for ExecutionError {
             }
             Self::Schema(message) => formatter.write_str(message),
             Self::InvalidConfig(_) => formatter.write_str("invalid pipeline configuration"),
+            Self::DuplicateStep(_) => formatter.write_str("duplicate pipeline step ID"),
+            #[cfg(unix)]
+            Self::InvalidPathRoots(error) => error.fmt(formatter),
             Self::InvalidSourceValue {
                 record_index,
                 field,
@@ -415,12 +437,12 @@ impl ExecutionPlan {
         if steps
             .iter()
             .any(|step| blank(&step.id) || blank(&step.plugin))
-            || first_duplicate(steps.iter().map(|step| step.id.as_str())).is_some()
         {
             return Err(ExecutionError::Configuration(
                 "pipeline steps require distinct, nonempty IDs and a plugin",
             ));
         }
+        check_step_ids(steps)?;
         let input_schema = empty(source.to_vec());
         let mut schema = input_schema.clone();
         let mut compiled = Vec::with_capacity(steps.len());

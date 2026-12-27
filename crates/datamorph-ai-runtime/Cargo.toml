@@ -20,7 +20,7 @@ getrandom = "=0.4.4"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"], optional = true }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"], optional = true }
 regex = "=1.13.2"
-tokio = { version = "1", features = ["net"], optional = true }
+tokio = { version = "=1.54.1", features = ["net"], optional = true }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 
@@ -28,7 +28,7 @@ serde_json = { version = "1.0", features = ["raw_value"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace"] }
 base64 = "=0.23.1"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
-tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+tokio = { version = "=1.54.1", features = ["io-util", "net", "rt", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 
 [[example]]

@@ -35,6 +35,17 @@ compatibility checks, select the desired interpreter with `uv sync --frozen
 --python 3.12` (or `3.13`), reinstall the external batch fixture, then run
 `uv run --frozen --no-sync pytest`.
 
+The `rust-coverage` job measures the native Core test suite with AI HTTP
+enabled and publishes an LCOV artifact. Python branch coverage is reported
+separately. To produce the Rust report locally, install the pinned tool
+with `cargo install cargo-llvm-cov --version 0.6.21 --locked` and add
+the toolchain component with `rustup component add llvm-tools-preview`.
+
+```sh
+cargo llvm-cov --manifest-path datamorph-core/Cargo.toml --locked \
+  --no-default-features --features ai-provider-http --lcov --output-path rust-coverage.lcov
+```
+
 To run the same CLI contract tests against an alternative executable, set
 `DATAMORPH_TEST_CLI` to its absolute path and run `pytest tests/test_cli.py`.
 Use an executable built from the same package version and provision the

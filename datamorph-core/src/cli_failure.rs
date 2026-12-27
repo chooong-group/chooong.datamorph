@@ -151,13 +151,19 @@ impl Failure {
     pub fn execution(error: ExecutionError, phase: Operation, exit: Exit) -> Box<Self> {
         match error {
             ExecutionError::Configuration(_) => Self::configuration(),
-            ExecutionError::InvalidConfig(context) => {
+            ExecutionError::InvalidConfig(context) | ExecutionError::DuplicateStep(context) => {
                 let mut failure = Self::configuration();
                 failure.config_path = Some(context.path);
                 failure.step_id = context.step;
                 failure.plugin_id = context.plugin;
                 failure
             }
+            #[cfg(unix)]
+            ExecutionError::InvalidPathRoots(_) => Self::new(
+                Exit::Configuration,
+                "PATH_POLICY_ERROR",
+                Some(Operation::Configure),
+            ),
             ExecutionError::Resource(_) | ExecutionError::SourceMaxRows { .. } => {
                 Self::new(exit, "RESOURCE_LIMIT", Some(phase))
             }
@@ -228,9 +234,12 @@ impl Failure {
                         NativePluginError::Roles { .. } => {
                             path.push(ConfigLocation::Key("inputs".to_owned()))
                         }
-                        NativePluginError::InvalidParameters
-                        | NativePluginError::ParametersNotEmpty => {
+                        NativePluginError::InvalidParameters => {
                             path.push(ConfigLocation::Key("params".to_owned()))
+                        }
+                        NativePluginError::ParametersNotEmpty(name) => {
+                            path.push(ConfigLocation::Key("params".to_owned()));
+                            path.push(ConfigLocation::Key(name));
                         }
                         NativePluginError::InvalidParameterPath(locations)
                         | NativePluginError::MissingParameter(locations) => {

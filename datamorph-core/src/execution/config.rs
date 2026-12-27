@@ -282,6 +282,7 @@ impl FilePipeline {
                 "unsupported pipeline schema version",
             ));
         }
+        super::check_step_ids(&config.steps)?;
         let runtime = config.execution;
         if runtime
             .python_batch_size

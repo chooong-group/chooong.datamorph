@@ -200,6 +200,18 @@ def test_cli_rejects_an_oversized_key_before_loading_plugins(tmp_path: Path) -> 
         ),
         ({"params": {}}, "STEP_VALIDATION_ERROR", ["params", "dtype"], "core.cast"),
         (
+            {"params": {"dtype": "Int64", "unknown": "private-value"}},
+            "STEP_VALIDATION_ERROR",
+            ["params", "unknown"],
+            "core.cast",
+        ),
+        (
+            {"plugin": "banking.bic.validate", "params": {"unknown": "private-value"}},
+            "STEP_VALIDATION_ERROR",
+            ["params", "unknown"],
+            "banking.bic.validate",
+        ),
+        (
             {"inputs": {"value": ["private-column"]}},
             "CONFIGURATION_ERROR",
             ["inputs", "value"],
@@ -212,6 +224,7 @@ def test_cli_locates_invalid_step_without_echoing_its_values(
     orders: Path, override: dict[str, object], code: str, location: list[str], plugin: str
 ) -> None:
     config = json.loads(orders.read_text(encoding="utf-8"))
+    config["steps"][0]["output"] = "parsed"
     config["steps"].append({**config["steps"][0], "id": "second", **override})
     orders.write_text(json.dumps(config), encoding="utf-8")
     result = cli(orders.parent, "validate", orders.name)
@@ -228,6 +241,34 @@ def test_cli_filesystem_options_require_a_linux_policy_with_all_roots(orders: Pa
     assert incomplete.returncode == 2
     assert json.loads(incomplete.stderr)["error"]["code"] == "PATH_POLICY_ERROR"
     assert not (root / "output.ndjson").exists()
+
+
+def test_cli_locates_duplicate_step_id(orders: Path) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["steps"].append(config["steps"][0])
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    result = cli(orders.parent, "run", orders.name)
+    assert result.returncode == 2
+    error = json.loads(result.stderr)["error"]
+    assert (error["code"], error["operation"], error["step_id"], error["plugin_id"]) == (
+        "CONFIGURATION_ERROR",
+        "configure",
+        "amount",
+        "core.cast",
+    )
+    assert error["config_path"] == ["steps", 1, "id"]
+
+
+def test_cli_reports_wide_integer_parquet_output_as_schema_error(orders: Path) -> None:
+    config = json.loads(orders.read_text(encoding="utf-8"))
+    config["steps"][0]["params"]["dtype"] = "UInt128"
+    config["sink"] = {"format": "parquet", "path": "output.parquet"}
+    orders.write_text(json.dumps(config), encoding="utf-8")
+    for command, status in (("run", 1), ("validate", 2)):
+        result = cli(orders.parent, command, orders.name)
+        assert result.returncode == status
+        assert json.loads(result.stderr)["error"]["code"] == "SCHEMA_ERROR"
+    assert not (orders.parent / "output.parquet").exists()
 
 
 def test_cli_source_errors_keep_the_same_context_in_run_and_validate(orders: Path) -> None:
@@ -302,7 +343,7 @@ def test_cli_applies_host_roots_to_plan_and_run(orders: Path) -> None:
     orders.write_text(json.dumps(config), encoding="utf-8")
     for command in ("validate", "explain", "run"):
         blocked = cli(root, command, orders.name, *options)
-        assert blocked.returncode != 0
+        assert blocked.returncode == (1 if command == "run" else 2)
         assert json.loads(blocked.stderr)["error"]["code"] == "PATH_POLICY_ERROR"
     assert not (root / "output.ndjson").exists()
 

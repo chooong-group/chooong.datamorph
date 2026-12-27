@@ -9,6 +9,8 @@ vector search build with Rust 1.95 and need no system ML runtime.
 
 Use an approved ONNX Runtime 1.31 shared library for your platform. Provide
 its absolute path. DataMorph loads it locally and disables runtime telemetry.
+The optional ONNX build pins the `ort` 2.0.0-rc.15 Rust bindings for the
+tested ONNX Runtime API level.
 The example uses the original synthetic graphs and tokenizer in
 [examples/local-ml](../../examples/local-ml).
 
@@ -69,6 +71,9 @@ DATAMORPH_ONNX_LIBRARY=/approved/path/to/libonnxruntime.so \
 
 The [Local ML CUDA workflow](../../.github/workflows/local-ml-cuda.yml) runs
 the checked numeric projection on the organization runner `GPU-Runner`.
+Use a GitHub-hosted larger runner and a runner group whose repository
+access is restricted to this repository. The image must provide a C
+compiler. The workflow checks the runner type before checkout.
 Apply the `ci:cuda` label to a pull request from a branch in this repository,
 or select **Run workflow** once the workflow is on the default branch. The
 workflow checks the image's NVIDIA driver and loads the pinned ONNX Runtime

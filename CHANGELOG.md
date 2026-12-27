@@ -148,6 +148,10 @@
 
 ### Fixed
 
+- Match the Python CLI's exit status and diagnostics in the native CLI for
+  unsupported wide Parquet integers, denied pipeline paths, duplicate step
+  IDs and unexpected parameters on parameterless plugins.
+
 - Reuse a registered Python expression and its issue rules in the Rust
   executor when both planners see the same input schema.
 - Enforce Parquet source row counts during execution, with an early upper-bound

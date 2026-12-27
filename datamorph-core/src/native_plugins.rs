@@ -45,7 +45,7 @@ const VALUE: &str = reference::INCREMENT_VALUE_ROLE;
 #[derive(Debug)]
 pub enum NativePluginError {
     UnknownPlugin,
-    ParametersNotEmpty,
+    ParametersNotEmpty(String),
     InvalidParameters,
     InvalidParameterPath(Vec<crate::config::ConfigLocation>),
     MissingParameter(Vec<crate::config::ConfigLocation>),
@@ -77,7 +77,7 @@ impl fmt::Display for NativePluginError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownPlugin => formatter.write_str("plugin is absent from the native registry"),
-            Self::ParametersNotEmpty => {
+            Self::ParametersNotEmpty(_) => {
                 formatter.write_str("params: Extra inputs are not permitted")
             }
             Self::MissingParameter(_) => formatter.write_str("params: Field required"),
@@ -406,8 +406,8 @@ impl Default for NativePlugins {
                       _: &BoundFields,
                       _: &[Field]|
                       -> Result<Box<Kernel>, NativePluginError> {
-                    if !params.is_empty() {
-                        return Err(NativePluginError::ParametersNotEmpty);
+                    if let Some(name) = params.keys().next() {
+                        return Err(NativePluginError::ParametersNotEmpty(name.clone()));
                     }
                     Ok(Box::new(move |_, inputs| kernel(inputs)))
                 },
