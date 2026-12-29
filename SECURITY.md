@@ -1,8 +1,7 @@
 # Security
 
-Security fixes are developed on `main` before the first release. After the
-first release, security fixes target the latest published minor version
-until its successor is published. Older releases require an upgrade.
+Security fixes target the latest published minor version until its successor
+is published. To receive a fix, upgrade to a supported release.
 
 Email [github@chooong.com](mailto:github@chooong.com) for confidential vulnerability
 reports. Include the affected commit, impact and a minimal synthetic reproducer.

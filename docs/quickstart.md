@@ -102,3 +102,51 @@ shows a complete JSON config and launcher.
 
 Next, [configure other plugins](using-plugins.md) or
 [download a standalone example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md).
+
+## Run from the CLI
+
+Save these files in the same working directory.
+
+`vehicles.csv`
+
+```csv
+vehicle_vin
+1M8GDM9AXKP042788
+1M8GDM9A8KP042788
+```
+
+`pipeline.json`
+
+```json
+{
+  "schema_version": 1,
+  "source": {
+    "format": "csv",
+    "path": "vehicles.csv",
+    "schema": [{"name": "vehicle_vin", "dtype": "String"}]
+  },
+  "steps": [
+    {
+      "id": "check_vin",
+      "plugin": "automotive.vin.validate",
+      "inputs": {"vin": "vehicle_vin"},
+      "output": "checked_vin",
+      "params": {"profile": "us"}
+    }
+  ],
+  "sink": {"format": "ndjson", "path": "checked.ndjson"},
+  "error_handling": {
+    "action": "reject_row",
+    "sink": {"format": "ndjson", "path": "errors.ndjson"}
+  }
+}
+```
+
+```bash
+datamorph validate pipeline.json
+datamorph run pipeline.json
+```
+
+`checked.ndjson` contains one row. `errors.ndjson` contains one
+`VIN_CHECKSUM_INVALID` event at record index `1`. The output files
+must be absent before you run the example again.

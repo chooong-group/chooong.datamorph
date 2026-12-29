@@ -1,30 +1,62 @@
-# Distribution builds
+# Releasing
 
-See [Contributing](../CONTRIBUTING.md) for executable build and import checks.
-CI builds ABI3 wheels for Linux and macOS (x86_64/ARM64) and Windows (x86_64),
-tests each on CPython 3.12–3.14, and rebuilds the sdist into a wheel.
-Each platform wheel contains all official integrations. The release uploads
-those five wheels and the single `chooong.datamorph` sdist.
-Builds use the pinned Maturin and Rust versions and locked Cargo dependencies.
-Linux wheel builds use Zig 0.15.2 and the manylinux_2_28 baseline.
+## Validate
 
-The existing tag-triggered release workflow checks matching Python/Rust versions
-and changelog notes, runs CI, then publishes through the `pypi` environment using
-OIDC. It requires a PyPI Trusted Publisher configured for `chooong.datamorph`,
-repository `chooong-group/chooong.datamorph`, workflow `release.yml` and environment
-`pypi`. Publication configuration is not verified by local package builds.
-A separate explicit release decision is required before tagging or publishing.
+See [Contributing](../CONTRIBUTING.md) for local checks. CI builds ABI3 wheels
+for Linux and macOS (x86-64 and ARM64) and Windows (x86-64), installs each on
+CPython 3.12–3.14 and builds a wheel from the sdist. CI uploads five wheels and
+one sdist as Actions artifacts. Linux builds use Zig 0.15.2 and manylinux_2_28.
 
-For the first release, set up a [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-for the normalized project name `chooong-datamorph` with those repository,
-workflow and environment values. PyPI assigns the name at the first successful upload.
-The first release uses the `0.1.0` changelog section and tag `v0.1.0`.
+After the reviewed changes merge, wait for CI on `main`. Download the
+`dist-*` artifacts for that commit and install the matching wheel in a fresh
+environment. Run `datamorph version` and the [quickstart](../docs/quickstart.md)
+outside the checkout. Check the result and rejection records.
 
-When preparing an authorized release, keep versions in `pyproject.toml`,
-`datamorph-core/Cargo.toml`, `uv.lock` and `datamorph-core/Cargo.lock` consistent
-and add versioned changelog notes. Review `LICENSE`, `THIRD_PARTY_NOTICES.txt`
-and the files under `licenses/` against the bundled native components and
-UBL schema catalog.
+## Publish
 
-Documentation deployment is a separate manual workflow gated by
-`PAGES_DEPLOY_ENABLED` and the `github-pages` environment.
+Keep `pyproject.toml`, `datamorph-core/Cargo.toml`, `uv.lock`,
+`datamorph-core/Cargo.lock` and the version in `CITATION.cff` aligned.
+Set `date-released` in `CITATION.cff` when the publication date is settled.
+Move release notes from `Unreleased` into a heading of the form `## X.Y.Z`.
+The first release uses `## 0.1.0`.
+
+Configure the PyPI Trusted Publisher with these values.
+
+| Field | Value |
+| --- | --- |
+| PyPI project | `chooong-datamorph` |
+| GitHub owner | `chooong-group` |
+| Repository | `chooong.datamorph` |
+| Workflow | `release.yml` |
+| Environment | `pypi` |
+
+For the first upload, use a [pending Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/).
+PyPI assigns the project name on the first successful upload. Configure a
+required reviewer on the GitHub `pypi` environment and restrict deployments to
+tags matching `v*`. Protect release tags against updates and deletion.
+
+After explicit release approval, create and push the annotated `vX.Y.Z` tag
+on the verified `main` commit. The workflow checks both versions and the
+changelog heading, runs CI, and waits for environment approval before
+uploading through OIDC. It then attaches the same artifacts and changelog
+notes to the GitHub Release.
+
+If publishing fails, check PyPI for partial uploads before retrying. PyPI
+files cannot be replaced. Correct published content in a new patch release.
+If PyPI succeeds and the GitHub Release fails, rerun the GitHub Release job.
+Verify the file list and README on PyPI, install from PyPI, and check the
+GitHub Release notes and attachments.
+
+## Third-party notices
+
+Review `LICENSE`, `THIRD_PARTY_NOTICES.txt` and `licenses/` when updating
+bundled native dependencies or the UBL schema catalog. The first release
+pins lxml and python-stdnum to the versions tested for XML and VAT validation.
+
+## Documentation
+
+The `datamorph.chooong.com` CNAME points to `chooong-group.github.io`.
+Configure GitHub Pages to use GitHub Actions and the custom domain with HTTPS.
+Set the repository variable `PAGES_DEPLOY_ENABLED=true` and configure the
+`github-pages` environment. To deploy, run **Documentation deployment**
+on `main` and check the published links.
