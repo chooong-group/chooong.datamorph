@@ -22,6 +22,64 @@ and `PluginExecutionError` from `chooong.datamorph.plugins`.
 A plan is reusable while its source is unchanged. Recompile after modifying
 or replacing the input. [Complete run](quickstart.md) · [File formats and limits](pipelines.md)
 
+`compile()` validates the Python API contract and binds the Rust file plan.
+`run()` and `explain()` use that plan for all supported file pipelines.
+Registered Python expressions and batches run through the plugin adapter.
+Registry replacements run the registered implementation.
+If the operating system does not provide libxml2, admitted UBL steps
+use the Python UBL adapter within the Rust file executor.
+
+Existing version 1 configurations and documented Python imports work with the
+updated wheel. Recompile a plan after upgrading. Python plugin installation and
+approval still use the registry and `execution.allow_python_batch`.
+The [CLI guide](cli.md) covers installation of the standalone runner, host
+options, generation recovery and workspace cleanup.
+
+## Native file execution
+
+Use `Pipeline(config).compile_native()` to bind a local file pipeline
+directly to the Rust executor and get a `NativeExecutionPlan`.
+
+```python
+from pathlib import Path
+
+from chooong.datamorph import Pipeline, PipelineConfig
+
+config = PipelineConfig.from_json(Path("pipeline.json").read_bytes())
+plan = Pipeline(config).compile_native()
+print(plan.output_schema)
+report = plan.run()
+print(report.output_file)
+```
+
+`NativeExecutionPlan` exposes the output schema, the plan description and
+`run()`. Its description lists planned intermediate checkpoint reads and
+writes. In abort mode, native row-preserving steps can share one streaming
+pass when no scratch limit is set. In reject mode with a Parquet source
+and no scratch limit, native steps without issue rules can share a pass
+with the following native step. Issue-producing steps still end their
+stage, preserving diagnostic order. Each run stages its files independently
+and verifies that the source still matches the compiled plan. The same destination overwrite
+policy applies to every run. Results use `ExecutionReport` and the public
+DataMorph error classes. Text input errors include the record position when
+available. An invalid typed value identifies its input column and declared
+type. Error messages omit record values.
+
+For installed Python plugins, pass the registry returned by
+`PluginRegistry.with_core(allowed_external_ids=..., trusted_distributions=...)`
+to `Pipeline`. For `PythonBatchPlugin` steps, set `execution.allow_python_batch`
+to `true`. The bridge
+enforces batch limits and checks the returned row IDs, values and masks
+before handing them back to Rust for diagnostics and publication. Expression
+plugins must preserve rows. Rust evaluates existing expression plugins over
+the whole step input, subject to the configured complete-table limit or a
+256 MiB default. This preserves operations such as `shift` across source
+batch boundaries. Set `batch_independent=True` when constructing
+`ExpressionPlugin` or `SchemaExpressionPlugin` if its values and issue
+masks are independent of batch boundaries. Rust can then process it in
+bounded batches. A registry replacement of a bundled ID uses the registered
+Python implementation.
+
 ## Package boundaries and upgrades
 
 The public entry points are exported by `chooong.datamorph` and
@@ -81,9 +139,10 @@ record values. Inspect chained causes only in a trusted debugging environment.
 | `SourceChangedError` | The input changed between compilation and execution. Recompile against the intended source. |
 | `SchemaError` | A source or sink schema cannot be used. |
 | `ResourceLimitError` | A parser or writer exceeded an enforced limit. Oversized serialized records raise `OutputLimitError`. |
+| `UnicodeEncodeError` | A CSV header or cell cannot be written in the selected encoding. `start` and `end` refer to the original text. The exception's `object` contains placeholders. |
 | `DataMorphIOError` | A filesystem operation failed. Missing files and denied access have dedicated subclasses. |
 | `SecurityError` | A host policy rejected the operation, for example `PathPolicyError`. |
-| `ExecutionError` | Polars could not complete execution. The original cause is chained. |
+| `ExecutionError` | The executor could not complete the run. A Python plugin failure is reported as `PluginExecutionError`. |
 | `StepValidationError` | A step cannot be resolved, for example an unknown ID, invalid parameters, a missing column or wrong input dtype. |
 | `PluginRegistrationError` | Plugin loading or registration fails, for example a duplicate ID. |
 | `PluginExecutionError` | A plugin callback or its execution contract fails. |

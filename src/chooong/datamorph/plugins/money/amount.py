@@ -33,6 +33,14 @@ from chooong.datamorph.plugins.number.decimal import (
     Scale,
     parse_fixed_point,
 )
+from chooong.datamorph.rust import (
+    MONEY_FORMAT_ID,
+    MONEY_INVALID,
+    MONEY_INVALID_MESSAGE,
+    MONEY_PARSE_ID,
+    MONEY_ROUND_ID,
+    MONEY_ROUND_SCALE_ERROR,
+)
 
 AMOUNT = "amount"
 
@@ -85,8 +93,8 @@ def parse_money(inputs: Mapping[str, pl.Expr], params: MoneyParseParams) -> Expr
         source,
         value,
         source.is_not_null() & parsed.is_null(),
-        IssueCode.MONEY_INVALID,
-        "Amount or currency does not match the configured money format",
+        MONEY_INVALID,
+        MONEY_INVALID_MESSAGE,
     )
 
 
@@ -134,7 +142,7 @@ def round_money(
     scale = decimal_dtype(source, schema).scale
     target = pl.Decimal(MAX_PRECISION, params.scale)
     if params.scale > scale:
-        raise PluginBindingError("params.scale must not exceed the input scale")
+        raise PluginBindingError(MONEY_ROUND_SCALE_ERROR)
     if params.scale == scale:
         return ExpressionResult(source.cast(target))
 
@@ -144,19 +152,13 @@ def round_money(
     return ExpressionResult(decimal_from_coefficient(coefficient, target))
 
 
-class IssueCode(StrEnum):
-    MONEY_INVALID = "MONEY_INVALID"
-
-
 PLUGINS = (
     ExpressionPlugin(
         expression_manifest(
-            "core.money.parse", MoneyParseParams, input_dtypes=STRING_INPUT, emits_issues=True
+            MONEY_PARSE_ID, MoneyParseParams, input_dtypes=STRING_INPUT, emits_issues=True
         ),
         parse_money,
     ),
-    SchemaExpressionPlugin(
-        expression_manifest("core.money.format", MoneyFormatParams), format_money
-    ),
-    SchemaExpressionPlugin(expression_manifest("core.money.round", RoundParams), round_money),
+    SchemaExpressionPlugin(expression_manifest(MONEY_FORMAT_ID, MoneyFormatParams), format_money),
+    SchemaExpressionPlugin(expression_manifest(MONEY_ROUND_ID, RoundParams), round_money),
 )

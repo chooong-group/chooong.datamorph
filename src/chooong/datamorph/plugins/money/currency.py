@@ -1,7 +1,6 @@
 """Currency codes and alias normalization."""
 
 from collections.abc import Mapping
-from enum import StrEnum
 from typing import Annotated
 
 import polars as pl
@@ -20,6 +19,12 @@ from chooong.datamorph.plugins.common import (
     checked,
     expression_manifest,
 )
+from chooong.datamorph.rust import (
+    CURRENCY_NORMALIZE_ID,
+    CURRENCY_UNKNOWN,
+    CURRENCY_UNKNOWN_MESSAGE,
+    bind_currency_aliases,
+)
 
 type CurrencyCode = Annotated[str, Field(pattern=r"\A[A-Z]{3}\z")]
 
@@ -30,12 +35,11 @@ class CurrencyParams(Params):
 
 def normalize_currency(inputs: Mapping[str, pl.Expr], params: CurrencyParams) -> ExpressionResult:
     source = inputs[VALUE]
-    codes = {code: code for code in params.aliases.values()}
-    for alias, code in params.aliases.items():
-        key = string(alias).strip().upper()
-        if not key or codes.get(key, code) != code:
-            raise PluginBindingError("params.aliases contains an empty or conflicting alias")
-        codes[key] = code
+    aliases = [(string(alias).strip().upper(), code) for alias, code in params.aliases.items()]
+    try:
+        codes = bind_currency_aliases(aliases)
+    except ValueError as exc:
+        raise PluginBindingError(str(exc)) from exc
     value = (
         source.str.strip_chars()
         .str.to_uppercase()
@@ -45,19 +49,15 @@ def normalize_currency(inputs: Mapping[str, pl.Expr], params: CurrencyParams) ->
         source,
         value,
         source.is_not_null() & value.is_null(),
-        IssueCode.CURRENCY_UNKNOWN,
-        "Currency is absent from the configured aliases and codes",
+        CURRENCY_UNKNOWN,
+        CURRENCY_UNKNOWN_MESSAGE,
     )
-
-
-class IssueCode(StrEnum):
-    CURRENCY_UNKNOWN = "CURRENCY_UNKNOWN"
 
 
 PLUGINS = (
     ExpressionPlugin(
         expression_manifest(
-            "core.currency.normalize",
+            CURRENCY_NORMALIZE_ID,
             CurrencyParams,
             input_dtypes=STRING_INPUT,
             emits_issues=True,

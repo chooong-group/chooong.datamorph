@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "source": {
+    "format": "ndjson",
+    "path": "input.ndjson",
+    "schema": [
+      {"name": "description", "dtype": "String"},
+      {"name": "internal_note", "dtype": "String"}
+    ]
+  },
+  "steps": [
+    {
+      "id": "classify",
+      "plugin": "ai.text",
+      "inputs": {"value": "description"},
+      "output": "category"
+    },
+    {
+      "id": "extract",
+      "plugin": "ai.column",
+      "inputs": {"value": "description"},
+      "output": "quantity"
+    }
+  ],
+  "sink": {"format": "ndjson", "path": "result.ndjson"}
+}

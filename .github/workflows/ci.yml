@@ -43,16 +43,29 @@ jobs:
             --no-emit-project > "$RUNNER_TEMP/audit-requirements.txt"
           uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
             --require-hashes --requirement "$RUNNER_TEMP/audit-requirements.txt"
-      - name: Audit the Rust lockfile
+      - name: Audit the Rust lockfiles
+        shell: bash
         run: |
           cargo install cargo-audit --version 0.22.1 --locked --root "$RUNNER_TEMP/rustsec"
-          "$RUNNER_TEMP/rustsec/bin/cargo-audit" audit --file datamorph-core/Cargo.lock
+          audit="$RUNNER_TEMP/rustsec/bin/cargo-audit"
+          audit_log="$RUNNER_TEMP/rustsec-audit.log"
+          for lockfile in datamorph-core/Cargo.lock crates/datamorph-ai-{contract,runtime,ml}/Cargo.lock; do
+            if "$audit" audit --file "$lockfile" 2>&1 | tee "$audit_log"; then
+              continue
+            fi
+            if ! grep -Fq "couldn't fetch advisory database: git operation failed:" "$audit_log"; then
+              exit 1
+            fi
+            "$audit" audit --file "$lockfile"
+          done
       - name: Inventory the locked Python and native dependencies
         run: |
           output="$RUNNER_TEMP/datamorph-sbom"
           mkdir "$output"
           uv export --locked --no-dev --all-extras --format cyclonedx1.5 --quiet \
             --output-file "$output/python.cdx.json"
+          uv export --project sidecars/pydantic-ai --locked --no-dev \
+            --format cyclonedx1.5 --quiet --output-file "$output/pydantic-sidecar.cdx.json"
           cargo install cargo-cyclonedx --version 0.5.10 --locked --root "$RUNNER_TEMP/cyclonedx"
           cd datamorph-core
           "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx --format json \
@@ -60,6 +73,26 @@ jobs:
             --override-filename native
           git diff --exit-code -- Cargo.lock
           mv native.json "$output/native.cdx.json"
+          cd "$GITHUB_WORKSPACE/crates/datamorph-ai-contract"
+          "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx --format json \
+            --target all --spec-version 1.5 --override-filename ai-contract
+          git diff --exit-code -- Cargo.lock
+          mv ai-contract.json "$output/ai-contract.cdx.json"
+          cd "$GITHUB_WORKSPACE/crates/datamorph-ai-runtime"
+          "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx --format json \
+            --all-features --target all --spec-version 1.5 --override-filename ai-runtime
+          git diff --exit-code -- Cargo.lock
+          mv ai-runtime.json "$output/ai-runtime.cdx.json"
+          cd "$GITHUB_WORKSPACE/crates/datamorph-ai-ml"
+          "$RUNNER_TEMP/cyclonedx/bin/cargo-cyclonedx" cyclonedx --format json \
+            --all-features --target all --spec-version 1.5 --override-filename ai-ml
+          git diff --exit-code -- Cargo.lock
+          mv ai-ml.json "$output/ai-ml.cdx.json"
+      - name: Audit and inventory the pinned CUDA runner dependencies
+        run: |
+          uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
+            --require-hashes --requirement crates/datamorph-ai-ml/ci/cuda-linux-x64.txt \
+            --format cyclonedx-json --output "$RUNNER_TEMP/datamorph-sbom/ai-cuda.cdx.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-sbom
@@ -86,7 +119,10 @@ jobs:
       - run: uv run --frozen --no-sync ruff format --check src tests
       - run: uv run --frozen --no-sync mypy src tests
       - name: Provision the pinned EDIFACT directory for coverage
-        run: curl --fail --silent --show-error --location "$D96A_ARCHIVE_URL" --output "$RUNNER_TEMP/d96a.zip"
+        run: >-
+          curl --fail --silent --show-error --location
+          --retry 3 --retry-max-time 30 --connect-timeout 10 --max-time 20
+          "$D96A_ARCHIVE_URL" --output "$RUNNER_TEMP/d96a.zip"
       - name: Run the full suite with branch coverage on Python 3.14
         env:
           DATAMORPH_MUTATION_SEED: ${{ github.run_id }}
@@ -138,8 +174,15 @@ jobs:
             echo "::endgroup::"
           done
       - run: cargo fmt --manifest-path datamorph-core/Cargo.toml -- --check
+      - run: cargo test --manifest-path datamorph-core/Cargo.toml --locked --no-default-features
       - run: >-
-          cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets --
+          cargo test --manifest-path datamorph-core/Cargo.toml --locked --no-default-features
+          --features ai-gate --test ai_gate --test mapping_assistant
+      - run: >-
+          cargo test --manifest-path datamorph-core/Cargo.toml --locked --no-default-features
+          --features ai-provider-http --test ai_provider_http
+      - run: >-
+          cargo clippy --manifest-path datamorph-core/Cargo.toml --locked --all-targets --features ai-provider-http --
           -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
       - name: Run Rust tests with the configured Python runtime
         run: |
@@ -147,8 +190,107 @@ jobs:
           LD_LIBRARY_PATH="$python_libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
             PYO3_PYTHON="$PWD/.venv/bin/python" \
             cargo test --manifest-path datamorph-core/Cargo.toml --locked
+      - name: Check the standalone provider contract and gate runtime
+        run: |
+          for crate in datamorph-ai-contract datamorph-ai-runtime; do
+            manifest="crates/$crate/Cargo.toml"
+            cargo fmt --manifest-path "$manifest" -- --check
+            cargo clippy --manifest-path "$manifest" --locked --all-targets --all-features -- \
+              -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
+            cargo test --manifest-path "$manifest" --locked --all-features
+          done
+      - name: Check record correlation under concurrent AI batching
+        run: |
+          cargo run --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml \
+            --all-features --example gate_load -- 1000 32 4 0
       - run: uv run --frozen --no-sync mkdocs build --strict
       - run: git diff --check
+  rust-coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust coverage tooling
+        run: |
+          rustup component add llvm-tools-preview
+          cargo install cargo-llvm-cov --version 0.6.21 --locked --root "$RUNNER_TEMP/rust-coverage-tools"
+      - name: Measure native Core coverage
+        run: |
+          "$RUNNER_TEMP/rust-coverage-tools/bin/cargo-llvm-cov" llvm-cov \
+            --manifest-path datamorph-core/Cargo.toml --locked --no-default-features \
+            --features ai-provider-http --lcov --output-path "$RUNNER_TEMP/rust-coverage.lcov"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-coverage
+          path: ${{ runner.temp }}/rust-coverage.lcov
+          if-no-files-found: error
+  pydantic-sidecar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tooling
+      - name: Check the package and generated provider schemas
+        run: |
+          uv lock --check --project sidecars/pydantic-ai
+          uv sync --frozen --project sidecars/pydantic-ai
+          for name in capabilities request response; do
+            cargo run --quiet --locked --manifest-path crates/datamorph-ai-contract/Cargo.toml \
+              --bin provider-schema -- "$name" > "$RUNNER_TEMP/$name.json"
+            diff -u "$RUNNER_TEMP/$name.json" \
+              "sidecars/pydantic-ai/src/datamorph_pydantic_ai/schemas/$name.json"
+          done
+          uv run --frozen --project sidecars/pydantic-ai ruff check sidecars/pydantic-ai benchmarks/ai/compare_sidecar.py
+          uv run --frozen --project sidecars/pydantic-ai ruff format --check sidecars/pydantic-ai benchmarks/ai/compare_sidecar.py
+          uv run --frozen --project sidecars/pydantic-ai mypy --config-file sidecars/pydantic-ai/pyproject.toml \
+            sidecars/pydantic-ai/src sidecars/pydantic-ai/tests benchmarks/ai/compare_sidecar.py
+          uv run --frozen --project sidecars/pydantic-ai pytest sidecars/pydantic-ai/tests
+      - name: Run Rust and Python against an isolated model fixture
+        run: |
+          cargo build --locked --manifest-path crates/datamorph-ai-runtime/Cargo.toml \
+            --features provider-http --example sidecar_compare
+          uv run --frozen --project sidecars/pydantic-ai python benchmarks/ai/compare_sidecar.py \
+            crates/datamorph-ai-runtime/target/debug/examples/sidecar_compare --pairs 2
+      - name: Audit the locked sidecar dependencies
+        run: |
+          uv export --quiet --locked --project sidecars/pydantic-ai --no-dev --no-emit-project \
+            --format requirements-txt --output-file "$RUNNER_TEMP/sidecar-requirements.txt"
+          uvx --python 3.13 --from pip-audit==2.10.0 pip-audit --strict --disable-pip \
+            --require-hashes --requirement "$RUNNER_TEMP/sidecar-requirements.txt"
+      - name: Build and verify the independent container
+        run: |
+          docker build --tag datamorph-pydantic-ai:ci sidecars/pydantic-ai
+          docker run --rm datamorph-pydantic-ai:ci --help
+  local-ml:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/tooling
+      - name: Check standalone local ML
+        run: |
+          manifest="crates/datamorph-ai-ml/Cargo.toml"
+          cargo fmt --manifest-path "$manifest" -- --check
+          cargo clippy --locked --manifest-path "$manifest" --all-features --all-targets -- \
+            -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::missing_safety_doc
+          cargo test --locked --manifest-path "$manifest" --all-features
+      - name: Run real ONNX inference using only the pinned shared library
+        run: |
+          printf '%s\n' \
+            'onnxruntime==1.31.1 --hash=sha256:74a6a52994616c4d18b33db1e13c226333a70a6ba07480a5cab9c2a50dff1430' \
+            > "$RUNNER_TEMP/datamorph-onnx-requirements.txt"
+          uv pip install --no-deps --require-hashes --python 3.13 \
+            --target "$RUNNER_TEMP/datamorph-onnx" -r "$RUNNER_TEMP/datamorph-onnx-requirements.txt"
+          export DATAMORPH_ONNX_LIBRARY="$RUNNER_TEMP/datamorph-onnx/onnxruntime/capi/libonnxruntime.so.1.31.1"
+          test -f "$DATAMORPH_ONNX_LIBRARY"
+          cargo test --locked --manifest-path crates/datamorph-ai-ml/Cargo.toml \
+            --features onnx --test onnx -- --ignored
   performance:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -246,12 +388,19 @@ jobs:
             (cd "$RUNNER_TEMP" && "$cli" version)
           done
       - name: Provision the pinned EDIFACT benchmark and test directory
-        run: curl --fail --silent --show-error --location "$D96A_ARCHIVE_URL" --output "$RUNNER_TEMP/d96a.zip"
+        run: >-
+          curl --fail --silent --show-error --location
+          --retry 3 --retry-max-time 30 --connect-timeout 10 --max-time 20
+          "$D96A_ARCHIVE_URL" --output "$RUNNER_TEMP/d96a.zip"
       - name: Test the installed wheel and both Polars runtimes
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/plugin-wheel" tests/fixtures/batch_plugin
           uv run --frozen --no-sync twine check --strict "$RUNNER_TEMP"/plugin-wheel/*.whl
           test_dir="$PWD/tests"
+          cargo build --manifest-path datamorph-core/Cargo.toml --locked --no-default-features \
+            --target "$RUST_TARGET" --bin datamorph-native
+          native_cli="$PWD/datamorph-core/target/$RUST_TARGET/debug/datamorph-native"
+          if [ "$RUNNER_OS" = Windows ]; then native_cli="$(cygpath -w "$native_cli.exe")"; fi
           for index in 32 64; do
             test_env="$RUNNER_TEMP/plugins-$index"
             uv venv --python 3.13 "$test_env"
@@ -268,12 +417,18 @@ jobs:
               (cd "$RUNNER_TEMP" && DATAMORPH_EDIFACT_TEST_D96A="$RUNNER_TEMP/d96a.zip" \
                 DATAMORPH_VERIFY_EXAMPLES="$examples" POLARS_FORCE_PKG=32 POLARS_MAX_THREADS=4 \
                 "$test_python" -I -m pytest -q "$test_dir")
+              (cd "$RUNNER_TEMP" && DATAMORPH_TEST_CLI="$native_cli" \
+                DATAMORPH_EDIFACT_TEST_D96A="$RUNNER_TEMP/d96a.zip" POLARS_FORCE_PKG=32 POLARS_MAX_THREADS=4 \
+                "$test_python" -I -m pytest -q "$test_dir/test_cli.py")
             else
               (cd "$RUNNER_TEMP" && POLARS_FORCE_PKG=64 POLARS_MAX_THREADS=4 \
                 "$test_python" -I -m pytest -q "$test_dir/test_p0_completion.py" "$test_dir/test_standard_plugins.py" \
                   "$test_dir/test_specialized_plugins.py" "$test_dir/test_finance_plugins.py" \
                   "$test_dir/test_p2_extensions.py" "$test_dir/test_domain_plugin_packs.py" \
                   "$test_dir/test_plugin_backends.py")
+              (cd "$RUNNER_TEMP" && DATAMORPH_TEST_CLI="$native_cli" \
+                POLARS_FORCE_PKG=64 POLARS_MAX_THREADS=4 "$test_python" -I -m pytest -q \
+                "$test_dir/test_cli.py" -k test_cli_and_python_publish_the_same_external_plugin_results)
             fi
           done
       - name: Measure D.96A extraction on the native wheel

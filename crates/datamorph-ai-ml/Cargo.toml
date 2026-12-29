@@ -1,0 +1,30 @@
+[package]
+name = "datamorph-ai-ml"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Optional offline embeddings and classical ML for DataMorph"
+license = "Apache-2.0"
+repository = "https://github.com/chooong-group/chooong.datamorph"
+publish = false
+
+[features]
+onnx = ["dep:prost", "dep:ort", "dep:tokenizers"]
+coreml = ["onnx", "ort/coreml"]
+cuda = ["onnx", "ort/cuda"]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-31"], optional = true }
+prost = { version = "0.14", optional = true }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "=0.11.3"
+tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"], optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "=3.27.0"
+
+[[example]]
+name = "benchmark"
+required-features = ["onnx"]

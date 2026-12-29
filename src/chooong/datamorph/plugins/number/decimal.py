@@ -20,6 +20,13 @@ from chooong.datamorph.plugins.common import (
     checked,
     expression_manifest,
 )
+from chooong.datamorph.rust import (
+    NUMBER_INVALID,
+    NUMBER_INVALID_MESSAGE,
+    PARSE_DECIMAL_ID,
+    SAME_DECIMAL_SEPARATORS,
+    SCALE_EXCEEDS_PRECISION,
+)
 
 type Scale = Annotated[int, Field(ge=0, le=MAX_PRECISION)]
 
@@ -48,7 +55,7 @@ class RegionalParams(Params):
             self.grouping_separator is not None
             and self.decimal_separator.value == self.grouping_separator.value
         ):
-            raise ValueError("decimal and grouping separators must differ")
+            raise ValueError(SAME_DECIMAL_SEPARATORS)
         return self
 
 
@@ -59,7 +66,7 @@ class DecimalParams(RegionalParams):
     @model_validator(mode="after")
     def fits_precision(self) -> Self:
         if self.scale > self.precision:
-            raise ValueError("scale must not exceed precision")
+            raise ValueError(SCALE_EXCEEDS_PRECISION)
         return self
 
 
@@ -98,19 +105,15 @@ def parse_decimal(inputs: Mapping[str, pl.Expr], params: DecimalParams) -> Expre
         source,
         value,
         source.is_not_null() & value.is_null(),
-        IssueCode.NUMBER_INVALID,
-        "Expected a regional decimal within the declared precision and scale",
+        NUMBER_INVALID,
+        NUMBER_INVALID_MESSAGE,
     )
-
-
-class IssueCode(StrEnum):
-    NUMBER_INVALID = "NUMBER_INVALID"
 
 
 PLUGINS = (
     ExpressionPlugin(
         expression_manifest(
-            "core.number.parse_decimal",
+            PARSE_DECIMAL_ID,
             DecimalParams,
             input_dtypes=STRING_INPUT,
             emits_issues=True,

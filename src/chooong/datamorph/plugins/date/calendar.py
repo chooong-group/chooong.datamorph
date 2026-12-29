@@ -27,16 +27,33 @@ from chooong.datamorph.plugins.common import (
     expression_manifest,
 )
 from chooong.datamorph.plugins.date.timezone import supported_datetime
+from chooong.datamorph.rust import (
+    BUSINESS_DAYS_ID,
+    DATE_ADD_ID,
+    DATE_ADD_MAX_DAYS,
+    DATE_ADD_MAX_MONTHS,
+    DATE_ADD_OUT_OF_RANGE_MESSAGE,
+    DATE_DIFF_ID,
+    DATE_EXTRACT_ID,
+    DATE_FORMAT_ID,
+    DATE_INVALID,
+    DATE_INVALID_MESSAGE,
+    DATE_OUT_OF_RANGE,
+    DATE_OUT_OF_RANGE_MESSAGE,
+    DATE_PARSE_ID,
+    DUPLICATE_BUSINESS_HOLIDAYS,
+    FIRST_DATE_DAY,
+    FISCAL_OUT_OF_RANGE_MESSAGE,
+    FISCAL_PERIOD_ID,
+    INVALID_BUSINESS_WEEKEND,
+    LAST_DATE_DAY,
+    REQUIRED_DATE_FIELDS,
+    UNSUPPORTED_DATE_DIRECTIVE,
+)
 
 DATE_INPUT = (InputDType(VALUE, pl.Date()),)
 DATE_PAIR = (InputDType("start", pl.Date()), InputDType("end", pl.Date()))
 WEEK_DAYS: Final = 7
-
-EPOCH = date(1970, 1, 1)
-
-FIRST_DAY = (date.min - EPOCH).days
-
-LAST_DAY = (date.max - EPOCH).days
 
 DATE_TOKENS: Final = {"%Y": "[0-9]{4}", "%m": "[0-9]{2}", "%d": "[0-9]{2}"}
 
@@ -57,8 +74,8 @@ class FormatParams(Params):
 
 
 class AddParams(Params):
-    months: Annotated[int, Field(ge=-120_000, le=120_000)] = 0
-    days: Annotated[int, Field(ge=-3_652_059, le=3_652_059)] = 0
+    months: Annotated[int, Field(ge=-DATE_ADD_MAX_MONTHS, le=DATE_ADD_MAX_MONTHS)] = 0
+    days: Annotated[int, Field(ge=-DATE_ADD_MAX_DAYS, le=DATE_ADD_MAX_DAYS)] = 0
 
 
 class BusinessDaysParams(Params):
@@ -70,9 +87,9 @@ class BusinessDaysParams(Params):
     @model_validator(mode="after")
     def calendar(self) -> "BusinessDaysParams":
         if len(set(self.weekend)) != len(self.weekend) or len(self.weekend) == WEEK_DAYS:
-            raise ValueError("weekend requires unique ISO weekdays and at least one working day")
+            raise ValueError(INVALID_BUSINESS_WEEKEND)
         if len(set(self.holidays)) != len(self.holidays):
-            raise ValueError("holidays must contain unique dates")
+            raise ValueError(DUPLICATE_BUSINESS_HOLIDAYS)
         return self
 
 
@@ -114,14 +131,14 @@ class ExtractParams(Params):
 def format_tokens(format: str, tokens: Mapping[str, str]) -> list[str]:
     parts = TOKEN.findall(string(format))
     if any(part.startswith("%") and part != "%%" and part not in tokens for part in parts):
-        raise PluginBindingError("params.format contains an unsupported strftime directive")
+        raise PluginBindingError(UNSUPPORTED_DATE_DIRECTIVE)
     return parts
 
 
 def parse_pattern(parts: list[str], tokens: Mapping[str, str], required: set[str]) -> str:
     fields = [part for part in parts if part in tokens]
     if not required.issubset(fields) or len(set(fields)) != len(fields):
-        raise PluginBindingError("params.format must contain each required date/time field once")
+        raise PluginBindingError(REQUIRED_DATE_FIELDS)
     fractions = [index for index, part in enumerate(parts) if part in ("%.3f", "%.6f")]
     if fractions and (len(fractions) != 1 or fractions[0] == 0 or parts[fractions[0] - 1] != "%S"):
         raise PluginBindingError("params.format requires fractional seconds immediately after %S")
@@ -133,7 +150,7 @@ def parse_pattern(parts: list[str], tokens: Mapping[str, str], required: set[str
 
 
 def supported_date(source: pl.Expr) -> pl.Expr:
-    return source.to_physical().is_between(FIRST_DAY, LAST_DAY)
+    return source.to_physical().is_between(FIRST_DATE_DAY, LAST_DATE_DAY)
 
 
 def parse_date(inputs: Mapping[str, pl.Expr], params: FormatParams) -> ExpressionResult:
@@ -148,8 +165,8 @@ def parse_date(inputs: Mapping[str, pl.Expr], params: FormatParams) -> Expressio
         source,
         value,
         source.is_not_null() & value.is_null(),
-        IssueCode.DATE_INVALID,
-        "Expected a Gregorian date matching the configured format",
+        DATE_INVALID,
+        DATE_INVALID_MESSAGE,
     )
 
 
@@ -193,8 +210,8 @@ def format_date(inputs: Mapping[str, pl.Expr], params: FormatParams) -> Expressi
         source,
         safe.dt.to_string(params.format),
         source.is_not_null() & safe.is_null(),
-        IssueCode.DATE_OUT_OF_RANGE,
-        "Date is outside the supported years 0001 through 9999",
+        DATE_OUT_OF_RANGE,
+        DATE_OUT_OF_RANGE_MESSAGE,
     )
 
 
@@ -203,13 +220,13 @@ def add_date(inputs: Mapping[str, pl.Expr], params: AddParams) -> ExpressionResu
     safe = pl.when(supported_date(source)).then(source)
     shifted = safe.dt.offset_by(f"{params.months}mo") if params.months else safe
     days = shifted.to_physical() + params.days
-    value = pl.when(days.is_between(FIRST_DAY, LAST_DAY)).then(days.cast(pl.Date))
+    value = pl.when(days.is_between(FIRST_DATE_DAY, LAST_DATE_DAY)).then(days.cast(pl.Date))
     return checked(
         source,
         value,
         source.is_not_null() & value.is_null(),
-        IssueCode.DATE_OUT_OF_RANGE,
-        "Date arithmetic exceeds the supported years 0001 through 9999",
+        DATE_OUT_OF_RANGE,
+        DATE_ADD_OUT_OF_RANGE_MESSAGE,
     )
 
 
@@ -226,16 +243,16 @@ def extract_date(inputs: Mapping[str, pl.Expr], params: ExtractParams) -> Expres
         source,
         DATE_EXTRACTORS[params.part](safe).cast(pl.Int32),
         source.is_not_null() & safe.is_null(),
-        IssueCode.DATE_OUT_OF_RANGE,
-        "Date is outside the supported years 0001 through 9999",
+        DATE_OUT_OF_RANGE,
+        DATE_OUT_OF_RANGE_MESSAGE,
     )
 
 
 def supported_date_issue(source: pl.Expr, invalid: pl.Expr) -> IssueRule:
     return IssueRule(
         invalid.fill_null(False),
-        IssueCode.DATE_OUT_OF_RANGE,
-        "Date or fiscal year is outside years 0001 through 9999",
+        DATE_OUT_OF_RANGE,
+        FISCAL_OUT_OF_RANGE_MESSAGE,
         source.meta.output_name(),
     )
 
@@ -284,31 +301,29 @@ def fiscal_period(inputs: Mapping[str, pl.Expr], params: FiscalPeriodParams) -> 
 
 
 class IssueCode(StrEnum):
-    DATE_INVALID = "DATE_INVALID"
-    DATE_OUT_OF_RANGE = "DATE_OUT_OF_RANGE"
     DATETIME_INVALID = "DATETIME_INVALID"
 
 
 PLUGINS = (
     ExpressionPlugin(
         expression_manifest(
-            "core.date.parse", FormatParams, input_dtypes=STRING_INPUT, emits_issues=True
+            DATE_PARSE_ID, FormatParams, input_dtypes=STRING_INPUT, emits_issues=True
         ),
         parse_date,
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.format", FormatParams, input_dtypes=DATE_INPUT, emits_issues=True
+            DATE_FORMAT_ID, FormatParams, input_dtypes=DATE_INPUT, emits_issues=True
         ),
         format_date,
     ),
     ExpressionPlugin(
-        expression_manifest("core.date.add", AddParams, input_dtypes=DATE_INPUT, emits_issues=True),
+        expression_manifest(DATE_ADD_ID, AddParams, input_dtypes=DATE_INPUT, emits_issues=True),
         add_date,
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.diff",
+            DATE_DIFF_ID,
             NoParams,
             input_roles=("start", "end"),
             input_dtypes=DATE_PAIR,
@@ -317,13 +332,13 @@ PLUGINS = (
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.extract", ExtractParams, input_dtypes=DATE_INPUT, emits_issues=True
+            DATE_EXTRACT_ID, ExtractParams, input_dtypes=DATE_INPUT, emits_issues=True
         ),
         extract_date,
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.business_days",
+            BUSINESS_DAYS_ID,
             BusinessDaysParams,
             input_roles=("start", "end"),
             input_dtypes=DATE_PAIR,
@@ -333,7 +348,7 @@ PLUGINS = (
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.date.fiscal_period",
+            FISCAL_PERIOD_ID,
             FiscalPeriodParams,
             input_dtypes=DATE_INPUT,
             emits_issues=True,

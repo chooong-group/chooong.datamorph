@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Capabilities",
+  "type": "object",
+  "properties": {
+    "max_records": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Operation"
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "version": {
+      "$ref": "#/$defs/ProtocolVersion"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "operations",
+    "max_records"
+  ],
+  "$defs": {
+    "Operation": {
+      "type": "string",
+      "enum": [
+        "classify",
+        "extract",
+        "enrich",
+        "normalize",
+        "validate",
+        "repair",
+        "map",
+        "route",
+        "translate",
+        "detect_anomaly",
+        "match",
+        "custom"
+      ]
+    },
+    "ProtocolVersion": {
+      "description": "Version of the provider protocol, independent of the pipeline configuration.",
+      "type": "string",
+      "enum": [
+        "1"
+      ]
+    }
+  }
+}

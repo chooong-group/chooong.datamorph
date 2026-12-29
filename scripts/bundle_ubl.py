@@ -8,7 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 RELEASE_SHA256: Final = "60b80d76394a8a2add90723ecb8e0e2e9d826775de9749df37a72d60703f86ed"
 SCHEMA_COUNT: Final = 79
-PACKAGE: Final = Path(__file__).resolve().parents[1] / "src/chooong/datamorph_specialized"
+PACKAGE: Final = Path(__file__).resolve().parents[1] / "datamorph-core/data"
 
 
 def main() -> None:

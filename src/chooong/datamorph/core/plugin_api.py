@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import partial
 from types import MappingProxyType
@@ -34,8 +35,9 @@ from chooong.datamorph.core.errors import (
     ResourceLimitError,
     first_validation_path,
 )
+from chooong.datamorph.rust import PLUGIN_API_VERSION as PLUGIN_API_VERSION
+from chooong.datamorph.rust import validate_expression_roles, validate_plugin_roles
 
-PLUGIN_API_VERSION: Final = 1
 ENTRY_POINT_GROUP: Final = "chooong.datamorph.plugins"
 
 Identifier = Annotated[str, StringConstraints(pattern=r"\S")]
@@ -243,6 +245,7 @@ class ResolvedExpression:
     manifest: PluginManifest[BaseModel]
     build_unbound: Callable[[], ExpressionResult]
     build_with_schema: Callable[[pl.Schema], ExpressionResult] | None = None
+    batch_independent: bool = False
 
     def build(self, schema: pl.Schema | None = None) -> ExpressionResult:
         """Build the value and masks once when adding this step to a plan."""
@@ -331,10 +334,9 @@ def check_manifest(manifest: PluginManifest[BaseModel], kind: PluginKind) -> Non
 def check_roles(roles: tuple[str, ...], kind: PluginKind) -> None:
     if not isinstance(roles, tuple) or not all(has_text(role) for role in roles):
         raise ValueError("manifest.input_roles must be a tuple of non-empty role names")
-    if len(set(roles)) != len(roles):
-        raise ValueError("manifest.input_roles contains duplicate names")
-    if kind is PluginKind.PIPELINE and roles:
-        raise ValueError("manifest.input_roles must be empty for pipeline plugins")
+    validate_plugin_roles(
+        [role.encode("utf-8", "surrogatepass") for role in roles], kind is PluginKind.PIPELINE
+    )
 
 
 def check_input_dtypes(manifest: PluginManifest[BaseModel]) -> None:
@@ -410,18 +412,21 @@ def check_input_schema(
 
 def bind_expression_fields(step: Step, roles: tuple[str, ...]) -> tuple[Mapping[str, str], str]:
     context = step_label(step.id, step.plugin)
-    missing = sorted(set(roles) - step.inputs.keys())
-    extra = sorted(step.inputs.keys() - set(roles))
-    if missing or extra:
+    try:
+        validate_expression_roles(
+            [role.encode("utf-8", "surrogatepass") for role in roles],
+            [role.encode("utf-8", "surrogatepass") for role in step.inputs],
+        )
+    except ValueError as exc:
         raise StepValidationError(
-            f"{context}: inputs: missing roles {missing}; extra roles {extra}",
+            f"{context}: {exc}",
             context=ErrorContext(
                 ErrorOperation.COMPILE,
                 step_id=step.id,
                 plugin_id=step.plugin,
                 config_path=("inputs",),
             ),
-        )
+        ) from None
     if step.output is None:
         raise StepValidationError(
             f"{context}: output is required for expression plugins",
@@ -451,12 +456,15 @@ class Plugin(ABC):
 @dataclass(frozen=True, slots=True)
 class ExpressionPluginBase[Model: BaseModel](Plugin):
     manifest: PluginManifest[Model]
+    batch_independent: bool = dataclass_field(default=False, kw_only=True)
 
     def describe(self) -> PluginManifest[BaseModel]:
         return self.manifest
 
     def validate_contract(self) -> None:
         check_manifest(self.manifest, PluginKind.EXPRESSION)
+        if not isinstance(self.batch_independent, bool):
+            raise TypeError("batch_independent must be a boolean")
 
     @abstractmethod
     def expression(
@@ -494,7 +502,13 @@ class ExpressionPluginBase[Model: BaseModel](Plugin):
                 ) from exc
 
         return ResolvedExpression(
-            step.id, step.plugin, output, self.manifest, partial(build, None), build
+            step.id,
+            step.plugin,
+            output,
+            self.manifest,
+            partial(build, None),
+            build,
+            self.batch_independent,
         )
 
 

@@ -20,6 +20,7 @@ from chooong.datamorph.plugins.common import (
     expression_manifest,
 )
 from chooong.datamorph.plugins.number.literals import DType, Number, number
+from chooong.datamorph.rust import FILL_NULL_ID, NULL_NORMALIZE_ID
 
 type Literal = Number | str | bool
 
@@ -64,9 +65,9 @@ def normalize_null(inputs: Mapping[str, pl.Expr], params: NullParams) -> Express
 
 
 PLUGINS = (
-    SchemaExpressionPlugin(expression_manifest("core.fill_null", FillParams), fill_null),
+    SchemaExpressionPlugin(expression_manifest(FILL_NULL_ID, FillParams), fill_null),
     ExpressionPlugin(
-        expression_manifest("core.null.normalize", NullParams, input_dtypes=STRING_INPUT),
+        expression_manifest(NULL_NORMALIZE_ID, NullParams, input_dtypes=STRING_INPUT),
         normalize_null,
     ),
 )

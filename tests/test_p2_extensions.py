@@ -197,8 +197,12 @@ def test_transform_rejects_bad_source_configuration(
         Pipeline(make_config(tmp_path, [step]), p2_extensions).compile()
 
 
+@pytest.mark.parametrize("without_libxml", [False, True])
 def test_xml_validation_preserves_original_value_and_rejects_bad_documents(
-    tmp_path: Path, p2_extensions: PluginRegistry
+    tmp_path: Path,
+    p2_extensions: PluginRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    without_libxml: bool,
 ) -> None:
     with_hint = UBL.replace(
         "<Order xmlns=",
@@ -223,7 +227,11 @@ def test_xml_validation_preserves_original_value_and_rejects_bad_documents(
     step = xml_step(VALIDATE)
     with pytest.raises(StepValidationError, match="allow_python_batch"):
         Pipeline(make_config(tmp_path, [step]), p2_extensions).compile()
-    report = Pipeline(make_config(tmp_path, [step], batch=True), p2_extensions).compile().run()
+    if without_libxml:
+        monkeypatch.setattr("chooong.datamorph.pipeline._native_ubl_available", lambda: False)
+    plan = Pipeline(make_config(tmp_path, [step], batch=True), p2_extensions).compile()
+    assert "Mode: native Rust" in plan.explain()
+    report = plan.run()
     assert pl.read_parquet(report.output_file)["order"].to_list() == [UBL, None, with_hint]
     assert report.error_file is not None
     issues = pl.read_parquet(report.error_file).sort("record_index")

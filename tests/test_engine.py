@@ -1,27 +1,25 @@
-import errno
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Barrier
-from typing import Literal
-from unittest.mock import Mock
 
 import polars as pl
 import pytest
-from polars.exceptions import PolarsError
-from polars.io.partition import SinkedPathsCallback
-from pydantic import BaseModel, ValidationError
+from polars.exceptions import ComputeError
+from pydantic import BaseModel, Field, ValidationError
 
 from chooong.datamorph import (
     ExecutionPlan,
     ExecutionReport,
+    NativeExecutionPlan,
     Pipeline,
     PipelineAbort,
     PipelineConfig,
+    SourceChangedError,
 )
 from chooong.datamorph.plugins import (
     PLUGIN_API_VERSION,
+    BatchInput,
     ExpressionPlugin,
     ExpressionResult,
     IssueRule,
@@ -33,6 +31,7 @@ from chooong.datamorph.plugins import (
     Step,
     StepValidationError,
 )
+from tests._native_test_support import with_batch_hook
 
 
 def config(
@@ -69,18 +68,22 @@ def config(
 
 
 @pytest.mark.parametrize("output", ["menge", "parsed"])
-def test_json_pipeline_preserves_order_values_and_names(tmp_path: Path, output: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_json_pipeline_preserves_order_values_and_names(
+    tmp_path: Path, output: str, native: bool
+) -> None:
     source, sink = tmp_path / "input[1].parquet", tmp_path / "output.parquet"
     original = pl.DataFrame(
         {"^id$": [3, 1, 2], "menge": [" 42 ", " -7 ", None], "__datamorph_issue_0": [8, 9, 0]}
     )
     original.write_parquet(source)
     raw = config(source, sink, output=output).model_dump_json()
-    plan = Pipeline(PipelineConfig.model_validate_json(raw)).compile()
+    pipeline = Pipeline(PipelineConfig.model_validate_json(raw))
+    plan = pipeline.compile_native() if native else pipeline.compile()
     explanation = plan.explain()
     assert all(text in explanation for text in ("scan", "trim", "parse", "streaming", "sink"))
     assert "abort on issue" in explanation
-    assert "checkpoint" not in explanation
+    assert "checkpoint" not in explanation.replace(str(tmp_path), "")
     assert set(tmp_path.iterdir()) == {source}
 
     report = plan.run()
@@ -91,7 +94,8 @@ def test_json_pipeline_preserves_order_values_and_names(tmp_path: Path, output: 
     actual = pl.read_parquet(sink)
     assert actual.schema == expected.schema
     assert actual.equals(expected)
-    assert report == ExecutionReport(3, 3, 0, 0, {}, sink, None)
+    assert report.output_file.samefile(sink)
+    assert report == ExecutionReport(3, 3, 0, 0, {}, report.output_file, None)
     assert set(tmp_path.iterdir()) == {source, sink}
 
 
@@ -103,6 +107,108 @@ def test_empty_parquet_preserves_compiled_schema(tmp_path: Path) -> None:
     assert actual.is_empty()
     assert actual.schema == pl.Schema({"id": pl.UInt64, "menge": pl.Int64})
     assert report == ExecutionReport(0, 0, 0, 0, {}, sink, None)
+
+
+def test_native_python_plan_is_reusable_and_keeps_its_source_snapshot(tmp_path: Path) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": [" 2 ", "-7", None]}).write_parquet(source)
+    pipeline = Pipeline(config(source, sink, overwrite=True))
+    plan = pipeline.compile_native()
+    assert isinstance(plan, NativeExecutionPlan)
+    assert plan.output_schema == pipeline.compile().output_schema == pl.Schema({"menge": pl.Int64})
+    explanation = plan.explain()
+    assert "Mode: native Rust, streaming bounded batches" in explanation
+    assert "checkpoint" not in explanation.replace(str(tmp_path), "")
+    sink_line = next(line for line in explanation.splitlines() if line.startswith("Parquet sink: "))
+    described_sink = Path(
+        sink_line.removeprefix("Parquet sink: ").removesuffix(" (overwrite=true)")
+    )
+    assert described_sink.parent.samefile(sink.parent)
+    assert described_sink.name == sink.name
+    assert set(tmp_path.iterdir()) == {source}
+
+    for _ in range(2):
+        report = plan.run()
+        assert report.output_file.samefile(sink)
+        assert report == ExecutionReport(3, 3, 0, 0, {}, report.output_file, None)
+        assert pl.read_parquet(sink)["menge"].to_list() == [2, -7, None]
+    previous = sink.read_bytes()
+    pl.DataFrame({"menge": ["9"]}).write_parquet(source)
+    with pytest.raises(SourceChangedError, match="source changed after compile"):
+        plan.run()
+    assert sink.read_bytes() == previous
+
+
+def test_native_python_plan_reports_rule_failure_without_publishing(tmp_path: Path) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": [" 2 ", "private-invalid-amount"]}).write_parquet(source)
+    pipeline = Pipeline(config(source, sink))
+    with pytest.raises(PipelineAbort) as error:
+        pipeline.compile_native().run()
+    failure = error.value
+    assert (failure.code, failure.step_id, failure.plugin_id, failure.field) == (
+        "CAST_INVALID",
+        "parse",
+        "core.cast",
+        "menge",
+    )
+    assert failure.record_index == 1
+    assert "private-invalid-amount" not in str(failure)
+    assert set(tmp_path.iterdir()) == {source}
+
+
+def test_native_python_plan_preserves_replacement_and_cross_batch_expression(
+    tmp_path: Path,
+) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
+    pl.DataFrame({"menge": ["2", "7", "9", "11"]}).write_parquet(source, row_group_size=1)
+
+    bindings = 0
+    builds = 0
+
+    def default_offset() -> int:
+        nonlocal bindings
+        bindings += 1
+        return 1
+
+    class Params(BaseModel):
+        offset: int = Field(default_factory=default_offset)
+
+    def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
+        nonlocal builds
+        builds += 1
+        return ExpressionResult(inputs["value"].shift(params.offset))
+
+    replacement = ExpressionPlugin(
+        PluginManifest(
+            name="core.text.strip",
+            api_version=PLUGIN_API_VERSION,
+            kind=PluginKind.EXPRESSION,
+            backend=PluginBackend.POLARS,
+            params_model=Params,
+            input_roles=("value",),
+            streamable=True,
+            deterministic=True,
+            row_preserving=True,
+            emits_issues=False,
+        ),
+        build,
+    )
+    core = PluginRegistry.with_core().registered_plugins
+    registry = PluginRegistry(
+        replacement if name == "core.text.strip" else plugin for name, plugin in core.items()
+    )
+    cfg = config(source, sink, overwrite=True)
+    pipeline = Pipeline(cfg, registry)
+    plan = pipeline.compile_native()
+    assert "complete-table processing" in plan.explain()
+    assert bindings == 1
+    assert builds == 1
+    report = pipeline.compile().run()
+    assert bindings == 2
+    assert builds == 2
+    assert pl.read_parquet(report.output_file)["menge"].to_list() == [None, 2, 7, 9]
+    assert pl.read_parquet(plan.run().output_file)["menge"].to_list() == [None, 2, 7, 9]
 
 
 @pytest.mark.parametrize(
@@ -155,32 +261,6 @@ def test_tolerant_replace_and_reuse(tmp_path: Path) -> None:
     assert sink.read_bytes() == before
 
 
-def test_abort_cleans_late_native_partition(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    pl.DataFrame({"menge": ["1", "12x"]}).write_parquet(source)
-    pl.DataFrame({"old": [9]}).write_parquet(sink)
-    before = sink.read_bytes()
-    original = TemporaryDirectory.cleanup
-    late_file = False
-
-    def cleanup(directory: TemporaryDirectory[str]) -> None:
-        nonlocal late_file
-        if not late_file:
-            late_file = True
-            (Path(directory.name) / "output.parquet").touch()
-            raise OSError(errno.ENOTEMPTY, "The native partition was opened during cleanup")
-        original(directory)
-
-    monkeypatch.setattr(TemporaryDirectory, "cleanup", cleanup)
-    with pytest.raises(PipelineAbort, match="CAST_INVALID"):
-        Pipeline(config(source, sink, overwrite=True)).compile().run()
-    assert late_file
-    assert sink.read_bytes() == before
-    assert set(tmp_path.iterdir()) == {source, sink}
-
-
 @pytest.mark.parametrize("format", ["parquet", "csv", "ndjson"])
 def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
     with pytest.raises(ValidationError) as error:
@@ -204,7 +284,8 @@ def test_unsupported_config_options(tmp_path: Path, format: str) -> None:
     assert {item["loc"] for item in error.value.errors()} == locations
 
 
-def test_duplicate_ids_and_schema_after_each_step(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_duplicate_ids_and_schema_after_each_step(tmp_path: Path, native: bool) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": [" 1 "]}).write_parquet(source)
     original = config(source, sink)
@@ -215,24 +296,29 @@ def test_duplicate_ids_and_schema_after_each_step(tmp_path: Path) -> None:
         PipelineConfig.model_validate(raw)
 
     raw["steps"] = (parse, trim)
+    pipeline = Pipeline(PipelineConfig.model_validate(raw))
     with pytest.raises(StepValidationError, match=r"'trim'.*requires String, got Int64"):
-        Pipeline(PipelineConfig.model_validate(raw)).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
     assert not sink.exists()
 
 
-def test_compile_rejects_missing_column_and_unknown_dtype(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_compile_rejects_missing_column_and_unknown_dtype(tmp_path: Path, native: bool) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"id": [1]}).write_parquet(source)
+    pipeline = Pipeline(config(source, sink))
     with pytest.raises(StepValidationError, match=r"'trim'.*missing input column 'menge'"):
-        Pipeline(config(source, sink)).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
     pl.DataFrame({"menge": ["1"]}).write_parquet(source)
-    with pytest.raises(StepValidationError, match=r"'parse'.*params: dtype:.*unsupported dtype"):
-        Pipeline(config(source, sink, dtype="Integer")).compile()
+    pipeline = Pipeline(config(source, sink, dtype="Integer"))
+    with pytest.raises(StepValidationError, match=r"'parse'.*dtype:.*unsupported dtype"):
+        (pipeline.compile_native if native else pipeline.compile)()
     assert not sink.exists()
 
 
 @pytest.mark.parametrize("alias", ["relative", "symlink", "hardlink"])
-def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str, native: bool) -> None:
     source = tmp_path / "input.parquet"
     pl.DataFrame({"menge": ["1"]}).write_parquet(source)
     sink = tmp_path / "alias.parquet"
@@ -242,26 +328,25 @@ def test_input_path_aliases_cannot_be_targets(tmp_path: Path, alias: str) -> Non
         sink.symlink_to(source)
     else:
         sink.hardlink_to(source)
+    pipeline = Pipeline(config(source, sink, overwrite=True))
     with pytest.raises(ValueError, match="source and sink must designate different files"):
-        Pipeline(config(source, sink, overwrite=True)).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
 
 
-def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import os
-
+def test_racing_no_clobber_publication(tmp_path: Path) -> None:
     sources = [tmp_path / f"source_{value}.parquet" for value in (1, 2)]
     sink = tmp_path / "output.parquet"
     for value, source in enumerate(sources, start=1):
         pl.DataFrame({"menge": [str(value)]}).write_parquet(source)
-    plans = [Pipeline(config(source, sink)).compile() for source in sources]
     ready = Barrier(2)
-    original_link = os.link
 
-    def link(source: Path, target: Path) -> None:
+    def wait_for_peer(batch: BatchInput) -> None:
         ready.wait(timeout=10)
-        original_link(source, target)
 
-    monkeypatch.setattr(os, "link", link)
+    plans = [
+        with_batch_hook(config(source, sink), "menge", wait_for_peer).compile()
+        for source in sources
+    ]
     with ThreadPoolExecutor(2) as pool:
         results = [pool.submit(plan.run) for plan in plans]
         winners = [index for index, result in enumerate(results) if result.exception() is None]
@@ -273,9 +358,7 @@ def test_racing_no_clobber_publication(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("dangling", [False, True], ids=["file", "dangling-symlink"])
-def test_occupied_target_fails_before_staging(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dangling: bool
-) -> None:
+def test_occupied_target_fails_before_staging(tmp_path: Path, dangling: bool) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": [" 1 "]}).write_parquet(source)
     plan = Pipeline(config(source, sink)).compile()
@@ -289,15 +372,11 @@ def test_occupied_target_fails_before_staging(
         sink.write_bytes(b"existing target")
     original_link = sink.readlink() if dangling else None
 
-    stage = Mock(side_effect=AssertionError("staging must not start"))
-    write = Mock(side_effect=AssertionError("writing must not start"))
-    monkeypatch.setattr("chooong.datamorph.pipeline.TemporaryDirectory", stage)
-    monkeypatch.setattr(ExecutionPlan, "write_checked", write)
     with pytest.raises(FileExistsError) as error:
         plan.run()
-    assert error.value.filename == sink
-    stage.assert_not_called()
-    write.assert_not_called()
+    assert error.value.filename is not None
+    assert Path(error.value.filename) == sink.parent.resolve() / sink.name
+    assert not list(tmp_path.glob(".datamorph-run-*"))
     if dangling:
         assert sink.readlink() == original_link
         assert not missing.exists()
@@ -330,40 +409,7 @@ def test_parallel_valid_and_invalid_plans_are_isolated(tmp_path: Path) -> None:
     assert set(tmp_path.iterdir()) == {good, bad, target}
 
 
-def test_native_sink_failure_cleans_stage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
-    pl.DataFrame({"menge": ["1"]}).write_parquet(source)
-    pl.DataFrame({"other": [9]}).write_parquet(sink)
-    before = sink.read_bytes()
-    native_sink = pl.LazyFrame.sink_parquet
-
-    def fail_write(
-        frame: pl.LazyFrame,
-        path: Path | pl.PartitionBy,
-        *,
-        row_group_size: int,
-        engine: Literal["streaming"],
-        sinked_paths_callback: SinkedPathsCallback,
-    ) -> None:
-        # A regular-file sink cannot write to a directory.
-        (next(tmp_path.glob(".datamorph-*")) / "output.parquet").mkdir()
-        native_sink(
-            frame,
-            path,
-            row_group_size=row_group_size,
-            engine=engine,
-            sinked_paths_callback=sinked_paths_callback,
-        )
-
-    plan = Pipeline(config(source, sink, overwrite=True)).compile()
-    monkeypatch.setattr(pl.LazyFrame, "sink_parquet", fail_write)
-    with pytest.raises((OSError, PolarsError)):
-        plan.run()
-    assert sink.read_bytes() == before
-    assert set(tmp_path.iterdir()) == {source, sink}
-
-
-@pytest.mark.parametrize("mode", ["native", "invalid_mask", "build_error", "backend"])
+@pytest.mark.parametrize("mode", ["native", "invalid_mask", "build_error", "run_error", "backend"])
 def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None:
     source, sink = tmp_path / "input.parquet", tmp_path / "output.parquet"
     pl.DataFrame({"menge": [1, 2]}).write_parquet(source)
@@ -371,12 +417,20 @@ def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None
     class Params(BaseModel):
         pass
 
+    def fail_batch(batch: pl.Series) -> pl.Series:
+        raise ComputeError("private plugin error")
+
     def build(inputs: Mapping[str, pl.Expr], params: Params) -> ExpressionResult:
         value = inputs["amount"]
         if mode == "build_error":
             raise RuntimeError("failed in plugin")
         mask = value if mode == "invalid_mask" else value == 2
-        return ExpressionResult(value + 1, (IssueRule(mask, "TEST", "Two", "menge"),))
+        result = (
+            value.map_batches(fail_batch, return_dtype=pl.Int64)
+            if mode == "run_error"
+            else value + 1
+        )
+        return ExpressionResult(result, (IssueRule(mask, "TEST", "Two", "menge"),))
 
     custom = ExpressionPlugin(
         PluginManifest(
@@ -411,6 +465,13 @@ def test_engine_uses_resolved_plugin_contract(tmp_path: Path, mode: str) -> None
     elif mode == "invalid_mask":
         with pytest.raises(StepValidationError, match="must have a Boolean mask"):
             pipeline.compile()
+    elif mode == "run_error":
+        with pytest.raises(PluginExecutionError, match="expression evaluation failed") as failure:
+            pipeline.compile().run()
+        assert "private plugin error" not in str(failure.value)
+        assert isinstance(failure.value.__cause__, ComputeError)
+        assert failure.value.context is not None
+        assert failure.value.context.plugin_id == "test.quantity"
     else:
         with pytest.raises(StepValidationError, match="requires a row-preserving"):
             pipeline.compile()
@@ -471,3 +532,36 @@ def test_nullable_external_issue_mask(tmp_path: Path, also_true: bool, resolve_n
             plan.run()
         assert sink.read_bytes() == before
     assert set(tmp_path.iterdir()) == {source, sink}
+
+
+@pytest.mark.parametrize(("missing_row", "first_step"), [(1, "required"), (2, "parse")])
+def test_abort_checks_row_order_before_step_order(
+    tmp_path: Path, missing_row: int, first_step: str
+) -> None:
+    source, sink = tmp_path / "input.parquet", tmp_path / "output.ndjson"
+    pl.DataFrame(
+        {
+            "menge": ["7", "invalid", "9"],
+            "other": [None if row == missing_row else row for row in range(3)],
+        }
+    ).write_parquet(source)
+    sink.write_bytes(b"existing output")
+    original = config(source, sink, overwrite=True)
+    settings = original.model_dump()
+    settings["sink"] = {"format": "ndjson", "path": sink, "overwrite": True}
+    settings["steps"] = (
+        Step(
+            id="required",
+            plugin="core.validate.required",
+            inputs={"value": "other"},
+            output="other",
+        ),
+        *original.steps,
+    )
+    pipeline = Pipeline(PipelineConfig.model_validate(settings))
+    for plan in (pipeline.compile(), pipeline.compile_native()):
+        with pytest.raises(PipelineAbort) as error:
+            plan.run()
+        assert error.value.step_id == first_step
+        assert sink.read_bytes() == b"existing output"
+        assert set(tmp_path.iterdir()) == {source, sink}

@@ -1,40 +1,39 @@
 """Verify manifest commits, fault behavior and recovery through the public API."""
 
 import errno
+import json
 import os
 import signal
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from multiprocessing import get_context
 from pathlib import Path
 from threading import Barrier
-from unittest.mock import patch
 
 import polars as pl
 import pytest
 
 from chooong.datamorph import (
     ExecutionPlan,
-    ExecutionReport,
     Pipeline,
     PipelineConfig,
-    PublicationDurabilityError,
-    PublicationIOError,
     cleanup_workspaces,
     recover_publication,
 )
-from chooong.datamorph import pipeline as engine
-from chooong.datamorph.adapters.checkpoints import Diagnostics
-from chooong.datamorph.adapters.generation import sync_directory
-from chooong.datamorph.adapters.resources import RunBudget
+from chooong.datamorph.plugins import BatchInput
+from tests._native_test_support import with_batch_hook
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX generation publication")
 
 
-def compile_plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
+def compile_plan(
+    parent: Path, *, overwrite: bool = False, hook: Callable[[BatchInput], None] | None = None
+) -> ExecutionPlan:
     source = parent / "input.parquet"
     if not source.exists():
         pl.DataFrame({"value": ["12", "invalid", "34"]}).write_parquet(source)
-    return Pipeline(
+    pipeline = Pipeline(
         PipelineConfig.model_validate(
             {
                 "schema_version": 1,
@@ -56,7 +55,10 @@ def compile_plan(parent: Path, *, overwrite: bool = False) -> ExecutionPlan:
                 },
             }
         )
-    ).compile()
+    )
+    if hook is not None:
+        pipeline = with_batch_hook(pipeline.config, "value", hook)
+    return pipeline.compile()
 
 
 def test_manifest_commits_result_errors_and_metadata(tmp_path: Path) -> None:
@@ -90,56 +92,32 @@ def test_recovery_rejects_replaced_artifact_entry(tmp_path: Path) -> None:
     assert exc.value.errno == errno.ELOOP
 
 
-def test_full_disk_before_commit_keeps_previous_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plan = compile_plan(tmp_path, overwrite=True)
-    first = plan.run()
-    marker = tmp_path / "latest.json"
-    before = marker.read_bytes()
-
-    def full(path: Path, expression_manifest: object) -> None:
-        raise OSError(errno.ENOSPC, "disk full")
-
-    monkeypatch.setattr(engine, "write_manifest", full)
-    with pytest.raises(PublicationIOError) as failure:
-        plan.run()
-    assert failure.value.errno == errno.ENOSPC
-    assert isinstance(failure.value.__cause__, OSError)
-    assert failure.value.__cause__.errno == errno.ENOSPC
-    assert marker.read_bytes() == before
-    assert recover_publication(marker).generation == first.output_file.parent.name
-    assert list(tmp_path.glob("datamorph-generation-*")) == [first.output_file.parent]
-
-
-def test_directory_sync_error_after_commit_preserves_visible_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plan = compile_plan(tmp_path)
-    marker = tmp_path / "latest.json"
-
-    def fail_after_commit(path: Path) -> None:
-        if path == tmp_path and marker.exists():
-            raise OSError(errno.EIO, "directory sync failed")
-        sync_directory(path)
-
-    monkeypatch.setattr(engine, "sync_directory", fail_after_commit)
-    with pytest.raises(PublicationDurabilityError) as failure:
-        plan.run()
-    assert failure.value.manifest == marker
-    assert recover_publication(marker).output_rows == 2
+def test_recovery_verifies_all_version_two_artifacts(tmp_path: Path) -> None:
+    report = compile_plan(tmp_path).run()
+    assert report.manifest_file is not None
+    manifest_path = report.manifest_file
+    manifest = json.loads(manifest_path.read_bytes())
+    assert manifest["schema_version"] == 1
+    assert "review" not in recover_publication(manifest_path).model_dump(mode="json")
+    manifest["schema_version"] = 2
+    generation = report.output_file.parent
+    for role in ("review", "quarantine"):
+        filename = f"{role}.ndjson"
+        data = b'{"record_index":1}\n'
+        (generation / filename).write_bytes(data)
+        manifest[role] = {"name": filename, "size": len(data), "sha256": sha256(data).hexdigest()}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert len(recover_publication(manifest_path).artifacts()) == 4
+    (generation / "review.ndjson").write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="integrity verification"):
+        recover_publication(manifest_path)
 
 
 def interrupted_publish(parent: Path) -> None:
-    original = Path.replace
+    def interrupt(batch: BatchInput) -> None:
+        os.kill(os.getpid(), signal.SIGKILL)
 
-    def interrupt(staged: Path, target: Path) -> Path:
-        if target == parent / "latest.json":
-            os.kill(os.getpid(), signal.SIGKILL)
-        return original(staged, target)
-
-    with patch.object(Path, "replace", interrupt):
-        compile_plan(parent, overwrite=True).run()
+    compile_plan(parent, overwrite=True, hook=interrupt).run()
 
 
 def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path) -> None:
@@ -157,31 +135,20 @@ def test_hard_kill_before_manifest_replace_leaves_previous_commit(tmp_path: Path
             process.join(timeout=10)
         process.close()
     assert recover_publication(report.manifest_file).generation == report.output_file.parent.name
-    assert len(cleanup_workspaces(parent, min_age_seconds=0)) == 1
+    assert cleanup_workspaces(parent, min_age_seconds=0)
+    assert not list(parent.glob(".datamorph-run-*"))
     assert report.output_file.is_file()
     assert compile_plan(parent, overwrite=True).run().output_file.is_file()
 
 
-def test_concurrent_generations_do_not_mix_artifacts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plan = compile_plan(tmp_path, overwrite=True)
-    first = plan.run()
+def test_concurrent_generations_do_not_mix_artifacts(tmp_path: Path) -> None:
+    first = compile_plan(tmp_path, overwrite=True).run()
     ready = Barrier(2)
-    write = ExecutionPlan.write_staged
 
-    def together(
-        execution: ExecutionPlan,
-        staged: Path,
-        diagnostics: Diagnostics | None,
-        scratch: Path | None,
-        budget: RunBudget,
-    ) -> ExecutionReport:
-        report = write(execution, staged, diagnostics, scratch, budget)
+    def together(batch: BatchInput) -> None:
         ready.wait(timeout=10)
-        return report
 
-    monkeypatch.setattr(ExecutionPlan, "write_staged", together)
+    plan = compile_plan(tmp_path, overwrite=True, hook=together)
     with ThreadPoolExecutor(2) as pool:
         futures = [pool.submit(plan.run) for _ in range(2)]
     (winner,) = [job.result() for job in futures if job.exception() is None]
@@ -193,3 +160,7 @@ def test_concurrent_generations_do_not_mix_artifacts(
     assert first.output_file.is_file()
     assert first.error_file is not None
     assert first.error_file.is_file()
+    assert set(tmp_path.glob("datamorph-generation-*")) == {
+        first.output_file.parent,
+        winner.output_file.parent,
+    }

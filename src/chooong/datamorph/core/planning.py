@@ -1,10 +1,8 @@
 """Compile transformations and issue masks without opening files."""
 
-from collections.abc import Iterator, Sequence
-from itertools import count
+from collections.abc import Iterator
 
 import polars as pl
-import polars.selectors as cs
 from polars.exceptions import PolarsError
 
 from chooong.datamorph.core.batch import build_batch
@@ -19,54 +17,18 @@ from chooong.datamorph.core.plugin_api import (
 )
 from chooong.datamorph.core.reject import (
     BoundIssue,
-    Checkpoint,
-    CompiledColumns,
     CompiledExpression,
-    CompiledRecords,
-    CompiledStep,
 )
 from chooong.datamorph.core.schema import check_parquet_type
 from chooong.datamorph.plugins.columns.projection import ResolvedColumns
 from chooong.datamorph.plugins.records import Mark, ResolvedRecords
+from chooong.datamorph.rust import InternalNames
 
 type EngineStep = ResolvedExpression | ResolvedPythonBatch | ResolvedColumns | ResolvedRecords
 
 
 def internal_names(reserved: set[str]) -> Iterator[str]:
-    for index in count():
-        name = f"__datamorph_issue_{index}"
-        if name not in reserved:
-            yield name
-
-
-def project_output(
-    frame: pl.LazyFrame,
-    columns: list[str],
-    issues: Sequence[BoundIssue],
-    key: str | None,
-) -> pl.LazyFrame:
-    output = cs.by_name(*columns)
-    if key is None:
-        return frame.select(output)
-    # One native UInt64 partition key per row. Only the valid partition can
-    # open a writer, so validation stays in the same backpressured sink path.
-    # Check all null masks before considering any true mask on the same row.
-    code = pl.coalesce(
-        *(
-            pl.when(pl.col(issue.alias).is_null()).then(pl.lit(index, dtype=pl.UInt64))
-            for index, issue in enumerate(issues, start=len(issues) + 1)
-        ),
-        *(
-            pl.when(pl.col(issue.alias)).then(pl.lit(index, dtype=pl.UInt64))
-            for index, issue in enumerate(issues, start=1)
-        ),
-        pl.lit(0, dtype=pl.UInt64),
-    )
-    return frame.select(output, code.alias(key))
-
-
-def index_source(frame: pl.LazyFrame, index: str) -> pl.LazyFrame:
-    return frame.with_row_index(index).with_columns(pl.col(index).cast(pl.UInt64))
+    return InternalNames(reserved)
 
 
 def compile_expression(
@@ -88,6 +50,7 @@ def compile_expression(
         step.id,
         result.value.alias(step.output),
         tuple(bind_issue(step, rule, names, diagnostics) for rule in result.issues),
+        schema,
         packed,
     )
     checked = compiled.apply(frame)
@@ -120,26 +83,6 @@ def bind_issue(
     )
 
 
-def compile_columns(
-    frame: pl.LazyFrame, step: ResolvedColumns, schema: pl.Schema
-) -> tuple[CompiledColumns, pl.LazyFrame, pl.Schema]:
-    columns = step.bind(schema)
-    # Keep the original row index and any pending masks through the projection.
-    private = tuple(name for name in frame.collect_schema() if name not in schema)
-    compiled = CompiledColumns(
-        step.id,
-        (
-            *(column.expression() for column in columns),
-            *(pl.col(name) for name in private),
-        ),
-    )
-    return (
-        compiled,
-        compiled.apply(frame),
-        pl.Schema({column.target: schema[column.source] for column in columns}),
-    )
-
-
 def reserve_names(schema: pl.Schema, steps: tuple[EngineStep, ...]) -> Iterator[str]:
     reserved = set(schema)
     for step in steps:
@@ -153,32 +96,33 @@ def reserve_names(schema: pl.Schema, steps: tuple[EngineStep, ...]) -> Iterator[
     return internal_names(reserved)
 
 
-def compile_steps(
-    frame: pl.LazyFrame,
+def validate_steps(
     schema: pl.Schema,
     steps: tuple[EngineStep, ...],
-    names: Iterator[str],
     *,
-    reject_rows: bool,
     diagnostics: DiagnosticPolicy,
     execution: Execution,
-) -> tuple[tuple[CompiledStep, ...], pl.LazyFrame, pl.Schema]:
-    compiled_steps: list[CompiledStep] = []
+) -> tuple[tuple[CompiledExpression | None, ...], pl.Schema]:
+    """Check Python plugin contracts against each step's visible schema."""
+    names = reserve_names(schema, steps)
+    expressions: list[CompiledExpression | None] = []
     for index, step in enumerate(steps):
+        expression = None
         with step_error_location(index, step.id, step.plugin):
             if isinstance(step, ResolvedColumns):
-                projection, frame, schema = compile_columns(frame, step, schema)
-                compiled_steps.append(projection)
+                schema = pl.Schema(
+                    {column.target: schema[column.source] for column in step.bind(schema)}
+                )
             elif isinstance(step, ResolvedRecords):
                 schema = step.schema(schema)
-                records = CompiledRecords(step.id, step.operation.apply)
-                frame = records.apply(frame)
-                compiled_steps.append(records)
             else:
-                expression, frame, schema = compile_expression(
-                    frame, step, schema, names, diagnostics=diagnostics, execution=execution
+                expression, _, schema = compile_expression(
+                    pl.LazyFrame(schema=schema),
+                    step,
+                    schema,
+                    names,
+                    diagnostics=diagnostics,
+                    execution=execution,
                 )
-                if reject_rows and expression.issues:
-                    frame = Checkpoint(frame, expression.issues).valid()
-                compiled_steps.append(expression)
-    return tuple(compiled_steps), frame, schema
+        expressions.append(expression)
+    return tuple(expressions), schema

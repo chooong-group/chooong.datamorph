@@ -8,6 +8,7 @@ from chooong.datamorph.adapters.generation import (
     PublicationManifest,
     recover_publication,
 )
+from chooong.datamorph.adapters.native_plan import NativeExecutionPlan
 from chooong.datamorph.adapters.workspace import (
     RunInterrupted,
     cancel_on_sigterm,
@@ -61,6 +62,7 @@ __all__ = [
     "FileAccessError",
     "FileSystemPolicy",
     "MissingFileError",
+    "NativeExecutionPlan",
     "OutputLimitError",
     "PartialPublicationError",
     "PathPolicyError",

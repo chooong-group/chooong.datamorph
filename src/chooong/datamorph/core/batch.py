@@ -1,4 +1,6 @@
-"""Adapt approved Python callbacks to elementwise Polars expressions."""
+"""Validate and execute bounded Python callback batches."""
+
+from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -54,8 +56,30 @@ class BatchAdapter:
     size: int
     budget: ResourceBudget
 
+    @classmethod
+    def bind(
+        cls, step: ResolvedPythonBatch, schema: pl.Schema, size: int, budget: ResourceBudget
+    ) -> BatchAdapter:
+        try:
+            check_input_schema(step.inputs, step.manifest.input_dtypes, schema)
+        except ValueError as exc:
+            raise StepValidationError(f"{step_label(step.id, step.plugin)}: {exc}") from exc
+        fields = (
+            pl.Field(VALUE, step.output_dtype),
+            *(pl.Field(f"mask_{index}", pl.Boolean()) for index in range(len(step.issues))),
+        )
+        return cls(
+            step,
+            pl.Schema({role: schema[name] for role, name in step.inputs.items()}),
+            fields,
+            min(size, budget.max_batch_rows or size),
+            budget,
+        )
+
     def evaluate(self, struct: pl.Series) -> pl.Series:
-        frame = struct.struct.unnest()
+        return self.evaluate_frame(struct.struct.unnest())
+
+    def evaluate_frame(self, frame: pl.DataFrame) -> pl.Series:
         if frame.is_empty():
             return pl.Series(dtype=pl.Struct(self.fields))
         frame = validate_record_sizes(frame, self.budget.max_record_bytes)
@@ -111,26 +135,11 @@ class BatchAdapter:
 def build_batch(
     step: ResolvedPythonBatch, schema: pl.Schema, size: int, alias: str, budget: ResourceBudget
 ) -> tuple[pl.Expr, ExpressionResult]:
-    try:
-        check_input_schema(step.inputs, step.manifest.input_dtypes, schema)
-    except ValueError as exc:
-        raise StepValidationError(f"{step_label(step.id, step.plugin)}: {exc}") from exc
-
+    adapter = BatchAdapter.bind(step, schema, size, budget)
     inputs = {role: cs.by_name(name).as_expr() for role, name in step.inputs.items()}
-    fields = (
-        pl.Field(VALUE, step.output_dtype),
-        *(pl.Field(f"mask_{index}", pl.Boolean()) for index in range(len(step.issues))),
-    )
-    adapter = BatchAdapter(
-        step,
-        pl.Schema({role: schema[name] for role, name in step.inputs.items()}),
-        fields,
-        min(size, budget.max_batch_rows or size),
-        budget,
-    )
     packed = (
         pl.struct(expr.alias(role) for role, expr in inputs.items())
-        .map_batches(adapter.evaluate, return_dtype=pl.Struct(fields), is_elementwise=True)
+        .map_batches(adapter.evaluate, return_dtype=pl.Struct(adapter.fields), is_elementwise=True)
         .alias(alias)
     )
     unpack = pl.col(alias).struct
@@ -142,6 +151,6 @@ def build_batch(
             field=step.inputs[issue.input_role] if issue.input_role is not None else None,
             raw_value=inputs[issue.input_role] if issue.input_role is not None else None,
         )
-        for issue, field in zip(step.issues, fields[1:], strict=True)
+        for issue, field in zip(step.issues, adapter.fields[1:], strict=True)
     )
     return packed, ExpressionResult(unpack.field(VALUE), issues)

@@ -10,6 +10,8 @@ use polars_arrow::ffi::{ArrowSchema, export_field_to_c, import_field_from_c};
 use polars_core::prelude::{BooleanChunked, Int64Chunked, IntoSeries, Series};
 use polars_ffi::version_0::{CallerContext, SeriesExport, export_series, import_series};
 
+use crate::reference::{increment, increment_overflow};
+
 thread_local! {
     static LAST_ERROR: Cell<&'static CStr> = const { Cell::new(c"") };
 }
@@ -106,12 +108,11 @@ pub unsafe extern "C" fn _polars_plugin_datamorph_increment(
     // SAFETY: Polars supplies the owned exports and the return slot.
     unsafe {
         evaluate(input, count, output, |values| {
-            values
-                .iter()
-                .map(|value| value.and_then(|number| number.checked_add(1)))
-                .collect::<Int64Chunked>()
-                .with_name(values.name().clone())
-                .into_series()
+            Int64Chunked::from_chunk_iter(
+                values.name().clone(),
+                values.downcast_iter().map(increment),
+            )
+            .into_series()
         });
     }
 }
@@ -140,12 +141,11 @@ pub unsafe extern "C" fn _polars_plugin_datamorph_increment_overflow(
     // SAFETY: Polars supplies the owned exports and the return slot.
     unsafe {
         evaluate(input, count, output, |values| {
-            values
-                .iter()
-                .map(|value| value == Some(i64::MAX))
-                .collect::<BooleanChunked>()
-                .with_name(values.name().clone())
-                .into_series()
+            BooleanChunked::from_chunk_iter(
+                values.name().clone(),
+                values.downcast_iter().map(increment_overflow),
+            )
+            .into_series()
         });
     }
 }

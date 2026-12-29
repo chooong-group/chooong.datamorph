@@ -80,11 +80,13 @@ def specialized() -> PluginRegistry:
     return PluginRegistry.with_core()
 
 
-def test_bundled_vat_still_needs_batch_opt_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_bundled_vat_still_needs_batch_opt_in(tmp_path: Path, native: bool) -> None:
     pl.DataFrame({"value": ["DE136695976"]}).write_parquet(tmp_path / "source.parquet")
     step = Step(id="vat", plugin=TAX, inputs={"value": "value"}, output="value")
+    pipeline = Pipeline(make_config(tmp_path, [step]))
     with pytest.raises(StepValidationError, match="allow_python_batch"):
-        Pipeline(make_config(tmp_path, [step])).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
 
 
 def test_vat_canonical_prefixes_and_redacted_diagnostics(
@@ -280,7 +282,10 @@ def test_edifact_struct_escapes_una_and_batch_invariance(
     assert outputs[0].dtype == expected
 
 
-def test_edifact_pipeline_transforms_then_extracts_validated_orders(tmp_path: Path) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_edifact_pipeline_transforms_then_extracts_validated_orders(
+    tmp_path: Path, native: bool
+) -> None:
     from chooong.datamorph_specialized.edifact_directory import load_d96a
 
     if (path := environ.get("DATAMORPH_EDIFACT_TEST_D96A")) is None:
@@ -316,9 +321,9 @@ def test_edifact_pipeline_transforms_then_extracts_validated_orders(tmp_path: Pa
             params={"field": selector},
         ),
     ]
-    report = (
-        Pipeline(make_config(tmp_path, steps, batch=True, batch_size=1), registry).compile().run()
-    )
+    pipeline = Pipeline(make_config(tmp_path, steps, batch=True, batch_size=1), registry)
+    plan = pipeline.compile_native() if native else pipeline.compile()
+    report = plan.run()
     result = pl.read_parquet(report.output_file)
     assert result.select("mapped", "items").rows() == [
         (wire.replace("GASKET-EPDM", "SEAL?+EPDM"), ["SEAL+EPDM"]),

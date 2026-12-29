@@ -20,6 +20,7 @@ from chooong.datamorph.core.plugin_api import (
     PluginManifest,
 )
 from chooong.datamorph.core.schema import string
+from chooong.datamorph.rust import INVALID_REGEX_MESSAGE
 
 VALUE: Final = "value"
 STRING_INPUT = (InputDType(VALUE, pl.String()),)
@@ -91,4 +92,4 @@ def check_pattern(pattern: str) -> None:
         # Validate with the same regex engine used on records.
         pl.select(pl.lit("").str.contains(string(pattern)))
     except (ValueError, PolarsError) as exc:
-        raise PluginBindingError("params.pattern is not a valid Polars regex") from exc
+        raise PluginBindingError(INVALID_REGEX_MESSAGE) from exc

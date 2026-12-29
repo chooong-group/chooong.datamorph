@@ -24,6 +24,24 @@ from chooong.datamorph.plugins.common import (
     expression_manifest,
 )
 from chooong.datamorph.plugins.number.literals import DType, number
+from chooong.datamorph.rust import (
+    COMPARISON_DTYPE_MISMATCH,
+    COMPARISON_FAILED,
+    COMPARISON_FAILED_MESSAGE,
+    COMPARISON_UNSUPPORTED_DTYPE,
+    MISSING_RANGE_BOUNDS_MESSAGE,
+    REGEX_MISMATCH,
+    REGEX_MISMATCH_MESSAGE,
+    REQUIRED_ID,
+    REQUIRED_VALUE_MISSING,
+    REQUIRED_VALUE_MISSING_MESSAGE,
+    REVERSED_RANGE_BOUNDS_MESSAGE,
+    VALIDATE_COMPARE_ID,
+    VALIDATE_RANGE_ID,
+    VALIDATE_REGEX_ID,
+    VALUE_OUT_OF_RANGE,
+    VALUE_OUT_OF_RANGE_MESSAGE,
+)
 
 
 class RangeParams(Params):
@@ -33,7 +51,7 @@ class RangeParams(Params):
     @model_validator(mode="after")
     def has_bound(self) -> Self:
         if self.minimum is None and self.maximum is None:
-            raise ValueError("specify at least one of minimum and maximum")
+            raise ValueError(MISSING_RANGE_BOUNDS_MESSAGE)
         return self
 
 
@@ -43,8 +61,8 @@ def required(inputs: Mapping[str, pl.Expr], params: NoParams) -> ExpressionResul
         source,
         source,
         source.is_null(),
-        IssueCode.REQUIRED_VALUE_MISSING,
-        "Required value is null",
+        REQUIRED_VALUE_MISSING,
+        REQUIRED_VALUE_MISSING_MESSAGE,
     )
 
 
@@ -52,7 +70,7 @@ def range_mask(source: pl.Expr, dtype: DType, params: RangeParams) -> pl.Expr:
     lower = number(params.minimum, dtype) if params.minimum is not None else None
     upper = number(params.maximum, dtype) if params.maximum is not None else None
     if lower is not None and upper is not None and lower > upper:
-        raise ValueError("minimum must be less than or equal to maximum")
+        raise ValueError(REVERSED_RANGE_BOUNDS_MESSAGE)
     masks = []
     if lower is not None:
         masks.append(source < pl.lit(lower, dtype=dtype))
@@ -77,8 +95,8 @@ def range(
         source,
         source,
         invalid,
-        IssueCode.VALUE_OUT_OF_RANGE,
-        "Value is outside the inclusive range",
+        VALUE_OUT_OF_RANGE,
+        VALUE_OUT_OF_RANGE_MESSAGE,
     )
 
 
@@ -117,8 +135,8 @@ def validate_regex(inputs: Mapping[str, pl.Expr], params: PatternParams) -> Expr
         source,
         source,
         ~source.str.contains(params.pattern).fill_null(True),
-        IssueCode.REGEX_MISMATCH,
-        "Value does not match the configured pattern",
+        REGEX_MISMATCH,
+        REGEX_MISMATCH_MESSAGE,
     )
 
 
@@ -129,9 +147,9 @@ def compare(
     other = inputs["other"]
     dtype = schema[source.meta.output_name()]
     if dtype != schema[other.meta.output_name()]:
-        raise PluginBindingError("value and other must have the same dtype")
+        raise PluginBindingError(COMPARISON_DTYPE_MISMATCH)
     if not (dtype.is_numeric() or dtype.is_temporal() or dtype in (pl.String, pl.Boolean)):
-        raise PluginBindingError("comparison requires numeric, temporal, String or Boolean inputs")
+        raise PluginBindingError(COMPARISON_UNSUPPORTED_DTYPE)
     invalid = ~params.operator.matches(source, other)
     if dtype.is_float():
         invalid |= source.is_nan() | other.is_nan()
@@ -139,34 +157,25 @@ def compare(
         source,
         source,
         (source.is_not_null() & other.is_not_null() & invalid).fill_null(False),
-        IssueCode.COMPARISON_FAILED,
-        "Values fail the configured comparison",
+        COMPARISON_FAILED,
+        COMPARISON_FAILED_MESSAGE,
     )
 
 
-class IssueCode(StrEnum):
-    REQUIRED_VALUE_MISSING = "REQUIRED_VALUE_MISSING"
-    VALUE_OUT_OF_RANGE = "VALUE_OUT_OF_RANGE"
-    REGEX_MISMATCH = "REGEX_MISMATCH"
-    COMPARISON_FAILED = "COMPARISON_FAILED"
-
-
 PLUGINS = (
-    ExpressionPlugin(
-        expression_manifest("core.validate.required", NoParams, emits_issues=True), required
-    ),
+    ExpressionPlugin(expression_manifest(REQUIRED_ID, NoParams, emits_issues=True), required),
     SchemaExpressionPlugin(
-        expression_manifest("core.validate.range", RangeParams, emits_issues=True), range
+        expression_manifest(VALIDATE_RANGE_ID, RangeParams, emits_issues=True), range
     ),
     ExpressionPlugin(
         expression_manifest(
-            "core.validate.regex", PatternParams, input_dtypes=STRING_INPUT, emits_issues=True
+            VALIDATE_REGEX_ID, PatternParams, input_dtypes=STRING_INPUT, emits_issues=True
         ),
         validate_regex,
     ),
     SchemaExpressionPlugin(
         expression_manifest(
-            "core.validate.compare",
+            VALIDATE_COMPARE_ID,
             CompareParams,
             input_roles=(VALUE, "other"),
             emits_issues=True,

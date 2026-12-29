@@ -10,14 +10,23 @@ from chooong.datamorph.core.diagnostics import DiagnosticRule
 from chooong.datamorph.core.errors import ConfigurationError, ErrorContext, ErrorOperation
 from chooong.datamorph.core.plugin_api import Step, StepValidationError
 from chooong.datamorph.core.resources import MAX_CONFIG_BYTES, ResourceBudget, limit
-from chooong.datamorph.core.spreadsheet import escape_label
+from chooong.datamorph.rust import (
+    PIPELINE_SCHEMA_VERSION,
+    first_duplicate_step_id,
+    needs_spreadsheet_escape,
+    validate_csv_dialect,
+    validate_error_handling,
+    validate_local_path,
+    validate_text_columns,
+)
 
 
 def local_path(value: object) -> str:
     if isinstance(value, Path):
         value = str(value)
-    if not isinstance(value, str) or not value.strip() or "\0" in value or "://" in value:
+    if not isinstance(value, str):
         raise ValueError("expected a local file path")
+    validate_local_path(value)
     return value
 
 
@@ -96,8 +105,7 @@ class TextSource(SourceChecks):
 
     @model_validator(mode="after")
     def unique_columns(self) -> Self:
-        if len({column.name for column in self.columns}) != len(self.columns):
-            raise ValueError("the text schema contains duplicate column names")
+        validate_text_columns([column.name for column in self.columns])
         return self
 
 
@@ -107,13 +115,7 @@ class CsvOptions(Config):
 
     @model_validator(mode="after")
     def csv_dialect(self) -> Self:
-        if self.delimiter == '"':
-            raise ValueError("the CSV delimiter cannot be a double quote")
-        if any(char in self.null_marker for char in (self.delimiter, '"', "\r", "\n", "\0")):
-            raise ValueError(
-                "the CSV null marker cannot contain the delimiter, quotes, CR, LF or NUL"
-            )
-        self.null_marker.encode("utf-8")
+        validate_csv_dialect(self.delimiter, self.null_marker)
         return self
 
 
@@ -163,7 +165,7 @@ class CsvSink(CsvOptions):
     def spreadsheet_null_marker(self) -> Self:
         if self.bom and self.encoding is not CsvEncoding.UTF8:
             raise ValueError("CSV BOM requires UTF-8 output")
-        if self.spreadsheet_safe and escape_label(self.null_marker) != self.null_marker:
+        if self.spreadsheet_safe and needs_spreadsheet_escape(self.null_marker):
             raise ValueError("the CSV null marker starts with an unsafe spreadsheet prefix")
         return self
 
@@ -196,12 +198,12 @@ class ErrorHandling(Config):
 
     @model_validator(mode="after")
     def reject_options(self) -> Self:
-        if self.action is Action.ABORT and (self.include_raw_value or self.sink is not None):
-            raise ValueError("the error sink and raw values require action 'reject_row'")
-        if self.raw_value_rules and self.sink is None:
-            raise ValueError("diagnostic value policies require an error sink")
-        if len({rule.field for rule in self.raw_value_rules}) != len(self.raw_value_rules):
-            raise ValueError("diagnostic value policies must have distinct fields")
+        validate_error_handling(
+            self.action,
+            self.include_raw_value,
+            self.sink is not None,
+            [rule.field for rule in self.raw_value_rules],
+        )
         return self
 
 
@@ -224,9 +226,11 @@ class PublicationConfig(Config):
 class PipelineConfig(Config):
     """Version 1 of the JSON pipeline configuration."""
 
-    model_config = ConfigDict(json_schema_extra={"$id": "urn:chooong:datamorph:pipeline:1"})
+    model_config = ConfigDict(
+        json_schema_extra={"$id": f"urn:chooong:datamorph:pipeline:{PIPELINE_SCHEMA_VERSION}"}
+    )
 
-    schema_version: Annotated[int, Field(ge=1, le=1)]
+    schema_version: Annotated[int, Field(ge=PIPELINE_SCHEMA_VERSION, le=PIPELINE_SCHEMA_VERSION)]
     source: Annotated[SourceConfig, Field(discriminator="format")]
     steps: Annotated[tuple[Step, ...], Field(strict=False)]
     sink: Annotated[SinkConfig, Field(discriminator="format")]
@@ -273,17 +277,18 @@ class PipelineConfig(Config):
 
     @model_validator(mode="after")
     def unique_steps(self) -> Self:
-        seen: set[str] = set()
-        for index, step in enumerate(self.steps):
-            if step.id in seen:
-                raise StepValidationError(
-                    f"duplicate step ID {step.id!r}",
-                    context=ErrorContext(
-                        ErrorOperation.CONFIGURE,
-                        step_id=step.id,
-                        plugin_id=step.plugin,
-                        config_path=("steps", index, "id"),
-                    ),
-                )
-            seen.add(step.id)
+        index = first_duplicate_step_id(
+            [step.id.encode("utf-8", "surrogatepass") for step in self.steps]
+        )
+        if index is not None:
+            step = self.steps[index]
+            raise StepValidationError(
+                f"duplicate step ID {step.id!r}",
+                context=ErrorContext(
+                    ErrorOperation.CONFIGURE,
+                    step_id=step.id,
+                    plugin_id=step.plugin,
+                    config_path=("steps", index, "id"),
+                ),
+            )
         return self

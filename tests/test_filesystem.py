@@ -45,7 +45,9 @@ def test_restricted_run_keeps_real_paths_under_roots(tmp_path: Path) -> None:
     assert (report.input_rows, report.rejected_rows) == (3, 1)
 
 
-@pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo", "parent", "outside"])
+@pytest.mark.parametrize(
+    "kind", ["symlink", "hardlink", "fifo", "parent", "outside", "double-slash", "writable"]
+)
 def test_restricted_filesystem_rejects_unsafe_sources(tmp_path: Path, kind: str) -> None:
     source = tmp_path / "allowed" / "records.csv"
     outside = tmp_path / "outside.csv"
@@ -54,6 +56,8 @@ def test_restricted_filesystem_rejects_unsafe_sources(tmp_path: Path, kind: str)
         source = source.parent / ".." / outside.name
     elif kind == "outside":
         source = outside
+    elif kind == "double-slash":
+        source = Path(f"/{source}")
     pipeline = build_pipeline(tmp_path, source)
     if kind == "symlink":
         source.symlink_to(outside)
@@ -61,6 +65,11 @@ def test_restricted_filesystem_rejects_unsafe_sources(tmp_path: Path, kind: str)
         source.hardlink_to(outside)
     elif kind == "fifo":
         os.mkfifo(source)
+    elif kind == "double-slash":
+        source.write_text("id\n1\n", encoding="utf-8")
+    elif kind == "writable":
+        source.write_text("id\n1\n", encoding="utf-8")
+        source.chmod(0o622)
     with pytest.raises(PathPolicyError):
         pipeline.compile()
 

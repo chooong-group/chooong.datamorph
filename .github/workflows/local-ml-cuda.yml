@@ -1,0 +1,82 @@
+name: Local ML CUDA
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: local-ml-cuda-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cuda:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.label.name == 'ci:cuda')
+    runs-on: GPU-Runner
+    timeout-minutes: 20
+    steps:
+      - name: Require a GitHub-hosted runner
+        if: runner.environment != 'github-hosted'
+        run: |
+          echo "::error::GPU-Runner must be a GitHub-hosted larger runner."
+          exit 1
+      - name: Check NVIDIA hardware and driver
+        run: nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: "0.11.21"
+          enable-cache: false
+      - name: Prepare the Rust build toolchain
+        run: |
+          command -v cc || {
+            echo "::error::The GPU runner image must provide a C compiler."
+            exit 1
+          }
+          if ! command -v rustup >/dev/null; then
+            installer="$RUNNER_TEMP/rustup-init"
+            curl --fail --silent --show-error --location \
+              https://static.rust-lang.org/rustup/archive/1.28.2/x86_64-unknown-linux-gnu/rustup-init \
+              --output "$installer"
+            printf '%s  %s\n' 20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c \
+              "$installer" | sha256sum --check
+            chmod +x "$installer"
+            "$installer" -y --no-modify-path --default-toolchain none
+            export PATH="$HOME/.cargo/bin:$PATH"
+            printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+          rustup show
+      - name: Provision hash-pinned ONNX Runtime and CUDA libraries
+        run: |
+          uv python install 3.13
+          uv pip install --no-deps --require-hashes --python 3.13 \
+            --target "$RUNNER_TEMP/datamorph-cuda" -r crates/datamorph-ai-ml/ci/cuda-linux-x64.txt
+      - name: Verify the numeric projection on CUDA
+        run: |
+          runtime="$RUNNER_TEMP/datamorph-cuda"
+          capi="$runtime/onnxruntime/capi"
+          provider="$capi/libonnxruntime_providers_cuda.so"
+          library="$capi/libonnxruntime.so.1.31.1"
+          test -f "$provider"
+          test -f "$library"
+          test -d "$runtime/nvidia/cu13/lib"
+          test -d "$runtime/nvidia/cudnn/lib"
+          export LD_LIBRARY_PATH="$capi:$runtime/nvidia/cu13/lib:$runtime/nvidia/cudnn/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          ldd "$provider" | tee "$RUNNER_TEMP/datamorph-cuda-libraries.txt"
+          if grep -F 'not found' "$RUNNER_TEMP/datamorph-cuda-libraries.txt"; then
+            exit 1
+          fi
+          cargo run --locked --release --manifest-path crates/datamorph-ai-ml/Cargo.toml \
+            --features cuda --example benchmark -- "$library" cuda 4 100

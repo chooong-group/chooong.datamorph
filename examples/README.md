@@ -19,6 +19,8 @@ python -I -X utf8 /path/to/parse.py
 Install the fixture package before running the
 [Python batch example](#run-rust-and-python-batch-plugins).
 
+[Run the native `ai.text` and `ai.column` steps offline](#run-offline-ai-steps).
+
 | Plugin ID | Example |
 | --- | --- |
 | `core.cast` | [cast.py](plugins/cast.py) |
@@ -146,7 +148,72 @@ The domain guides list the parameters and expected output. [Insurance](../integr
 Insurance and Automotive wheels to stage a claim with a validated vehicle
 key and the selected policy revision.
 
+## Run offline AI steps
+
+From the repository root, build the CLI and run the example in a temporary
+directory. The mock providers return a sample category and a UInt64 value.
+
+```sh
+cargo build --manifest-path datamorph-core/Cargo.toml --locked --no-default-features --features ai-gate --bin datamorph-native
+native="$PWD/datamorph-core/target/debug/datamorph-native"
+demo="$(mktemp -d)"
+cp examples/native-ai/*.json examples/native-ai/input.ndjson "$demo/"
+(cd "$demo" && "$native" run pipeline.json --ai-config host.json)
+cat "$demo/result.ndjson"
+```
+
+The [host file](native-ai/host.json) approves the input column and defines
+each provider, result type, schema, deadline and byte limits.
+
+### Run all standard AI operations
+
+Use the same native binary with the [standard profile host file](native-ai/standard/host.json).
+The example writes one result column for each operation. Inspect
+`mapping`, `repair_proposal` and `extracted` for JSON text, and
+`anomalous` for an explicit null result.
+
+```sh
+native="$PWD/datamorph-core/target/debug/datamorph-native"
+demo="$(mktemp -d)"
+cp examples/native-ai/standard/*.json examples/native-ai/standard/input.ndjson "$demo/"
+(cd "$demo" && "$native" run pipeline.json --ai-config host.json)
+cat "$demo/result.ndjson"
+```
+
+## Draft and approve a mapping
+
+Build `datamorph-native` from the repository root, then run the mapping
+commands on a copy of the example. This example uses `jq` to extract
+the draft and revision ID.
+
+```bash
+cargo build --manifest-path datamorph-core/Cargo.toml --locked --no-default-features --features ai-gate --bin datamorph-native
+native="$PWD/datamorph-core/target/debug/datamorph-native"
+workdir=$(mktemp -d)
+cp examples/ai/mapping/* "$workdir"
+cd "$workdir"
+mkdir revisions
+"$native" mapping suggest project.json --provider provider.json mapping-fixture > proposal.json
+jq '.findings' proposal.json
+jq '.draft' proposal.json > draft.json
+"$native" mapping validate draft.json
+"$native" mapping dry-run draft.json
+"$native" mapping approve draft.json revisions > approval.json
+"$native" mapping export revisions "$(jq -r '.revision' approval.json)" > pipeline.json
+"$native" run pipeline.json
+diff -u expected.ndjson mapped.ndjson
+```
+
+The example keeps customer IDs as text, emits both the raw and integer
+quantity, and parses delivery dates with the input's day-month-year pattern. The
+mock provider suggests the quantity field. The checked-in expected output
+gives independent reference rows for comparing the result.
+
 ## Integration examples
+
+The [Local ML example](../crates/datamorph-ai-ml/README.md#run-the-example)
+uses the synthetic models in [local-ml](local-ml/) for native offline
+embeddings and a CPU or accelerator comparison.
 
 ```bash
 uv run --frozen --no-sync python examples/orders/run.py

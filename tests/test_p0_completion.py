@@ -209,10 +209,14 @@ def test_date_boundaries_and_original_diagnostic_fields(tmp_path: Path) -> None:
         fiscal(2, "other"),
     ],
 )
-def test_invalid_date_parameters_fail_before_execution(tmp_path: Path, step: Step) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_invalid_date_parameters_fail_before_execution(
+    tmp_path: Path, step: Step, native: bool
+) -> None:
     pl.DataFrame(schema={"a": pl.Date, "b": pl.Date}).write_parquet(tmp_path / "input.parquet")
+    pipeline = Pipeline(make_config(tmp_path, [step]))
     with pytest.raises(StepValidationError, match="params"):
-        Pipeline(make_config(tmp_path, [step])).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
 
 
 @pytest.mark.parametrize(("currency", "exponent"), [("JPY", 0), ("EUR", 2), ("KWD", 3), ("CLF", 4)])
@@ -394,13 +398,15 @@ def test_fx_reuses_bound_snapshot_and_combines_with_minor_units(tmp_path: Path) 
         (minor_units_step("ZZZ"), "absent"),
     ],
 )
-def test_invalid_currency_config(tmp_path: Path, step: Step, message: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_invalid_currency_config(tmp_path: Path, step: Step, message: str, native: bool) -> None:
     dtype = pl.Int64() if step.id == "major" else pl.Decimal(38, 2)
     pl.DataFrame(schema={"amount": dtype, "code": pl.String}).write_parquet(
         tmp_path / "input.parquet"
     )
+    pipeline = Pipeline(make_config(tmp_path, [step]))
     with pytest.raises(StepValidationError, match=message):
-        Pipeline(make_config(tmp_path, [step])).compile()
+        (pipeline.compile_native if native else pipeline.compile)()
 
 
 def test_empty_source_and_compile_rejects_wrong_dtypes(tmp_path: Path) -> None:

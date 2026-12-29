@@ -1,0 +1,72 @@
+{
+  "version": "1",
+  "registry": {
+    "version": "1",
+    "providers": [
+      {
+        "id": "sample",
+        "backend": {
+          "mock": {
+            "capabilities": {
+              "version": "1",
+              "operations": ["classify"],
+              "max_records": 1
+            },
+            "output": {"category": "sample"}
+          }
+        }
+      },
+      {
+        "id": "quantity",
+        "backend": {
+          "mock": {
+            "capabilities": {
+              "version": "1",
+              "operations": ["extract"],
+              "max_records": 1
+            },
+            "output": {"quantity": 18446744073709551615}
+          }
+        }
+      }
+    ]
+  },
+  "steps": [
+    {
+      "id": "classify",
+      "provider": "sample",
+      "operation": "classify",
+      "input_column": "description",
+      "output_column": "category",
+      "output_type": "String",
+      "output_schema": {
+        "type": "object",
+        "required": ["category"],
+        "properties": {"category": {"type": "string"}},
+        "additionalProperties": false
+      },
+      "timeout_ms": 2000,
+      "max_request_bytes": 2048,
+      "max_response_bytes": 1024
+    },
+    {
+      "id": "extract",
+      "provider": "quantity",
+      "operation": "extract",
+      "input_column": "description",
+      "output_column": "quantity",
+      "output_type": "UInt64",
+      "output_schema": {
+        "type": "object",
+        "required": ["quantity"],
+        "properties": {
+          "quantity": {"type": "integer", "minimum": 0, "maximum": 18446744073709551615}
+        },
+        "additionalProperties": false
+      },
+      "timeout_ms": 2000,
+      "max_request_bytes": 2048,
+      "max_response_bytes": 1024
+    }
+  ]
+}

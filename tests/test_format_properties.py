@@ -114,7 +114,10 @@ def test_truncated_text_record_cannot_publish_partial_output(
 
 
 @pytest.mark.parametrize("footer", ["truncated", "wrong_magic"])
-def test_invalid_parquet_footer_preserves_an_existing_result(tmp_path: Path, footer: str) -> None:
+@pytest.mark.parametrize("native", [False, True])
+def test_invalid_parquet_footer_preserves_an_existing_result(
+    tmp_path: Path, footer: str, native: bool
+) -> None:
     source = tmp_path / "source.parquet"
     pl.DataFrame({"sku": ["D-081", None, "A-377"], "units": [2, 4, 17]}).write_parquet(source)
     valid = source.read_bytes()
@@ -129,8 +132,9 @@ def test_invalid_parquet_footer_preserves_an_existing_result(tmp_path: Path, foo
             "sink": {"format": "parquet", "path": output, "overwrite": True},
         }
     )
+    pipeline = Pipeline(config)
     with pytest.raises(SchemaError, match="source schema"):
-        Pipeline(config).compile().run()
+        (pipeline.compile_native if native else pipeline.compile)()
     assert pl.read_parquet(output).rows() == [("existing", 1)]
 
 
