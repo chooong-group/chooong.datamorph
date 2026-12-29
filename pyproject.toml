@@ -21,6 +21,7 @@ dependencies = [
     "tzdata; sys_platform == 'win32'",
 ]
 classifiers = [
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
 
@@ -33,15 +34,18 @@ classifiers = [
     "Programming Language :: Rust",
 
     "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Utilities",
 
     "Typing :: Typed",
 ]
-keywords = ["python", "rust", "datamorph"]
+keywords = ["python", "rust", "datamorph", "etl", "csv", "parquet", "ndjson", "polars", "data-validation", "data-processing"]
 
 [project.scripts]
 datamorph = "chooong.datamorph.adapters.cli:main"
 
 [project.urls]
+Homepage = "https://github.com/chooong-group/chooong.datamorph"
+Documentation = "https://datamorph.chooong.com/"
 Repository = "https://github.com/chooong-group/chooong.datamorph"
 Issues = "https://github.com/chooong-group/chooong.datamorph/issues"
 Changelog = "https://github.com/chooong-group/chooong.datamorph/blob/main/CHANGELOG.md"
@@ -73,6 +77,7 @@ include = [
     {path = "tests/fixtures/calendars/*", format = "sdist"},
     {path = "tests/fixtures/batch_plugin/pyproject.toml", format = "sdist"},
     {path = "docs/**/*.md", format = "sdist"},
+    {path = "docs/assets/brand/*", format = "sdist"},
     {path = "docs/stylesheets/*.css", format = "sdist"},
     {path = "integrations/*/README.md", format = "sdist"},
     {path = "mkdocs.yml", format = "sdist"},

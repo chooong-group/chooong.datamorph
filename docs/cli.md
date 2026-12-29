@@ -67,6 +67,7 @@ or `Json`. `Json` writes validated JSON as text in a String column.
 The native CLI loads mock providers and checks the declared result
 schema at runtime. Use `--ai-config` with native steps only.
 [Offline AI example](https://github.com/chooong-group/chooong.datamorph/blob/main/examples/README.md#run-offline-ai-steps).
+See [AI Gate](ai-gate.md) for build features and Rust host integration.
 
 Each host step takes either `operation` plus `output_schema`, or a
 `profile`. A parameterized profile is an object keyed by operation,
