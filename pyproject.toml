@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin==1.16.0"]
+requires = ["maturin==1.17.3"]
 build-backend = "maturin"
 
 [project]
@@ -15,7 +15,7 @@ maintainers = [{name = "Chooong"}]
 dependencies = [
     "certifi>=2026.11.20",
     "lxml==6.2.1",
-    "polars>=1.44,<2",
+    "polars>=1.44,<3",
     "pydantic>=2.12,<3",
     "python-stdnum==2.2",
     "tzdata; sys_platform == 'win32'",
@@ -47,7 +47,7 @@ Issues = "https://github.com/chooong-group/chooong.datamorph/issues"
 Changelog = "https://github.com/chooong-group/chooong.datamorph/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-big-index = ["polars[rt64]>=1.44,<2"]
+big-index = ["polars[rt64]>=1.44,<3"]
 
 [tool.maturin]
 manifest-path = "datamorph-core/Cargo.toml"
